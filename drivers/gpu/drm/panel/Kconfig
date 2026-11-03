@@ -1085,6 +1085,20 @@ config DRM_PANEL_SAMSUNG_S6E3HA8
 	    Samsung AMB577PX01 (found in the Samsung S9 smartphone)
 
 
+config DRM_PANEL_SAMSUNG_S6E3HC2
+	tristate "Samsung S6E3HC2 DSI command mode panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here if you want to enable support for the Samsung
+	  1440x3120 AMOLED command mode panel with DSC found in the OnePlus
+	  7 Pro (guacamole) and 7T Pro (hotdog). It runs in DSI command mode
+	  with DSC 1.1 and has its own DCS backlight, with a high brightness
+	  mode for the under-display fingerprint sensor.
+
 config DRM_PANEL_SAMSUNG_S6E3HC3
 	tristate "Samsung S6E3HC3 DSI command mode panel"
 	depends on OF

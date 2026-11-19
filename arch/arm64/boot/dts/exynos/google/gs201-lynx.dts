@@ -145,6 +145,24 @@
 		#size-cells = <1>;
 		ranges;
 
+		/*
+		 * The WCN6855 is a bus master running vendor firmware, so its
+		 * DMA is confined to this pool. Stock gives CNSS a 40 MiB
+		 * window below 4 GiB; ath11k needs 54 MiB measured, so the
+		 * pool is 64 MiB. Two allocations do not fit under the default
+		 * swiotlb limit of 256 KiB: MHI asks for 512 KiB and the link
+		 * descriptor banks for 2 MiB. Both need a per-pool limit
+		 * before ath11k runs from it; until then the pool and &pcie_1
+		 * stay disabled.
+		 */
+		wifi_dma_pool: wifi-dma-pool {
+			compatible = "restricted-dma-pool";
+			size = <0x4000000>;
+			alignment = <0x0 0x400000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+			status = "disabled";
+		};
+
 		ramoops@fd3ff000 {
 			compatible = "ramoops";
 			reg = <0x0 0xfd3ff000 0x400000>;
@@ -298,8 +316,9 @@
  * the shared 0.95 V buck on gph2-5 comes up first with its 7 ms ramp, then
  * BT_EN (gpp16-2), then 50 ms. Off is BT_EN low and then the buck, so
  * Bluetooth owns gph2-5 and drops it on power-off until a Wi-Fi node takes
- * the sequencer's wlan target. WLAN_EN (gph2-4) is left out until there is
- * a PCIe node. 3.2 Mbaud garbles every frame on this UART; 3 Mbaud works.
+ * the sequencer's wlan target. WLAN_EN (gph2-4) has its low state defined
+ * below, as in stock's sleep state, and is not selected: the PCIe node is
+ * disabled. 3.2 Mbaud garbles every frame on this UART; 3 Mbaud works.
  */
 / {
 	lynx_wcn_buck: regulator-wcn-buck {
@@ -324,7 +343,7 @@
 		regulator-always-on;
 	};
 
-	wcn6855-pmu {
+	lynx_wcn_pmu: wcn6855-pmu {
 		compatible = "qcom,wcn6855-pmu";
 		pinctrl-0 = <&bt_reg_on>;
 		pinctrl-names = "default";
@@ -410,6 +429,53 @@
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
 		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
+	lynx_wlan_low: wlan-low-pins {
+		samsung,pins = "gph2-4";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-val = <0>;
+		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+};
+
+/*
+ * Bench only. Keep PCIe and its DMA pool disabled together. The pool is
+ * referenced here and not on wifi@0,0: ath11k reads a memory-region on the
+ * endpoint as fixed firmware storage, while the controller's pool covers every
+ * device below it.
+ */
+&pcie_1 {
+	status = "disabled";
+	memory-region = <&wifi_dma_pool>;
+	compatible = "google,gs201-lynx-pcie", "google,gs201-pcie";
+
+	pcie@0,0 {
+		compatible = "pciclass,0604";
+		device_type = "pci";
+		reg = <0 0 0 0 0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		wifi@0,0 {
+			compatible = "pci17cb,1103";
+			reg = <0x10000 0 0 0 0>;
+			qcom,calibration-variant = "google,gs201-lynx";
+			vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+			vddaon-supply = <&vreg_pmu_aon_0p8>;
+			vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+			vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+			vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+			vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+			vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
+			vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+			vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+		};
 	};
 };
 

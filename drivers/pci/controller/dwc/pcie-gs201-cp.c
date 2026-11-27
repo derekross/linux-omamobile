@@ -232,6 +232,9 @@ static const char * const cp_input_names[CP_NUM_INPUTS] = {
 	"cp2ap-cp-wrst", "cp2ap-ps-hold", "cp2ap-wakeup", "cp2ap-phone-active",
 };
 
+/* The S5400's partial reset, an optional output (gpp21-6 on the Pixel 10a) */
+#define CP_PARTIAL_RST_NAME	"ap2cp-partial-rst"
+
 #define CP_ROOT_WIN_REGS	7	/* ARRAY_SIZE(cp_root_win_offs) */
 
 /**
@@ -274,6 +277,7 @@ struct gs201_pcie_cp {
 	bool has_lines;			/* "modem" child available: we own the lines */
 	struct gpio_desc *out[CP_NUM_OUTPUTS];
 	struct gpio_desc *in[CP_NUM_INPUTS];
+	struct gpio_desc *partial_rst;	/* S5400 only, NULL without the line */
 	struct gs201_pcie_cp_watch {
 		struct gs201_pcie_cp *cp;
 		unsigned int line;
@@ -388,6 +392,16 @@ static void cp_power_on(struct gs201_pcie_cp *cp)
 {
 	cp_line(cp, CP_PDA_ACTIVE, 1, 0);
 	cp_line(cp, CP_DUMP_NOTI, 0, 0);
+	/*
+	 * S5400: out of partial reset before the sequence, as power_on_cp()
+	 * of Google's S5400 driver. Nothing takes it low again here: that
+	 * driver does so only for a partial reset, which isn't a step.
+	 */
+	if (cp->partial_rst) {
+		gpiod_direction_output_raw(cp->partial_rst, 1);
+		if (trace_lines)
+			dev_info(cp->dev, "%s = 1\n", CP_PARTIAL_RST_NAME);
+	}
 	cp_power_off(cp, 0);
 	cp_line(cp, CP_PDA_ACTIVE, 1, 0);
 	dev_info(cp->dev, "modem power-on sequence\n");
@@ -2038,6 +2052,9 @@ static int cp_status_show(struct seq_file *s, void *unused)
 	for (i = 0; cp->has_lines && i < CP_NUM_OUTPUTS; i++)
 		seq_printf(s, "%-20s %d\n", cp_output_names[i],
 			   gpiod_get_raw_value_cansleep(cp->out[i]));
+	if (cp->partial_rst)
+		seq_printf(s, "%-20s %d\n", CP_PARTIAL_RST_NAME,
+			   gpiod_get_raw_value_cansleep(cp->partial_rst));
 	for (i = 0; cp->has_lines && i < CP_NUM_INPUTS; i++)
 		seq_printf(s, "%-20s %d\n", cp_input_names[i],
 			   gpiod_get_raw_value_cansleep(cp->in[i]));
@@ -2164,6 +2181,18 @@ static int cp_get_lines(struct gs201_pcie_cp *cp)
 			ret = PTR_ERR(cp->in[i]);
 			goto err_node;
 		}
+	}
+	/* S5400 only; a modem node without the line is as before */
+	cp->partial_rst = devm_fwnode_gpiod_get(dev, modem, CP_PARTIAL_RST_NAME,
+						GPIOD_ASIS, CP_PARTIAL_RST_NAME);
+	if (PTR_ERR(cp->partial_rst) == -ENOENT) {
+		cp->partial_rst = NULL;
+	} else if (IS_ERR(cp->partial_rst)) {
+		ret = PTR_ERR(cp->partial_rst);
+		cp->partial_rst = NULL;
+		fwnode_handle_put(modem);
+		return dev_err_probe(dev, ret, "modem line %s\n",
+				     CP_PARTIAL_RST_NAME);
 	}
 	fwnode_handle_put(modem);
 	cp->has_lines = true;

@@ -632,10 +632,49 @@
 };
 
 /*
- * The modem, a Samsung S5400 on pcie_0, isn't described yet: its control
- * lines, its PMIC on a bit-banged SPMI bus and its shared memory differ
- * from the 9a's S5300 (stock's 10a overlay), so pcie_0 stays off.
+ * The Samsung S5400 modem on pcie_0, with its control lines from stock's
+ * cpif node (Google's GPL zumapro-board-cp-s5400-sit.dtsi and the 10a's
+ * board overlay) and the memory it shares with the host from stock's
+ * cp_shmem node, which is the 9a's. Raw levels, as Google's CPIF drives
+ * them. Against the 9a's S5300: the same eleven lines on the same pins,
+ * one more (the partial reset, gpp21-6), and the modem's memory window at
+ * the same address on the bus as on the CPU (stock's pcie@12100000 ranges,
+ * Google's zumapro-board-pcie-cp-s5400-a1.dtsi), where the 9a's is at PCI
+ * 0x14e00000.
+ *
+ * All of it is off: pcie_0 and its PHY stay disabled, as in the SoC file,
+ * and so does the modem node. An overlay enables the controller and the
+ * PHY, and the modem node too where the link driver (pcie-gs201-cp) is to
+ * drive the lines; the modem driver (CPIF) takes the lines and the memory
+ * from the node while it is disabled.
+ *
+ * Not described: the S5910 clock buffer and the modem's PMIC on a
+ * bit-banged SPMI bus (gpa3-2 and gpa3-3 on the 10a), which no driver here
+ * uses.
  */
+&pcie_0 {
+	memory-region = <&cp_msi_rmem>;
+	/* PCI 0x40000000 = CPU 0x40000000, the host's iATU region 1 */
+	ranges = <0x82000000 0x0 0x40000000 0x0 0x40000000 0x0 0xff0000>;
+
+	modem {
+		compatible = "samsung,s5400-modem";
+		memory-region = <&cp_rmem>, <&cp_msi_rmem>, <&cp_rmem_1>;
+		ap2cp-pda-active-gpios = <&gpp16 2 GPIO_ACTIVE_HIGH>;
+		ap2cp-cp-pwr-on-gpios = <&gpp12 2 GPIO_ACTIVE_HIGH>;
+		ap2cp-nreset-gpios = <&gpp12 3 GPIO_ACTIVE_HIGH>;
+		ap2cp-cp-wrst-gpios = <&gpp16 3 GPIO_ACTIVE_HIGH>;
+		ap2cp-pm-wrst-gpios = <&gpp8 3 GPIO_ACTIVE_HIGH>;
+		ap2cp-wakeup-gpios = <&gpp16 0 GPIO_ACTIVE_HIGH>;
+		ap2cp-dump-noti-gpios = <&gpp16 1 GPIO_ACTIVE_HIGH>;
+		ap2cp-partial-rst-gpios = <&gpp21 6 GPIO_ACTIVE_HIGH>;
+		cp2ap-cp-wrst-gpios = <&gpa7 3 GPIO_ACTIVE_HIGH>;
+		cp2ap-ps-hold-gpios = <&gpa5 0 GPIO_ACTIVE_HIGH>;
+		cp2ap-wakeup-gpios = <&gpa5 1 GPIO_ACTIVE_HIGH>;
+		cp2ap-phone-active-gpios = <&gpa5 2 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
 
 /*
  * Wi-Fi: the BCM4383 on pcie_1, one lane at Gen2, the chip's own limit
@@ -790,6 +829,20 @@
 		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <0>;
+	};
+
+	/*
+	 * The modem's partial reset, as stock's s5100_ap2cp_partial_rst_n.
+	 * Nothing here refers to it: it is for the modem interface node an
+	 * overlay adds, and the pin controller takes groups only at its own
+	 * probe, so it has to be in this tree.
+	 */
+	cp_partial_rst: cp-partial-rst-pins {
+		samsung,pins = "gpp21-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	hsi2c9_bus: hsi2c9-bus-pins {

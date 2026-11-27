@@ -354,16 +354,36 @@
 };
 
 /*
- * DECON0 scans out the bootloader's display. The panel isn't described yet:
- * stock drives it with panel-gs-staea, whose source isn't public. gs-decon
- * takes the DSIM from its output port only once a panel driver has
- * attached there, so DECON0 has no port and DSIM0 stays off: gs-decon then
- * keeps the bootloader's link and panel at their rate and brightness.
+ * DECON0 scans out to DSIM0, so gs-decon can switch the link and the
+ * panel, the STAEA, between 60 and 120 Hz. The bootloader leaves the 9a's
+ * link (four lanes, the same command-mode timers at 60 Hz), and the panel
+ * takes the 9a TG4C's commands.
  */
 &decon0 {
 	memory-region = <&display_pool>, <&cont_splash_mem>;
 	memory-region-names = "pool", "boot-framebuffer";
 	status = "okay";
+
+	port {
+		decon0_out: endpoint {
+			remote-endpoint = <&dsi0_in>;
+		};
+	};
+};
+
+&dsi0 {
+	status = "okay";
+
+	panel@0 {
+		compatible = "google,staea";
+		reg = <0>;
+	};
+
+	port {
+		dsi0_in: endpoint {
+			remote-endpoint = <&decon0_out>;
+		};
+	};
 };
 
 /*

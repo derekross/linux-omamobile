@@ -768,6 +768,7 @@ static int request_pcie_int(struct link_device *ld, struct platform_device *pdev
 	struct modem_ctl *mc = ld->mc;
 	struct modem_data *modem = mc->mdm_data;
 	int irq_offset = 0;
+	bool single_msi = false;
 
 	/* Doorbell */
 	mld->intval_ap2cp_msg = DOORBELL_INT_MASK(modem->mbx->int_ap2cp_msg);
@@ -775,11 +776,36 @@ static int request_pcie_int(struct link_device *ld, struct platform_device *pdev
 
 	/* MSI */
 	base_irq = s51xx_pcie_request_msi_int(mc->s51xx_pdev, 4);
+	if (base_irq <= 0 && cp_is_s5400(mc)) {
+		/*
+		 * The S5400's ROM offered one vector ("Count=1/1") when asked
+		 * 25 ms after the link trained, and with MSI left disabled it
+		 * never wrote a boot stage. Google's driver asks for four only
+		 * here, so the ROM must offer them in time on stock: wait for
+		 * it a little, then take what it offers, so that it gets its
+		 * MSI address before the doorbell.
+		 */
+		int i, n = 0;
+
+		for (i = 0; i < 20; i++) {
+			n = pci_msi_vec_count(mc->s51xx_pdev);
+			if (n >= 4)
+				break;
+			usleep_range(10000, 11000);
+		}
+		mif_info("S5400: MSI offers %d vector(s) after %d ms\n", n, i * 10);
+		if (n >= 4) {
+			base_irq = s51xx_pcie_request_msi_int(mc->s51xx_pdev, 4);
+		} else if (n >= 1) {
+			base_irq = s51xx_pcie_request_msi_int(mc->s51xx_pdev, 1);
+			single_msi = true;
+		}
+	}
 	if (base_irq <= 0) {
 		mif_err("Can't get MSI IRQ!!!\n");
 		return -EFAULT;
 	}
-	mif_info("MSI base_irq(%d)\n", base_irq);
+	mif_info("MSI base_irq(%d)%s\n", base_irq, single_msi ? ", one vector" : "");
 
 	/*
 	 * This lock class tells lockdep that base_irqs are in a different
@@ -793,7 +819,9 @@ static int request_pcie_int(struct link_device *ld, struct platform_device *pdev
 		mif_err("Can't request cp2ap_msg interrupt!!!\n");
 		return -EIO;
 	}
-	irq_offset++;
+	/* one vector: the status handler shares it (both are IRQF_SHARED) */
+	if (!single_msi)
+		irq_offset++;
 
 	ret = devm_request_irq(dev, base_irq + irq_offset, shmem_tx_state_handler,
 			       IRQF_SHARED, "mif_cp2ap_status", mld);

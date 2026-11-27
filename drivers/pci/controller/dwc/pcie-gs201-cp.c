@@ -184,7 +184,6 @@ MODULE_PARM_DESC(watch_lines, "Log every edge on the modem's cp2ap lines, with i
 #define CP_ATU_TYPE_CFG0		0x4
 #define CP_ATU_ENABLE			BIT(31)
 #define CP_ATU_BUS(x)			(((x) & 0xff) << 24)
-#define CP_ATU_MEM_SIZE			SZ_2M	/* Google's limit */
 
 #define CP_PERST_DELAY_US		18000	/* modem: 18-20 ms, Wi-Fi 20 */
 #define CP_LINK_POLL_US			10
@@ -1397,21 +1396,29 @@ static int cp_link_up(struct gs201_pcie_cp *cp, unsigned int speed)
 /*
  * zumapro: exynos_pcie_rc_prog_viewport_cfg0() and _mem_outbound(), in
  * place of the secure-ATU SMC. Region 0 maps the config window to bus 1
- * (the modem, device 0), region 1 the first 2 MiB of the memory window,
- * Google's limit. The controller's soft power reset clears both, so this
- * runs after every link_up.
+ * (the modem, device 0), region 1 the whole memory window. Google's maps
+ * only its first 2 MiB: on the 9a everything the modem driver touches lies
+ * there (its doorbell is folded into it), but the 10a's S5400 keeps its
+ * BARs where the PCI core put them, and BAR0, the doorbell, lands after
+ * the four 1 MiB BARs (0x40400000). Stock most likely gets away with it
+ * because the 10a's window is identity-mapped (stock's pcie@12100000
+ * ranges, as read, not measured). The controller's soft power reset
+ * clears both regions, so this runs after every link_up.
  */
 static int cp_host_atu(struct gs201_pcie_cp *cp)
 {
 	struct dw_pcie *pci = &cp->pci;
 	struct resource_entry *win;
-	u64 cpu, pci_addr;
+	u64 cpu, pci_addr, size;
 
 	win = resource_list_first_type(&cp->bridge->windows, IORESOURCE_MEM);
 	if (!win)
 		return -EINVAL;
 	cpu = win->res->start;
 	pci_addr = cpu - win->offset;
+	size = resource_size(win->res);
+	if (upper_32_bits(cpu) != upper_32_bits(cpu + size - 1))
+		return -EINVAL;	/* one region, 32-bit limit */
 
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(0, CP_ATU_LOWER_BASE),
 			   lower_32_bits(cp->cfg_phys));
@@ -1430,15 +1437,15 @@ static int cp_host_atu(struct gs201_pcie_cp *cp)
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(1, CP_ATU_UPPER_BASE),
 			   upper_32_bits(cpu));
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(1, CP_ATU_LIMIT),
-			   lower_32_bits(cpu + CP_ATU_MEM_SIZE - 1));
+			   lower_32_bits(cpu + size - 1));
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(1, CP_ATU_LOWER_TARGET),
 			   lower_32_bits(pci_addr));
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(1, CP_ATU_UPPER_TARGET),
 			   upper_32_bits(pci_addr));
 	dw_pcie_writel_dbi(pci, CP_ATU_OB(1, CP_ATU_CR2), CP_ATU_ENABLE);
 
-	dev_info(cp->dev, "iATU: config %pa to bus 1, memory %#llx to PCI %#llx (2 MiB)\n",
-		 &cp->cfg_phys, cpu, pci_addr);
+	dev_info(cp->dev, "iATU: config %pa to bus 1, memory %#llx to PCI %#llx (%llu KiB)\n",
+		 &cp->cfg_phys, cpu, pci_addr, size / SZ_1K);
 	cp->atu_done = true;
 	cp_cfg_allow(cp, true, true);
 

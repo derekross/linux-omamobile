@@ -35,7 +35,9 @@
  *              (cp_on, cp_off and pda_off only while the "modem" child node is available; when
  *              it is disabled, the modem driver owns the lines)
  *   link_up    PHY out of isolation, PHY and controller setup, PERST#
- *              release, LTSSM, wait for L0 (Gen1 unless "link_up 3")
+ *              release, LTSSM, wait for L0 (Gen1 unless "link_up 3";
+ *              "link_up 1 1" trains one lane, as Google's driver does
+ *              for the modem's ROM)
  *   atu        the secure-ATU SMC (config and memory windows); on zumapro
  *              the host's own iATU
  *   id         read the endpoint's vendor/device ID through the config window
@@ -293,6 +295,7 @@ struct gs201_pcie_cp {
 	raw_spinlock_t dbi_lock;	/* DBI accesses against PHY isolation */
 	bool dbi_ok;			/* PHY out of isolation: DBI accessible */
 	u32 num_lanes;
+	u32 lanes;			/* lanes of the last link_up, 1 or num_lanes */
 	u8 exp_cap;			/* root port's PCIe capability */
 	u16 speed;			/* target link speed of the last link_up */
 	bool cp_powered;
@@ -1258,13 +1261,18 @@ static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 	if (cp->sysreg)
 		cp_set_iocc(cp, true);
 
+	/* The target width, as exynos_pcie_rc_establish_link() */
 	if (cp->num_lanes == 2) {
+		bool one = cp->lanes == 1;
+
 		val = dw_pcie_readl_dbi(pci, PCIE_PORT_LINK_CONTROL);
-		val = (val & ~PORT_LINK_MODE_MASK) | PORT_LINK_MODE_2_LANES;
+		val = (val & ~PORT_LINK_MODE_MASK) |
+		      (one ? PORT_LINK_MODE_1_LANES : PORT_LINK_MODE_2_LANES);
 		dw_pcie_writel_dbi(pci, PCIE_PORT_LINK_CONTROL, val);
 		val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
 		val = (val & ~PORT_LOGIC_LINK_WIDTH_MASK) |
-		      PORT_LOGIC_LINK_WIDTH_2_LANES;
+		      (one ? PORT_LOGIC_LINK_WIDTH_1_LANES :
+			     PORT_LOGIC_LINK_WIDTH_2_LANES);
 		dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
 	}
 
@@ -1332,7 +1340,8 @@ ltssm:
 	return cp_link_settle(cp, speed, last);
 }
 
-static int cp_link_up(struct gs201_pcie_cp *cp, unsigned int speed)
+static int cp_link_up(struct gs201_pcie_cp *cp, unsigned int speed,
+		      unsigned int width)
 {
 	struct dw_pcie *pci = &cp->pci;
 	unsigned int try;
@@ -1342,6 +1351,11 @@ static int cp_link_up(struct gs201_pcie_cp *cp, unsigned int speed)
 
 	if (cp->has_lines && !cp->cp_powered)
 		dev_warn(cp->dev, "modem not powered (cp_on): expect no link\n");
+
+	/* 0: all lanes. Only the zuma family's port logic takes a width. */
+	if (width > cp->num_lanes)
+		return -EINVAL;
+	cp->lanes = width ?: cp->num_lanes;
 
 	/* zumapro: the PHY stays initialized; only a powered-down one trains */
 	if (cp->data->phy_bypass_once && cp->phy_on)
@@ -1585,6 +1599,7 @@ static void cp_pme_turn_off(struct gs201_pcie_cp *cp)
 /**
  * gs201_pcie_cp_poweron() - bring the modem link up
  * @speed: target generation, 1 (the modem's ROM) to 3 (its firmware)
+ * @width: target lanes, 0 for all of them (zumapro only; gs201 trains all)
  *
  * Trains the link, has the secure monitor set up the windows and scans the
  * bus the first time (the modem driver's PCI probe runs from here); later
@@ -1595,7 +1610,7 @@ static void cp_pme_turn_off(struct gs201_pcie_cp *cp)
  * Return: 0, -EPERM without allow_hw, or a negative error with the link
  * down again.
  */
-int gs201_pcie_cp_poweron(unsigned int speed)
+int gs201_pcie_cp_poweron(unsigned int speed, unsigned int width)
 {
 	struct gs201_pcie_cp *cp = cp_get();
 	bool scan;
@@ -1616,7 +1631,7 @@ int gs201_pcie_cp_poweron(unsigned int speed)
 	if (cp->link_up)
 		goto out;
 
-	ret = cp_link_up(cp, speed);
+	ret = cp_link_up(cp, speed, width);
 	if (!ret)
 		ret = cp->data->host_atu ? cp_host_atu(cp) : cp_secure_atu(cp);
 	if (ret)
@@ -1974,7 +1989,7 @@ static ssize_t cp_ctl_write(struct file *file, const char __user *ubuf,
 {
 	struct gs201_pcie_cp *cp = file_inode(file)->i_private;
 	char buf[32], *cmd;
-	unsigned int speed = 1;
+	unsigned int speed = 1, width = 0;
 	int ret = 0;
 
 	if (!allow_hw)
@@ -2005,12 +2020,12 @@ static ssize_t cp_ctl_write(struct file *file, const char __user *ubuf,
 			cp_line(cp, CP_PDA_ACTIVE, 0, 0);
 		}
 	} else if (!strncmp(cmd, "link_up", 7)) {
-		if (cmd[7] == ' ' && kstrtouint(cmd + 8, 0, &speed))
+		if (cmd[7] && sscanf(cmd + 7, " %u %u", &speed, &width) < 1)
 			ret = -EINVAL;
 		else if (speed < 1 || speed > 3)
 			ret = -EINVAL;
 		else
-			ret = cp_link_up(cp, speed);
+			ret = cp_link_up(cp, speed, width);
 	} else if (!strcmp(cmd, "link_down")) {
 		cp_link_down(cp);
 	} else if (!strcmp(cmd, "atu")) {

@@ -977,6 +977,18 @@ static void gpio_power_offon_cp(struct modem_ctl *mc)
 {
 	gpio_power_off_cp(mc);
 
+	/*
+	 * S5400: Google's driver has the S5910 clock buffer's on-sequence
+	 * here, between nreset going low and the warm-reset line, from the
+	 * second power-on of a boot on (gpio_power_off_cp_with_s5910_on()).
+	 * It undoes that driver's shutdown sequence, which isn't ported
+	 * either (power_shutdown_cp()), so nothing is written: a no-op until
+	 * the S5910 and its SPMI bus are ported. The first power-on of a
+	 * boot has no such step on stock.
+	 */
+	if (cp_is_s5400(mc))
+		mc->cp_ever_powered_on = true;
+
 #if IS_ENABLED(CONFIG_CP_WRESET_WA)
 	udelay(50);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_CP_PWR], 1, 50);
@@ -1041,6 +1053,16 @@ static void clear_boot_stage(struct modem_ctl *mc)
 		val = ioread32(mld->msi_reg_base +
 			offsetof(struct msi_reg_type, boot_stage));
 		mif_info("Clear boot_stage == 0x%X\n", val);
+
+		/* what the S5400's ROM and BL1 report next to boot_stage */
+		if (cp_is_s5400(mc)) {
+			CLEAR_MSI_REG_FIELD(mld, sub_boot_stage);
+			CLEAR_MSI_REG_FIELD(mld, flag_cafe);
+			CLEAR_MSI_REG_FIELD(mld, otp_version);
+			CLEAR_MSI_REG_FIELD(mld, db_loop_cnt);
+			CLEAR_MSI_REG_FIELD(mld, db_received);
+			CLEAR_MSI_REG_FIELD(mld, boot_size);
+		}
 	}
 }
 
@@ -1076,6 +1098,9 @@ static int power_on_cp(struct modem_ctl *mc)
 
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
 	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_DUMP_NOTI], 0, 0);
+	/* S5400: out of partial reset before the power-on, as Google's driver */
+	if (cp_is_s5400(mc) && mc->cp_gpio_partial_rst.valid)
+		mif_gpio_set_value(&mc->cp_gpio_partial_rst, 1, 0);
 
 	/* Clear shared memory */
 	init_ctrl_msg(&mld->ap2cp_msg);
@@ -1157,10 +1182,21 @@ static int power_shutdown_cp(struct modem_ctl *mc)
 	}
 #endif
 
+	/*
+	 * S5400: the link goes down before the modem's power, and not again
+	 * after it, as in Google's driver. Its S5910 shutdown sequence above
+	 * (nreset low, then the clock buffer's registers over SPMI) is not
+	 * ported for the S5400: CONFIG_S5910 doesn't exist here, so the clock
+	 * buffer keeps the state the modem left it in.
+	 */
+	if (cp_is_s5400(mc))
+		exynos_pcie_poweroff(mc->pcie_ch_num);
+
 	gpio_power_off_cp(mc);
 	print_mc_state(mc);
 
-	pcie_clean_dislink(mc);
+	if (!cp_is_s5400(mc))
+		pcie_clean_dislink(mc);
 
 exit:
 	mif_err("---\n");
@@ -1174,6 +1210,19 @@ static int power_reset_dump_cp(struct modem_ctl *mc, bool silent)
 	struct mem_link_device *mld = to_mem_link_device(ld);
 
 	mif_info("%s: +++\n", mc->name);
+
+	/*
+	 * S5400: after the warm reset on the lines below, Google's driver
+	 * writes the CP PMIC's warm-reset sequence over the bit-banged SPMI
+	 * bus (cp_pmic.c, pmic_warm_reset_sequence()). Neither is ported, and
+	 * half a warm reset isn't one: refuse before any line or state
+	 * changes. The modem stays as it crashed until a reboot.
+	 */
+	if (cp_is_s5400(mc)) {
+		mif_err("%s: the S5400's dump reset isn't supported here: reboot\n",
+			mc->name);
+		return -EOPNOTSUPP;
+	}
 
 	clear_boot_stage(mc);
 
@@ -1314,7 +1363,8 @@ static int check_cp_status(struct modem_ctl *mc, unsigned int count, bool check_
 		if (check_msi) {
 			val = (int)ioread32(mld->msi_reg_base +
 				offsetof(struct msi_reg_type, boot_stage));
-			if (val == BOOT_STAGE_DONE_MASK) {
+			if (val == (cp_is_s5400(mc) ? BOOT_STAGE_5400_DONE_MASK :
+						      BOOT_STAGE_DONE_MASK)) {
 				check_done = true;
 				break;
 			}
@@ -1474,6 +1524,174 @@ static int start_normal_boot(struct modem_ctl *mc)
 			goto status_error;
 
 		register_pcie(ld);
+	}
+
+status_error:
+	if (ret < 0) {
+		mif_err("ERR! check_cp_status fail (err %d)\n", ret);
+		if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE)
+			debug_cp_rom_boot_img(mld);
+		if (cpif_wake_lock_active(mc->ws))
+			cpif_wake_unlock(mc->ws);
+
+		return ret;
+	}
+
+	mif_info("---\n");
+	return 0;
+}
+
+/*
+ * S5400: the boot stage after BL1 (check_bl1) or after the bootloader, as
+ * Google's check_boot_status(). On a failure that one also dumps the
+ * endpoint's configuration space and 128 bytes of the doorbell's BAR; here
+ * only the MSI block is printed, which is memory: the modem's BAR must not
+ * be read once its link may be down.
+ */
+static int check_boot_status(struct modem_ctl *mc, unsigned int count, bool check_bl1)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	u32 want = check_bl1 ? BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_MASK :
+			       BOOT_STAGE_5400_DONE_MASK;
+	unsigned int cnt = 0;
+	u32 val;
+
+	do {
+		/* ensure that CP updates the value */
+		msleep(20);
+
+		val = READ_MSI_REG_FIELD(mld, boot_stage);
+		mif_info_limited("boot_stage: %X sub_boot_stage: %X otp_version: %X (cnt %u)\n",
+				 val, READ_MSI_REG_FIELD(mld, sub_boot_stage),
+				 READ_MSI_REG_FIELD(mld, otp_version), cnt);
+		if (val == want) {
+			mif_info("boot_stage == 0x%X (cnt %u)\n", val, cnt);
+			if (cnt == 0)
+				usleep_range(10000, 11000);
+			return 0;
+		}
+	} while (++cnt < count);
+
+	mif_err("ERR! boot_stage == 0x%X, not 0x%X (cnt %u)\n", val, want, cnt);
+	mif_err("sub_boot_stage:0x%X otp_version:0x%X flag_cafe:0x%X db_loop_cnt:0x%X db_received:0x%X boot_size:0x%X\n",
+		READ_MSI_REG_FIELD(mld, sub_boot_stage),
+		READ_MSI_REG_FIELD(mld, otp_version),
+		READ_MSI_REG_FIELD(mld, flag_cafe),
+		READ_MSI_REG_FIELD(mld, db_loop_cnt),
+		READ_MSI_REG_FIELD(mld, db_received),
+		READ_MSI_REG_FIELD(mld, boot_size));
+
+	return -EFAULT;
+}
+
+/*
+ * S5400, first stage (CP_BOOT_MODE_NORMAL_BL1): as start_normal_boot() up
+ * to the ROM taking its image over the Gen1 link, but the image is BL1 and
+ * the link stays up for the second stage. Google's start_normal_boot_bl1().
+ */
+static int start_normal_boot_bl1(struct modem_ctl *mc)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	int ret = 0;
+
+	mif_info("+++\n");
+
+	if (init_control_messages(mc))
+		mif_err("Failed to initialize control messages\n");
+
+	/* 2cp dump WA */
+	if (timer_pending(&mld->crash_ack_timer))
+		timer_delete(&mld->crash_ack_timer);
+	atomic_set(&mld->forced_cp_crash, 0);
+
+	mif_info("Set link mode to LINK_MODE_BOOT.\n");
+
+	if (ld->link_prepare_normal_boot)
+		ld->link_prepare_normal_boot(ld, mc->bootd);
+
+	change_modem_state(mc, STATE_BOOTING);
+
+	mif_info("Disable phone active interrupt.\n");
+	mif_disable_irq(&mc->cp_gpio_irq[CP_GPIO_IRQ_CP2AP_CP_ACTIVE]);
+
+	mif_gpio_set_value(&mc->cp_gpio[CP_GPIO_AP2CP_AP_ACTIVE], 1, 0);
+	mc->phone_state = STATE_BOOTING;
+
+	if (ld->link_start_normal_boot) {
+		mif_info("link_start_normal_boot\n");
+		ld->link_start_normal_boot(ld, mc->iod);
+	}
+
+	ret = modem_ctrl_check_offset_data(mc);
+	if (ret) {
+		mif_err("modem_ctrl_check_offset_data() error:%d\n", ret);
+		return ret;
+	}
+
+	if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE) {
+		/* as start_normal_boot(): no endpoint, no boot */
+		ret = register_pcie(ld);
+		if (ret < 0) {
+			mif_err("ERR! no PCIe endpoint for the ROM boot (err %d)\n", ret);
+			goto status_error;
+		}
+		if (mc->s51xx_pdev && mc->pcie_registered)
+			set_cp_rom_boot_img(mld);
+
+		ret = check_boot_status(mc, 200, true);
+	}
+
+status_error:
+	if (ret < 0) {
+		mif_err("ERR! check_boot_status fail (err %d)\n", ret);
+		if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE)
+			debug_cp_rom_boot_img(mld);
+		if (cpif_wake_lock_active(mc->ws))
+			cpif_wake_unlock(mc->ws);
+
+		return ret;
+	}
+
+	mif_info("---\n");
+	return 0;
+}
+
+/*
+ * S5400, second stage (CP_BOOT_MODE_NORMAL_BOOTLOADER): BL1 takes the
+ * bootloader the same way, then the link goes down and comes back at full
+ * speed for the main firmware, as at the end of start_normal_boot().
+ * Google's start_normal_boot_bootloader().
+ */
+static int start_normal_boot_bootloader(struct modem_ctl *mc)
+{
+	struct link_device *ld = get_current_link(mc->bootd);
+	struct mem_link_device *mld = to_mem_link_device(ld);
+	int ret = 0;
+	u32 val;
+
+	mif_info("+++\n");
+
+	if (mld->attrs & LINK_ATTR_XMIT_BTDLR_PCIE) {
+		if (mc->s51xx_pdev && mc->pcie_registered)
+			set_cp_rom_boot_img(mld);
+
+		ret = check_boot_status(mc, 200, false);
+		if (ret < 0)
+			goto status_error;
+
+		CLEAR_MSI_REG_FIELD(mld, boot_stage);
+		val = READ_MSI_REG_FIELD(mld, boot_stage);
+		mif_info("Clear boot_stage == 0x%X\n", val);
+
+		s5100_poweroff_pcie(mc, false);
+
+		ret = check_cp_status(mc, 200, false);
+		if (ret < 0)
+			goto status_error;
+
+		s5100_poweron_pcie(mc, false);
 	}
 
 status_error:
@@ -1678,6 +1896,13 @@ static int start_dump_boot(struct modem_ctl *mc)
 	int err = 0;
 
 	mif_err("+++\n");
+
+	/* S5400: no dump boot without the dump reset (power_reset_dump_cp()) */
+	if (cp_is_s5400(mc)) {
+		mif_err("%s: the S5400's dump boot isn't supported here: reboot\n",
+			mc->name);
+		return -EOPNOTSUPP;
+	}
 
 	/* Change phone state to CRASH_EXIT */
 	mc->phone_state = STATE_CRASH_EXIT;
@@ -2019,6 +2244,17 @@ static int suspend_cp(struct modem_ctl *mc)
 			mif_err("abort suspend\n");
 			return -EBUSY;
 		}
+
+		/*
+		 * From Google's S5400 driver, which has it for every modem it
+		 * drives; here for the S5400 only, to leave the others alone.
+		 */
+		if (cp_is_s5400(mc) && mc->cp_ever_powered_on &&
+		    mc->phone_state != STATE_ONLINE) {
+			mif_info("Abort suspend since CP state (%s) is not ONLINE\n",
+				 cp_state_str(mc->phone_state));
+			return -EBUSY;
+		}
 	} while (0);
 
 #if !IS_ENABLED(CONFIG_CP_LCD_NOTIFIER)
@@ -2129,6 +2365,10 @@ static void s5100_get_ops(struct modem_ctl *mc)
 	mc->ops.silent_reset = silent_reset_cp;
 
 	mc->ops.start_normal_boot = start_normal_boot;
+	if (cp_is_s5400(mc)) {
+		mc->ops.start_normal_boot_bl1 = start_normal_boot_bl1;
+		mc->ops.start_normal_boot_bootloader = start_normal_boot_bootloader;
+	}
 	mc->ops.complete_normal_boot = complete_normal_boot;
 
 	mc->ops.start_dump_boot = start_dump_boot;
@@ -2152,6 +2392,8 @@ static struct device_node *cp_lines_node(struct device_node *np)
 	if (of_property_present(np, "ap2cp-wakeup-gpios"))
 		return of_node_get(np);
 	modem = of_find_compatible_node(NULL, NULL, "samsung,s5300-modem");
+	if (!modem)
+		modem = of_find_compatible_node(NULL, NULL, "samsung,s5400-modem");
 	return modem ?: of_node_get(np);
 }
 
@@ -2239,6 +2481,35 @@ static int s5100_get_pdata(struct modem_ctl *mc, struct modem_data *pdata)
 				mc->cp_gpio_irq[mc->cp_gpio[i].irq_type].not_alive =
 					pdata->cp2ap_active_not_alive;
 			}
+		}
+	}
+
+	/*
+	 * S5400: its partial-reset line, optional, next to the others and
+	 * low from here until the power-on like them (Google's driver). No
+	 * other modem has one, and none is asked for it.
+	 */
+	if (cp_is_s5400(mc)) {
+		struct cpif_gpio *prst = &mc->cp_gpio_partial_rst;
+		struct gpio_desc *desc;
+
+		prst->label = "AP2CP_PARTIAL_RST_N";
+		prst->node_name = "ap2cp-partial-rst";
+		desc = devm_fwnode_gpiod_get(&pdev->dev, of_fwnode_handle(lines),
+					     prst->node_name, GPIOD_ASIS,
+					     prst->label);
+		if (PTR_ERR(desc) == -ENOENT) {
+			mif_info("no %s-gpios: the line stays as it is\n",
+				 prst->node_name);
+		} else if (IS_ERR(desc)) {
+			of_node_put(lines);
+			return dev_err_probe(&pdev->dev, PTR_ERR(desc), "%s\n",
+					     prst->label);
+		} else {
+			prst->desc = desc;
+			prst->valid = true;
+			gpiod_set_consumer_name(desc, prst->label);
+			gpiod_direction_output_raw(desc, 0);
 		}
 	}
 

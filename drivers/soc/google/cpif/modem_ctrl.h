@@ -19,6 +19,14 @@ struct msi_reg_type {
 	u32 img_addr_lo;
 	u32 img_addr_hi;
 	u32 img_size;
+	/* From here on the S5400's ROM and BL1 only; an S5300 never has them */
+	u32 otp_version;
+	u32 unused[3];
+	u32 flag_cafe;
+	u32 sub_boot_stage;
+	u32 db_loop_cnt;
+	u32 db_received;
+	u32 boot_size;
 };
 
 enum boot_stage_bit {
@@ -41,6 +49,39 @@ enum boot_stage_bit {
 
 /* Every bits of boot_stage_bit are filled */
 #define BOOT_STAGE_DONE_MASK	(BIT(BOOT_STAGE_DONE_BIT + 1) - 1)
+
+/*
+ * The S5400 boots in two stages (BL1, then the bootloader) and counts
+ * them in the same word (Google's radio/samsung/s5400 modem_ctrl.h).
+ */
+enum boot_stage_bit_s5400 {
+	BOOT_STAGE_5400_ROM_BIT,
+	BOOT_STAGE_5400_PCI_LINKUP_START_BIT,
+	BOOT_STAGE_5400_PCI_LTSSM_DISABLE_BIT,
+	BOOT_STAGE_5400_PCI_PHY_INIT_DONE_BIT,
+	BOOT_STAGE_5400_PCI_DBI_DONE_BIT,
+	BOOT_STAGE_5400_PCI_MSI_START_BIT,
+	BOOT_STAGE_5400_PCI_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PSP_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1B_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_DONE_BIT,
+	BOOT_STAGE_5400_BL1_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT,
+	BOOT_STAGE_5400_RESERVED_BIT,
+	/* Not documented, but this is the last stage */
+	BOOT_STAGE_5400_DONE_BIT,
+};
+
+#define BOOT_STAGE_5400_DONE_MASK	(BIT(BOOT_STAGE_5400_DONE_BIT + 1) - 1)
+#define BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_MASK \
+	(BIT(BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT + 1) - 1)
+
+#define CLEAR_MSI_REG_FIELD(mld, field) \
+	iowrite32(0, (mld)->msi_reg_base + offsetof(struct msi_reg_type, field))
+#define READ_MSI_REG_FIELD(mld, field) \
+	ioread32((mld)->msi_reg_base + offsetof(struct msi_reg_type, field))
 #endif
 
 void modem_ctrl_set_kerneltime(struct modem_ctl *mc);

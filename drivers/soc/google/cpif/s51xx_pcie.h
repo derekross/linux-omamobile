@@ -43,6 +43,14 @@ struct s51xx_pcie {
 	struct exynos_pcie_register_event pcie_event;
 	struct exynos_pcie_register_event pcie_cpl_timeout_event;
 	struct pci_saved_state *pci_saved_configs;
+
+	/*
+	 * S5400 only (false and NULL for every other modem): its BARs stay
+	 * as the PCI core assigned them, and the configuration of the first
+	 * enumeration is kept for the link-ups of a later boot.
+	 */
+	bool s5400;
+	struct pci_saved_state *first_pci_saved_configs;
 };
 
 //extern struct s51xx_pcie s5100pcie;

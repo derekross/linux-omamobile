@@ -115,6 +115,11 @@ static struct modem_ctl *create_modemctl_device(struct platform_device *pdev,
 	modemctl->dev = dev;
 	modemctl->name = pdata->name;
 	modemctl->mdm_data = pdata;
+	/* As Google's S5400 driver chooses it; before, every name was an S5300 */
+	if (!strncmp(modemctl->name, "s5400", 5))
+		modemctl->variant = MODEM_SEC_5400;
+	else
+		modemctl->variant = MODEM_SEC_5300;
 
 	modemctl->msd = msd;
 

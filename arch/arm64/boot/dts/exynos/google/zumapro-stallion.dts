@@ -984,6 +984,10 @@
 		reset-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "Top";
+		/* the slots the AoC reads (stock's tuning) */
+		ti,vmon-slot-no = <0>;
+		ti,imon-slot-no = <8>;
+		ti,vbat-slot-no = <10>;
 	};
 
 	tas2572_bottom: amplifier@49 {
@@ -992,6 +996,10 @@
 		reset-gpios = <&gph2 1 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "Bottom";
+		/* the slots the AoC reads (stock's tuning) */
+		ti,vmon-slot-no = <4>;
+		ti,imon-slot-no = <12>;
+		ti,vbat-slot-no = <14>;
 	};
 };
 

@@ -192,7 +192,7 @@
 		gpio = <&pmic_sub_gpio 2 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		startup-delay-us = <2000>;
-		status = "disabled";
+		status = "okay";
 	};
 
 	/* The main camera's digital supply: a switch on the main PMIC's GPIO 0. */
@@ -201,7 +201,7 @@
 		regulator-name = "cam-main-vdig";
 		gpio = <&pmic_main_gpio 0 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		status = "disabled";
+		status = "okay";
 	};
 
 	/* UFS VCC, switched by gpp0-1 as on stock. */
@@ -250,6 +250,24 @@
 	};
 
 	/*
+	 * The camera receivers' driver takes only buffers below 4 GiB, and
+	 * RAM below 4 GiB is too fragmented here for the default CMA area
+	 * ("cma: Failed to reserve 384 MiB"), so they get a pool of their own.
+	 * Four 4208x3072 RAW10 frames and the scratch frame are about 80 MiB;
+	 * the pool is 128 MiB, as the Pixel 7 Pro's is, which leaves room to
+	 * spare. In the largest run of plain RAM below 4 GiB that no stock
+	 * reservation and no bootloader range touches; reusable, so its pages
+	 * serve movable allocations while no camera streams.
+	 */
+	camera_pool: camera-pool {
+		compatible = "shared-dma-pool";
+		reusable;
+		size = <0x08000000>;
+		alignment = <0x0 0x00200000>;
+		alloc-ranges = <0x0 0xc4000000 0x14000000>;
+	};
+
+	/*
 	 * All of the Wi-Fi chip's DMA buffers come from this pool. It keeps
 	 * driver bugs away from the rest of RAM; it does not confine the
 	 * chip's own firmware, as the HSI2 System MMU and S2MPU see PCIe and
@@ -276,7 +294,7 @@
 			compatible = "samsung,s2mpg14-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;
-			status = "disabled";
+			status = "okay";
 		};
 
 		regulators {
@@ -310,7 +328,7 @@
 			compatible = "samsung,s2mpg15-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;
-			status = "disabled";
+			status = "okay";
 		};
 
 		regulators {
@@ -417,10 +435,10 @@
 
 /* The main camera's receiver: three C-PHY trios on DC-PHY slave 0. */
 &csis0 {
+	memory-region = <&camera_pool>;
 	/* without them the link decodes frame starts and nothing else */
 	google,lrte-packet-delimiters;
-	/* on with the cameras overlay */
-	status = "disabled";
+	status = "okay";
 
 	port {
 		csis0_in: endpoint {
@@ -433,8 +451,8 @@
 
 /* The ultrawide's receiver: four D-PHY lanes on slave 1. */
 &csis1 {
-	/* on with the cameras overlay */
-	status = "disabled";
+	memory-region = <&camera_pool>;
+	status = "okay";
 
 	port {
 		csis1_in: endpoint {
@@ -446,8 +464,8 @@
 
 /* The front camera's receiver. */
 &csis6 {
-	/* on with the cameras overlay */
-	status = "disabled";
+	memory-region = <&camera_pool>;
+	status = "okay";
 
 	port {
 		csis6_in: endpoint {
@@ -460,8 +478,7 @@
 /* The receive settings are a data file taken from the owner's own phone. */
 &csis_dcphy {
 	firmware-name = "omamobile/camera/zumapro-dcphy.bin";
-	/* on with the cameras overlay */
-	status = "disabled";
+	status = "okay";
 };
 
 /*
@@ -629,8 +646,7 @@
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&hsi2c2_bus>;
-	/* on with the cameras overlay */
-	status = "disabled";
+	status = "okay";
 
 	cam_uw: camera@1a {
 		compatible = "sony,imx712";
@@ -651,6 +667,8 @@
 		vana-supply = <&cam_ldo3>;
 		firmware-name = "omamobile/camera/imx712-uw.bin";
 		orientation = <1>;	/* back */
+		/* the same part as the front camera (an IMX712), mounted the other way round */
+		rotation = <90>;
 
 		port {
 			cam_uw_out: endpoint {
@@ -672,8 +690,7 @@
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&hsi2c3_bus>;
-	/* on with the cameras overlay */
-	status = "disabled";
+	status = "okay";
 
 	cam_front: camera@1a {
 		compatible = "sony,imx712";
@@ -695,6 +712,7 @@
 		/* the same sensor and modes as the ultrawide */
 		firmware-name = "omamobile/camera/imx712-uw.bin";
 		orientation = <0>;	/* front */
+		rotation = <270>;
 
 		port {
 			cam_front_out: endpoint {
@@ -745,7 +763,7 @@
 		vin3-supply = <&cam_bb>;
 		vin4-supply = <&cam_bb>;
 		vin5-supply = <&cam_bb>;
-		status = "disabled";
+		status = "okay";
 
 		regulators {
 			cam_ldo1: ldo1 {
@@ -801,7 +819,7 @@
 		regulator-min-microvolt = <3200000>;
 		regulator-max-microvolt = <3200000>;
 		regulator-enable-ramp-delay = <2000>;
-		status = "disabled";
+		status = "okay";
 	};
 };
 
@@ -816,8 +834,7 @@
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&hsi2c5_bus>;
-	/* on with the cameras overlay */
-	status = "disabled";
+	status = "okay";
 
 	cam_main: camera@56 {
 		compatible = "samsung,s5kgn8";
@@ -841,6 +858,8 @@
 		/* its lines burst at over 2 GB/s; 550 MB/s lines land cleanly */
 		samsung,max-line-throughput = <500>;
 		orientation = <1>;	/* back */
+		rotation = <270>;
+		lens-focus = <&main_lens>;
 
 		port {
 			cam_main_out: endpoint {
@@ -850,6 +869,17 @@
 				link-frequencies = /bits/ 64 <1370112000>;
 			};
 		};
+	};
+
+	/*
+	 * The main camera's focus controller, an onsemi LC898129, as on the 9a;
+	 * it shares the module's supplies and reset with the sensor, which
+	 * powers it while streaming.
+	 */
+	main_lens: lens@24 {
+		compatible = "onnn,lc898129";
+		reg = <0x24>;
+		vio-supply = <&cam_1v8>;
 	};
 };
 
@@ -1215,6 +1245,10 @@
 	status = "okay";
 };
 
+&sysreg_ispfe {
+	status = "okay";
+};
+
 &sysreg_peric0 {
 	status = "okay";
 };
@@ -1304,6 +1338,14 @@
 	status = "okay";
 };
 
+&usi2 {
+	status = "okay";
+};
+
+&usi3 {
+	status = "okay";
+};
+
 &usi3_hsi0 {
 	status = "okay";
 };
@@ -1313,6 +1355,10 @@
 };
 
 &usi4_hsi0 {
+	status = "okay";
+};
+
+&usi5 {
 	status = "okay";
 };
 

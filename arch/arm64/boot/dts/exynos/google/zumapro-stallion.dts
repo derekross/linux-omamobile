@@ -86,8 +86,7 @@
 	 * Pixel 9a's (stock dtbo fragment@106, goodix,fingerprint under odm):
 	 * its SPI bus belongs to the secure world, so the node sits on no bus
 	 * and describes only the event line on gpa7-6 and the reset on gpp1-0.
-	 * Its 3.3 V, S2MPG15 LDO15S, is always on. Off until the fingerprint
-	 * overlay turns it on.
+	 * Its 3.3 V, S2MPG15 LDO15S, is always on.
 	 */
 	fingerprint {
 		compatible = "goodix,g7-udfps";
@@ -96,7 +95,6 @@
 		reset-gpios = <&gpp1 0 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&fp_irq &fp_rst>;
-		status = "disabled";
 	};
 
 	gpio-keys {

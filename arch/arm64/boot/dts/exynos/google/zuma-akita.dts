@@ -443,6 +443,10 @@
 	};
 };
 
+&sysreg_apm {
+	status = "okay";
+};
+
 &sysreg_peric0 {
 	status = "okay";
 };
@@ -526,6 +530,33 @@
 };
 
 /*
+ * Bluetooth: the BCM4383's UART side on the APM's USI1 UART, wired as on
+ * the Pixel 8 Pro (Google's zuma-board-bluetooth.dtsi, which akita takes
+ * unchanged): BT_REG_ON gpn8-0, BT_DEV_WAKE gpn9-0, BT_HOST_WAKE gpn6-0,
+ * the UART pads gpa3-0 to gpa3-3, and gpp24-3 clocking the flip-flop that
+ * latches BT_REG_ON, as on the Pixel 9a's BCM4383. btbcm loads the stock
+ * patch as brcm/BCM.google,zuma-akita.hcd, taken from the owner's own
+ * image, never shipped.
+ */
+&uart18 {
+	pinctrl-0 = <&uart18_bus>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4383-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_power &bt_ble_dbo &bt_host_wake>;
+		max-speed = <3000000>;
+		shutdown-gpios = <&gpn8 0 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpn9 0 GPIO_ACTIVE_HIGH>;
+		brcm,ble-dbo-gpios = <&gpp24 3 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpn6 0 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "host-wakeup";
+	};
+};
+
+/*
  * Behind the init's storage guard (only slot B's boot images and userdata
  * writable), which sets every partition read-only before anything mounts
  * them.
@@ -560,5 +591,9 @@
 };
 
 &usi14 {
+	status = "okay";
+};
+
+&usi_apm1 {
 	status = "okay";
 };

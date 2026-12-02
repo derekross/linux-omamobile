@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Google TG4C DSI command-mode AMOLED panel (Google Pixel 9a)
+ * Google TG4C and STAEA DSI command-mode AMOLED panels (Google Pixel 9a and
+ * Pixel 10a)
  *
- * Command sequences from Google's MIT-licensed panel driver
- * (google-modules/display/panels/tegu/panel-gs-tg4c.c).
+ * TG4C command sequences from Google's MIT-licensed panel driver
+ * (google-modules/display/panels/tegu/panel-gs-tg4c.c). STAEA's from
+ * Google's panel-gs-staea module (MODULE_LICENSE "Dual MIT/GPL"), whose
+ * source is not published, as built into the Pixel 10a's factory image:
+ * it sends the same rate, sleep and LHBM commands as the TG4C, at other
+ * brightness levels.
  *
  * The bootloader powers the panel on, initialises it and leaves it running
  * at 60 Hz. The driver takes it over as it is and never resets it or
@@ -13,14 +18,15 @@
  * not handled.
  *
  * The Pixel 9a comes with one of three panels, so the driver reads the
- * panel's ID before its first command, and a panel that is not a TG4C
- * gets no commands.
+ * panel's ID before its first command, and a panel that is not the one
+ * its compatible names gets no commands.
  */
 
 #include <linux/backlight.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
@@ -30,17 +36,7 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
-/*
- * Google's normal range, up to 1200 nits; the levels above it are high
- * brightness mode and are left alone.
- */
-#define TG4C_MAX_BRIGHTNESS	3628
-#define TG4C_DEFAULT_BRIGHTNESS	1829
 #define TG4C_LHBM_TIMEOUT_MS	3000
-/* Google's LHBM gamma set thresholds */
-#define TG4C_LHBM_GAMMASET1	3628
-#define TG4C_LHBM_GAMMASET2	2774
-#define TG4C_LHBM_GAMMASET3	2186
 
 /* local high brightness mode (the fingerprint circle): off unless allowed */
 static bool allow_lhbm;
@@ -65,9 +61,56 @@ static const u8 tg4c_cmd2_page2[] = { 0xF0, 0x55, 0xAA, 0x52, 0x08, 0x02 };
  * commands.
  */
 static const u8 tg4c_id_regs[] = { 0xda, 0xdb, 0xdc, MIPI_DCS_READ_DDB_START };
-#define TG4C_ID1		0x04
-#define TG4C_ID3		0x00
-#define TG4C_ID3_ALT		0x40
+
+/**
+ * struct tg4c_desc - what differs between the panels
+ * @name: the panel's name in messages
+ * @id1: its MIPI DCS ID1 (the module's manufacturer)
+ * @id3: the ID3 values (module/driver ID) its builds report
+ * @num_id3: entries in @id3
+ * @max_brightness: the top of Google's normal range; the levels above it are
+ *	high brightness mode and are left alone
+ * @default_brightness: Google's default level
+ * @lhbm_gammaset: Google's LHBM gamma set thresholds: above the first
+ *	brightness level set 1, above the second set 2, above the third set 3,
+ *	else set 4
+ */
+struct tg4c_desc {
+	const char *name;
+	u8 id1;
+	u8 id3[2];
+	unsigned int num_id3;
+	u16 max_brightness;
+	u16 default_brightness;
+	u16 lhbm_gammaset[3];
+};
+
+/* up to 1200 nits */
+static const struct tg4c_desc tg4c_desc = {
+	.name = "TG4C",
+	.id1 = 0x04,
+	.id3 = { 0x00, 0x40 },
+	.num_id3 = 2,
+	.max_brightness = 3628,
+	.default_brightness = 1829,
+	.lhbm_gammaset = { 3628, 2774, 2186 },
+};
+
+/*
+ * Up to 1400 nits. The bootloader names the panel google-staea.3500a040
+ * (ID1 0x40, ID2 0xa0, ID3 0x00), and Google's module uses the same DSC
+ * 1.2 setup as the TG4C's. Its LHBM thresholds are "at or above" 3398,
+ * 2841 and 2225.
+ */
+static const struct tg4c_desc staea_desc = {
+	.name = "STAEA",
+	.id1 = 0x40,
+	.id3 = { 0x00 },
+	.num_id3 = 1,
+	.max_brightness = 3826,
+	.default_brightness = 1870,
+	.lhbm_gammaset = { 3397, 2840, 2224 },
+};
 
 enum tg4c_id {
 	TG4C_ID_UNREAD,
@@ -78,6 +121,7 @@ enum tg4c_id {
 struct tg4c {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	const struct tg4c_desc *desc;
 	/* serialises commands from the panel and backlight paths */
 	struct mutex lock;
 	/* out of sleep: commands and frames reach the panel */
@@ -99,8 +143,8 @@ static inline struct tg4c *to_tg4c(struct drm_panel *panel)
  * Lock held. Google's tegu device tree lists three panels for the Pixel 9a
  * (TG4A, TG4B and TG4C), whose commands differ: TG4B's rate switch, for
  * one, sends more than TG4C's. A panel whose manufacturer or module ID is
- * not the TG4C's is another panel. ID2 changes with the panel's build and
- * is not checked.
+ * not the expected panel's is another panel. ID2 changes with the panel's
+ * build and is not checked.
  *
  * The ID is read before the first command rather than at probe, because
  * gs-dsim-cmd refuses reads as well as writes (-EPERM) until its allow_tx
@@ -112,8 +156,10 @@ static inline struct tg4c *to_tg4c(struct drm_panel *panel)
  */
 static bool tg4c_check_id(struct tg4c *ctx)
 {
+	const struct tg4c_desc *desc = ctx->desc;
 	struct device *dev = &ctx->dsi->dev;
 	u8 id[ARRAY_SIZE(tg4c_id_regs)];
+	bool id3_ok = false;
 	unsigned int i;
 	ssize_t ret;
 
@@ -125,15 +171,18 @@ static bool tg4c_check_id(struct tg4c *ctx)
 		if (ret == -EPERM)
 			return true;
 		if (ret != 1) {
-			dev_warn(dev, "panel ID not read (%zd): taken for a TG4C\n", ret);
+			dev_warn(dev, "panel ID not read (%zd): taken for a %s\n", ret,
+				 desc->name);
 			ctx->id = TG4C_ID_TG4C;
 			return true;
 		}
 	}
 
-	if (id[0] != TG4C_ID1 || (id[2] != TG4C_ID3 && id[2] != TG4C_ID3_ALT)) {
-		dev_err(dev, "panel ID %*ph is not a TG4C's: sending it no commands\n",
-			(int)sizeof(id), id);
+	for (i = 0; i < desc->num_id3; i++)
+		id3_ok |= id[2] == desc->id3[i];
+	if (id[0] != desc->id1 || !id3_ok) {
+		dev_err(dev, "panel ID %*ph is not a %s's: sending it no commands\n",
+			(int)sizeof(id), id, desc->name);
 		ctx->id = TG4C_ID_OTHER;
 		return false;
 	}
@@ -154,15 +203,16 @@ static void tg4c_write_rate(struct mipi_dsi_multi_context *ctx, unsigned int hz)
 /* lock held: Google's tg4c_set_local_hbm_gamma, on CMD2 page 2 */
 static void tg4c_lhbm_prepare(struct tg4c *ctx, struct mipi_dsi_multi_context *dsi_ctx)
 {
+	const u16 *set = ctx->desc->lhbm_gammaset;
 	u16 br = ctx->brightness;
 
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, tg4c_cmd2_page2, sizeof(tg4c_cmd2_page2));
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x07);
-	if (br > TG4C_LHBM_GAMMASET1)
+	if (br > set[0])
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x01);
-	else if (br > TG4C_LHBM_GAMMASET2)
+	else if (br > set[1])
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x02);
-	else if (br > TG4C_LHBM_GAMMASET3)
+	else if (br > set[2])
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x03);
 	else
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x04);
@@ -313,7 +363,10 @@ static int tg4c_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
 	.type = DRM_MODE_TYPE_DRIVER | (flags),				\
 }
 
-/* Google's tg4c modes: 60 Hz (preferred, the bootloader's) and 120 Hz */
+/*
+ * Google's tg4c modes, which are also staea's: 60 Hz (preferred, the
+ * bootloader's) and 120 Hz
+ */
 static const struct drm_display_mode tg4c_modes[] = {
 	TG4C_MODE(60, DRM_MODE_TYPE_PREFERRED),
 	TG4C_MODE(120, 0),
@@ -413,10 +466,11 @@ ATTRIBUTE_GROUPS(tg4c_bl);
 static int tg4c_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
+	const struct tg4c_desc *desc = of_device_get_match_data(dev);
 	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = TG4C_DEFAULT_BRIGHTNESS,
-		.max_brightness = TG4C_MAX_BRIGHTNESS,
+		.brightness = desc->default_brightness,
+		.max_brightness = desc->max_brightness,
 		.scale = BACKLIGHT_SCALE_NON_LINEAR,
 	};
 	struct backlight_device *bl;
@@ -433,8 +487,9 @@ static int tg4c_probe(struct mipi_dsi_device *dsi)
 		return ret;
 
 	ctx->dsi = dsi;
+	ctx->desc = desc;
 	ctx->hz = 60;
-	ctx->brightness = TG4C_DEFAULT_BRIGHTNESS;
+	ctx->brightness = desc->default_brightness;
 	INIT_DELAYED_WORK(&ctx->lhbm_off, tg4c_lhbm_timeout);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
@@ -488,7 +543,8 @@ static void tg4c_remove(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id tg4c_of_match[] = {
-	{ .compatible = "google,tg4c" },
+	{ .compatible = "google,staea", .data = &staea_desc },
+	{ .compatible = "google,tg4c", .data = &tg4c_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, tg4c_of_match);
@@ -503,5 +559,5 @@ static struct mipi_dsi_driver tg4c_driver = {
 };
 module_mipi_dsi_driver(tg4c_driver);
 
-MODULE_DESCRIPTION("Google TG4C DSI command mode panel");
+MODULE_DESCRIPTION("Google TG4C and STAEA DSI command mode panels");
 MODULE_LICENSE("GPL");

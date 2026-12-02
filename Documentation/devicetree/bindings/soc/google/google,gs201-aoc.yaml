@@ -71,6 +71,13 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: the AoC's System MMU
 
+  google,start-drops-playback-ring:
+    type: boolean
+    description: the board's AoC firmware empties a playback entry point's
+      ring when the stream starts. What was written to the ring before the
+      start is counted as read and never played, and no period interrupt is
+      raised for it.
+
   google,board-id:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: board id passed to the firmware

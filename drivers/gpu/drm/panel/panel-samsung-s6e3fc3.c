@@ -54,6 +54,8 @@ struct s6e3fc3 {
 	struct mipi_dsi_device *dsi;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
+	struct regulator *avdd_supply;
+	struct regulator *vdd3_supply;
 	const struct s6e3fc3_desc *desc;
 	struct drm_dsc_config dsc;
 	bool display_off;
@@ -69,6 +71,20 @@ static const u8 s6e3fc3_p10_pps[sizeof(struct drm_dsc_picture_parameter_set)] = 
 	0x04, 0x38, 0x00, 0x30, 0x02, 0x1c, 0x02, 0x1c,
 	0x02, 0x00, 0x02, 0x0e, 0x00, 0x20, 0x04, 0xa6,
 	0x00, 0x07, 0x00, 0x0c, 0x02, 0x0b, 0x02, 0x1f,
+	0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00,
+	0x06, 0x0b, 0x0b, 0x33, 0x0e, 0x1c, 0x2a, 0x38,
+	0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b,
+	0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40,
+	0x09, 0xbe, 0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8,
+	0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xf6,
+	0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4,
+};
+
+static const u8 s6e3fc3_ams646yd01_pps[sizeof(struct drm_dsc_picture_parameter_set)] = {
+	0x11, 0x00, 0x00, 0x89, 0x30, 0x80, 0x09, 0x60,
+	0x04, 0x38, 0x00, 0x28, 0x02, 0x1c, 0x02, 0x1c,
+	0x02, 0x00, 0x02, 0x0e, 0x00, 0x20, 0x03, 0xdd,
+	0x00, 0x07, 0x00, 0x0c, 0x02, 0x77, 0x02, 0x8b,
 	0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00,
 	0x06, 0x0b, 0x0b, 0x33, 0x0e, 0x1c, 0x2a, 0x38,
 	0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b,
@@ -150,6 +166,45 @@ static void s6e3fc3_p10_init(struct mipi_dsi_multi_context *ctx)
 	s6e3fc3_lock_lvl2(ctx);
 }
 
+/* Cold init for AMS646YD01 (Samsung Galaxy S20 FE / r8q) at 120 Hz */
+static void s6e3fc3_ams646yd01_init(struct mipi_dsi_multi_context *ctx)
+{
+	mipi_dsi_dcs_exit_sleep_mode_multi(ctx);
+	mipi_dsi_msleep(ctx, 120);
+
+	s6e3fc3_unlock_lvl2(ctx);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf2,
+				     0x00, 0x05, 0x0e, 0x58, 0x54, 0x01, 0x0c, 0x00,
+				     0x04, 0x27, 0x24, 0x2f, 0xb0, 0x0c, 0x09, 0x74,
+				     0x26, 0xe4, 0x0c, 0x00, 0x04, 0x10, 0x00, 0x10,
+				     0x26, 0xa8, 0x10, 0x00, 0x10, 0x10, 0x34, 0x10,
+				     0x00, 0x40, 0x30, 0xc8, 0x00, 0xc8, 0x00, 0x00,
+				     0xce);
+	mipi_dsi_dcs_write_seq_multi(ctx, MIPI_DCS_SET_TEAR_ON, 0x00);
+	mipi_dsi_dcs_set_column_address_multi(ctx, 0, 1080 - 1);
+	mipi_dsi_dcs_set_page_address_multi(ctx, 0, 2400 - 1);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xe5, 0x15);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xed, 0x44, 0x4c, 0x20);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x04, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf2, 0x54);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xcc, 0x5c, 0x51);
+	s6e3fc3_lock_lvl2(ctx);
+}
+
+static void s6e3fc3_ams646yd01_post_dsc(struct mipi_dsi_multi_context *ctx)
+{
+	s6e3fc3_unlock_lvl2(ctx);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x27, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf2, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x2e, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xf2, 0x55);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xb0, 0x00, 0x92, 0x63);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x63, 0x04);
+	s6e3fc3_freq_update(ctx);
+	mipi_dsi_msleep(ctx, 90);
+	s6e3fc3_lock_lvl2(ctx);
+}
+
 /*
  * TE2 on, with the vendor driver's timings for 60 and 90 Hz and for its
  * low-power mode (s6e3fc3_p10_send_te2_cmds()). 0xf2 0xcc and 0xf2 0xc4
@@ -192,6 +247,45 @@ static void s6e3fc3_dsc(struct s6e3fc3 *ctx,
 	}
 }
 
+static int s6e3fc3_enable_supplies(struct s6e3fc3 *ctx)
+{
+	int ret;
+
+	if (ctx->vdd3_supply) {
+		ret = regulator_enable(ctx->vdd3_supply);
+		if (ret < 0)
+			return ret;
+	}
+
+	ret = regulator_bulk_enable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+	if (ret < 0)
+		goto err_vdd3;
+
+	if (ctx->avdd_supply) {
+		ret = regulator_enable(ctx->avdd_supply);
+		if (ret < 0)
+			goto err_bulk;
+	}
+
+	return 0;
+
+err_bulk:
+	regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+err_vdd3:
+	if (ctx->vdd3_supply)
+		regulator_disable(ctx->vdd3_supply);
+	return ret;
+}
+
+static void s6e3fc3_disable_supplies(struct s6e3fc3 *ctx)
+{
+	if (ctx->avdd_supply)
+		regulator_disable(ctx->avdd_supply);
+	regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+	if (ctx->vdd3_supply)
+		regulator_disable(ctx->vdd3_supply);
+}
+
 static void s6e3fc3_set_display_on(struct s6e3fc3 *ctx,
 				   struct mipi_dsi_multi_context *dsi_ctx)
 {
@@ -218,8 +312,7 @@ static int s6e3fc3_prepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(s6e3fc3_supplies),
-				    ctx->supplies);
+	ret = s6e3fc3_enable_supplies(ctx);
 	if (ret < 0)
 		return ret;
 	usleep_range(5000, 6000);
@@ -237,8 +330,7 @@ static int s6e3fc3_prepare(struct drm_panel *panel)
 				     S6E3FC3_WRCTRLD_BCTRL);
 	if (dsi_ctx.accum_err) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies),
-				       ctx->supplies);
+		s6e3fc3_disable_supplies(ctx);
 	}
 
 	return dsi_ctx.accum_err;
@@ -282,7 +374,7 @@ static int s6e3fc3_unprepare(struct drm_panel *panel)
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9f, 0x5a, 0x5a);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+	s6e3fc3_disable_supplies(ctx);
 
 	return 0;
 }
@@ -300,6 +392,22 @@ static const struct drm_display_mode s6e3fc3_p10_mode = {
 	.vtotal = 2400 + 12 + 4 + 26,
 	.width_mm = 66,
 	.height_mm = 146,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+/* 1080x2400 at 120 Hz for AMS646YD01 (Samsung Galaxy S20 FE / r8q) */
+static const struct drm_display_mode s6e3fc3_ams646yd01_mode = {
+	.clock = (1080 + 80 + 84 + 88) * (2400 + 15 + 2 + 2) * 120 / 1000,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 80,
+	.hsync_end = 1080 + 80 + 84,
+	.htotal = 1080 + 80 + 84 + 88,
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 15,
+	.vsync_end = 2400 + 15 + 2,
+	.vtotal = 2400 + 15 + 2 + 2,
+	.width_mm = 67,
+	.height_mm = 150,
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
@@ -387,6 +495,22 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
 
+	ctx->avdd_supply = devm_regulator_get_optional(dev, "avdd");
+	if (IS_ERR(ctx->avdd_supply)) {
+		if (PTR_ERR(ctx->avdd_supply) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(ctx->avdd_supply),
+					     "failed to get avdd regulator\n");
+		ctx->avdd_supply = NULL;
+	}
+
+	ctx->vdd3_supply = devm_regulator_get_optional(dev, "vdd3");
+	if (IS_ERR(ctx->vdd3_supply)) {
+		if (PTR_ERR(ctx->vdd3_supply) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(ctx->vdd3_supply),
+					     "failed to get vdd3 regulator\n");
+		ctx->vdd3_supply = NULL;
+	}
+
 	/*
 	 * Keep the line as the bootloader left it: driving it here would
 	 * reset a running panel and blank the screen.
@@ -403,8 +527,7 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 
 	if (handover) {
 		/* Hold the rails the bootloader turned on. */
-		ret = regulator_bulk_enable(ARRAY_SIZE(s6e3fc3_supplies),
-					    ctx->supplies);
+		ret = s6e3fc3_enable_supplies(ctx);
 		if (ret < 0)
 			return dev_err_probe(dev, ret, "failed to enable regulators\n");
 		ret = gpiod_direction_output(ctx->reset_gpio, 0);
@@ -480,8 +603,22 @@ static const struct s6e3fc3_desc s6e3fc3_p10_desc = {
 	.post_dsc = NULL,
 };
 
+static const struct s6e3fc3_desc s6e3fc3_ams646yd01_desc = {
+	.mode = &s6e3fc3_ams646yd01_mode,
+	.pps = s6e3fc3_ams646yd01_pps,
+	.slice_height = 40,
+	.max_brightness = 1023,
+	.default_brightness = 511,
+	.wrap_lvl0_on_off = true,
+	.has_te2 = false,
+	.has_c2_9d = false,
+	.init = s6e3fc3_ams646yd01_init,
+	.post_dsc = s6e3fc3_ams646yd01_post_dsc,
+};
+
 static const struct of_device_id s6e3fc3_of_match[] = {
 	{ .compatible = "samsung,s6e3fc3-p10", .data = &s6e3fc3_p10_desc },
+	{ .compatible = "samsung,s6e3fc3-ams646yd01", .data = &s6e3fc3_ams646yd01_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, s6e3fc3_of_match);

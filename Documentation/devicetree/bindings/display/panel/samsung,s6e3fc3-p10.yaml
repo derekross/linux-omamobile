@@ -8,7 +8,8 @@ title: Samsung S6E3FC3 P10 AMOLED DSI panel
 
 description:
   The S6E3FC3 is a display driver IC from Samsung Mobile Display. The P10
-  panel is its 1080x2400 command-mode AMOLED panel in the Google Pixel 7.
+  panel is its 1080x2400 command-mode AMOLED panel in the Google Pixel 7,
+  and the AMS646YD01 variant is used in the Samsung Galaxy S20 FE (r8q).
   It takes DSC-compressed pixel data over four MIPI DSI lanes and reports
   its refresh timing on a tearing effect (TE) line.
 
@@ -20,7 +21,9 @@ allOf:
 
 properties:
   compatible:
-    const: samsung,s6e3fc3-p10
+    enum:
+      - samsung,s6e3fc3-p10
+      - samsung,s6e3fc3-ams646yd01
 
   reg:
     maxItems: 1
@@ -32,6 +35,12 @@ properties:
 
   vci-supply:
     description: Analog supply
+
+  avdd-supply:
+    description: Positive ELVDD / boost analog supply
+
+  vdd3-supply:
+    description: Logic core supply
 
 required:
   - compatible

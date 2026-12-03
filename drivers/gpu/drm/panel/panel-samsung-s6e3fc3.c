@@ -17,6 +17,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
@@ -28,20 +29,32 @@
 #include <drm/drm_probe_helper.h>
 
 /*
- * Normal range; 2048..4095 are the high brightness mode (HBM) levels. The
- * vendor driver's lowest level is 4.
+ * Normal range; on P10, 2048..4095 are the high brightness mode (HBM) levels.
+ * The vendor driver's lowest level is 4.
  */
 #define S6E3FC3_MIN_BRIGHTNESS		4
-#define S6E3FC3_MAX_BRIGHTNESS		2047
-#define S6E3FC3_DEFAULT_BRIGHTNESS	1023
 
 #define S6E3FC3_WRCTRLD_BCTRL		0x20
+
+struct s6e3fc3_desc {
+	const struct drm_display_mode *mode;
+	const u8 *pps;
+	u16 slice_height;
+	u16 max_brightness;
+	u16 default_brightness;
+	bool wrap_lvl0_on_off;
+	bool has_te2;
+	bool has_c2_9d;
+	void (*init)(struct mipi_dsi_multi_context *ctx);
+	void (*post_dsc)(struct mipi_dsi_multi_context *ctx);
+};
 
 struct s6e3fc3 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
+	const struct s6e3fc3_desc *desc;
 	struct drm_dsc_config dsc;
 	bool display_off;
 };
@@ -91,7 +104,7 @@ static void s6e3fc3_reset(struct s6e3fc3 *ctx)
  * Cold init after reset (Google's s6e3fc3_p10_init_cmds), for 60 Hz in the
  * HS operating mode, the vendor driver's default.
  */
-static void s6e3fc3_init(struct mipi_dsi_multi_context *ctx)
+static void s6e3fc3_p10_init(struct mipi_dsi_multi_context *ctx)
 {
 	mipi_dsi_dcs_exit_sleep_mode_multi(ctx);
 	mipi_dsi_msleep(ctx, 120);
@@ -162,18 +175,41 @@ static void s6e3fc3_te2(struct mipi_dsi_multi_context *ctx)
 }
 
 /*
- * DSC on: compression mode, the vendor PPS (DSI data type 0x0a) verbatim,
- * MIC off and the panel's DSC decoder on.
+ * DSC on: compression mode and the vendor PPS (DSI data type 0x0a) verbatim;
+ * P10 additionally enables MIC off and the panel's DSC decoder register.
  */
-static void s6e3fc3_dsc(struct mipi_dsi_multi_context *ctx)
+static void s6e3fc3_dsc(struct s6e3fc3 *ctx,
+			struct mipi_dsi_multi_context *dsi_ctx)
 {
 	const struct drm_dsc_picture_parameter_set *pps =
-		(const void *)s6e3fc3_p10_pps;
+		(const void *)ctx->desc->pps;
 
-	mipi_dsi_compression_mode_multi(ctx, true);
-	mipi_dsi_picture_parameter_set_multi(ctx, pps);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0xc2, 0x14);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0x9d, 0x01);
+	mipi_dsi_compression_mode_multi(dsi_ctx, true);
+	mipi_dsi_picture_parameter_set_multi(dsi_ctx, pps);
+	if (ctx->desc->has_c2_9d) {
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xc2, 0x14);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9d, 0x01);
+	}
+}
+
+static void s6e3fc3_set_display_on(struct s6e3fc3 *ctx,
+				   struct mipi_dsi_multi_context *dsi_ctx)
+{
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9f, 0xa5, 0xa5);
+	mipi_dsi_dcs_set_display_on_multi(dsi_ctx);
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9f, 0x5a, 0x5a);
+}
+
+static void s6e3fc3_set_display_off(struct s6e3fc3 *ctx,
+				    struct mipi_dsi_multi_context *dsi_ctx)
+{
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9f, 0xa5, 0xa5);
+	mipi_dsi_dcs_set_display_off_multi(dsi_ctx);
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x9f, 0x5a, 0x5a);
 }
 
 static int s6e3fc3_prepare(struct drm_panel *panel)
@@ -182,22 +218,27 @@ static int s6e3fc3_prepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+	ret = regulator_bulk_enable(ARRAY_SIZE(s6e3fc3_supplies),
+				    ctx->supplies);
 	if (ret < 0)
 		return ret;
 	usleep_range(5000, 6000);
 
 	s6e3fc3_reset(ctx);
 
-	s6e3fc3_init(&dsi_ctx);
-	s6e3fc3_te2(&dsi_ctx);
-	s6e3fc3_dsc(&dsi_ctx);
+	ctx->desc->init(&dsi_ctx);
+	if (ctx->desc->has_te2)
+		s6e3fc3_te2(&dsi_ctx);
+	s6e3fc3_dsc(ctx, &dsi_ctx);
+	if (ctx->desc->post_dsc)
+		ctx->desc->post_dsc(&dsi_ctx);
 	/* normal brightness control, HBM and dimming off */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     S6E3FC3_WRCTRLD_BCTRL);
 	if (dsi_ctx.accum_err) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
+		regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies),
+				       ctx->supplies);
 	}
 
 	return dsi_ctx.accum_err;
@@ -208,7 +249,7 @@ static int s6e3fc3_enable(struct drm_panel *panel)
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	s6e3fc3_set_display_on(ctx, &dsi_ctx);
 	if (!dsi_ctx.accum_err)
 		ctx->display_off = false;
 
@@ -220,7 +261,7 @@ static int s6e3fc3_disable(struct drm_panel *panel)
 	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	s6e3fc3_set_display_off(ctx, &dsi_ctx);
 	if (!dsi_ctx.accum_err)
 		ctx->display_off = true;
 
@@ -233,8 +274,12 @@ static int s6e3fc3_unprepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
 	/* the vendor off set: display off, then sleep in and 120 ms */
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9f, 0xa5, 0xa5);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
+	if (ctx->desc->wrap_lvl0_on_off)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9f, 0x5a, 0x5a);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(s6e3fc3_supplies), ctx->supplies);
@@ -261,7 +306,9 @@ static const struct drm_display_mode s6e3fc3_p10_mode = {
 static int s6e3fc3_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &s6e3fc3_p10_mode);
+	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
+
+	return drm_connector_helper_get_modes_fixed(connector, ctx->desc->mode);
 }
 
 static const struct drm_panel_funcs s6e3fc3_panel_funcs = {
@@ -285,7 +332,7 @@ static int s6e3fc3_bl_update_status(struct backlight_device *bl)
 
 	if (backlight_is_blank(bl)) {
 		if (!ctx->display_off) {
-			mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+			s6e3fc3_set_display_off(ctx, &dsi_ctx);
 			if (!dsi_ctx.accum_err)
 				ctx->display_off = true;
 		}
@@ -293,7 +340,7 @@ static int s6e3fc3_bl_update_status(struct backlight_device *bl)
 	}
 
 	if (ctx->display_off) {
-		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+		s6e3fc3_set_display_on(ctx, &dsi_ctx);
 		if (dsi_ctx.accum_err)
 			return dsi_ctx.accum_err;
 		ctx->display_off = false;
@@ -311,10 +358,9 @@ static const struct backlight_ops s6e3fc3_bl_ops = {
 static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
+	const struct s6e3fc3_desc *desc = of_device_get_match_data(dev);
 	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = S6E3FC3_DEFAULT_BRIGHTNESS,
-		.max_brightness = S6E3FC3_MAX_BRIGHTNESS,
 		.scale = BACKLIGHT_SCALE_NON_LINEAR,
 	};
 	struct backlight_device *bl;
@@ -322,11 +368,19 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 	bool handover;
 	int ret;
 
+	if (!desc)
+		return -EINVAL;
+
+	props.brightness = desc->default_brightness;
+	props.max_brightness = desc->max_brightness;
+
 	ctx = devm_drm_panel_alloc(dev, struct s6e3fc3, panel,
 				   &s6e3fc3_panel_funcs,
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ctx->desc = desc;
 
 	ret = devm_regulator_bulk_get_const(dev, ARRAY_SIZE(s6e3fc3_supplies),
 					    s6e3fc3_supplies, &ctx->supplies);
@@ -367,10 +421,10 @@ static int s6e3fc3_probe(struct mipi_dsi_device *dsi)
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
-	/* Two 540x48 slices, 8 bpc, 8 bpp, as in the vendor PPS. */
+	/* Two 540-px-wide slices, 8 bpc, 8 bpp, matching the vendor PPS. */
 	ctx->dsc.dsc_version_major = 1;
 	ctx->dsc.dsc_version_minor = 1;
-	ctx->dsc.slice_height = 48;
+	ctx->dsc.slice_height = desc->slice_height;
 	ctx->dsc.slice_width = 540;
 	ctx->dsc.slice_count = 2;
 	ctx->dsc.bits_per_component = 8;
@@ -413,8 +467,21 @@ static void s6e3fc3_remove(struct mipi_dsi_device *dsi)
 	drm_panel_remove(&ctx->panel);
 }
 
+static const struct s6e3fc3_desc s6e3fc3_p10_desc = {
+	.mode = &s6e3fc3_p10_mode,
+	.pps = s6e3fc3_p10_pps,
+	.slice_height = 48,
+	.max_brightness = 2047,
+	.default_brightness = 1023,
+	.wrap_lvl0_on_off = false,
+	.has_te2 = true,
+	.has_c2_9d = true,
+	.init = s6e3fc3_p10_init,
+	.post_dsc = NULL,
+};
+
 static const struct of_device_id s6e3fc3_of_match[] = {
-	{ .compatible = "samsung,s6e3fc3-p10" },
+	{ .compatible = "samsung,s6e3fc3-p10", .data = &s6e3fc3_p10_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, s6e3fc3_of_match);

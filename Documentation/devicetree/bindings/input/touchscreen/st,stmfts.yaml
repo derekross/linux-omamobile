@@ -19,6 +19,7 @@ properties:
     enum:
       - st,stmfts
       - st,stmfts5
+      - samsung,fts5cu56a
 
   reg:
     maxItems: 1

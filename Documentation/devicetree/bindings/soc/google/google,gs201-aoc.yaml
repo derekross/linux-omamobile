@@ -71,6 +71,13 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: the AoC's System MMU
 
+  google,start-drops-playback-ring:
+    type: boolean
+    description: the board's AoC firmware empties a playback entry point's
+      ring when the stream starts. What was written to the ring before the
+      start is counted as read and never played, and no period interrupt is
+      raised for it.
+
   google,board-id:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: board id passed to the firmware
@@ -83,6 +90,12 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: the board's GNSS receiver, passed to the firmware
       (kAOCGnssType)
+
+  "#sound-dai-cells":
+    const: 1
+    description: the AoC's DAIs, front ends on its entry points and back
+      ends on its ports, numbered as in
+      include/dt-bindings/sound/google,aoc.h
 
 required:
   - compatible

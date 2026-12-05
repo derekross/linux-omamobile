@@ -193,6 +193,8 @@ struct aoc_prvdata {
 #endif
 	struct device *gsa_dev;
 	bool protected_by_gsa;
+	/* google,start-drops-playback-ring */
+	bool start_drops_playback_ring;
 
 	int sensor_power_count;
 	const char *sensor_power_list[MAX_SENSOR_POWER_NUM];
@@ -239,6 +241,9 @@ ssize_t aoc_service_read_timeout(struct aoc_service_dev *dev, uint8_t *buffer,
 				 size_t count, long timeout);
 ssize_t aoc_service_write(struct aoc_service_dev *dev, const uint8_t *buffer,
 			  size_t count, bool block);
+ssize_t aoc_service_copy_written(struct aoc_service_dev *dev, uint8_t *buffer,
+				 size_t count);
+bool aoc_service_start_drops_ring(struct aoc_service_dev *dev);
 ssize_t aoc_service_write_timeout(struct aoc_service_dev *dev, const uint8_t *buffer,
 				  size_t count, long timeout);
 int aoc_service_can_read(struct aoc_service_dev *dev);

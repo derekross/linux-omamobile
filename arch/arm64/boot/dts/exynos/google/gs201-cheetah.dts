@@ -372,6 +372,10 @@
 	status = "okay";
 };
 
+&mif {
+	status = "okay";
+};
+
 /* Touchscreen: Synaptics S3908 on USI0 SPI */
 &usi0 {
 	samsung,mode = <USI_MODE_SPI>;

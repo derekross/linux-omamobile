@@ -47,6 +47,9 @@
 #define CLK_DOUT_G3D_GLB		38
 #define CLK_DOUT_G3D_NOCD		39
 #define CLK_DOUT_G3D_SWITCH		40
+#define CLK_MOUT_CIS_CLK2		41
+#define CLK_GOUT_CIS_CLK2		42
+#define CLK_DOUT_CIS_CLK2		43
 
 /* CMU_HSI0: USI2, the touchscreen's SPI, and USI3, the GNSS receiver's SPI. */
 #define CLK_GOUT_HSI0_ALT		1
@@ -109,7 +112,7 @@
 #define CLK_GOUT_APM_USI1_UART_RSTNSYNC	18
 #define CLK_GOUT_APM_SYSREG		19
 
-/* CMU_PERIC0: USI14, the I2C bus of the rear flash LED. */
+/* CMU_PERIC0: USI14 (rear flash LED) and USI4 (telephoto camera) I2C buses. */
 #define CLK_MOUT_PERIC0_NOC_USER	1
 #define CLK_GOUT_GPIO_PERIC0		2
 #define CLK_GOUT_PERIC0_SYSREG		3
@@ -118,6 +121,11 @@
 #define CLK_GOUT_PERIC0_USI14_IPCLK	6
 #define CLK_GOUT_PERIC0_USI14_PCLK	7
 #define CLK_GOUT_PERIC0_USI14_RSTNSYNC	8
+#define CLK_MOUT_PERIC0_USI4_USER	9
+#define CLK_DOUT_PERIC0_USI4		10
+#define CLK_GOUT_PERIC0_USI4_IPCLK	11
+#define CLK_GOUT_PERIC0_USI4_PCLK	12
+#define CLK_GOUT_PERIC0_USI4_RSTNSYNC	13
 
 /* CMU_G3D: the GPU. */
 #define CLK_FOUT_G3D			1

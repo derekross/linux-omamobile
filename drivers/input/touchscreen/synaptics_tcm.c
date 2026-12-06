@@ -160,6 +160,7 @@ struct tcm_ts {
 
 	bool has_crc;
 	bool crc_known;
+	bool crc_confirmed;	/* decided on an identify report */
 	u16 max_write_size;
 
 	struct tcm_identify id;
@@ -239,7 +240,7 @@ static int tcm_spi_write(struct tcm_ts *ts, const u8 *buf, unsigned int len)
  * io_lock held. Up to TCM_MAX_PAYLOAD bytes land in ts->rx + 2; anything
  * beyond that is read and dropped.
  */
-static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
+static int tcm_read_payload(struct tcm_ts *ts, u8 code, unsigned int len)
 {
 	unsigned int extra = ts->crc_known ? (ts->has_crc ? 2 : 0) : 2;
 	unsigned int xfer_len;
@@ -287,9 +288,20 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 	/*
 	 * Firmware with message CRCs enabled appends a CRC-16 after the
 	 * padding byte; without, the device keeps sending padding. Decide
-	 * once, on the first message with a payload (the identify report).
+	 * once, on the identify report or on the answer to the command in
+	 * flight.
+	 *
+	 * Nothing else is evidence: a touch report or a 0xc3 heat map frame
+	 * of a controller left running is read from wherever the stream
+	 * happens to be, and the bytes after a frame cut part way are frame
+	 * data, not padding. Deciding on one made the driver take CRCs to be
+	 * on, and then every command it sent carried a CRC the controller
+	 * does not expect. Neither is a status other than OK, or a response
+	 * that no command is waiting for.
 	 */
-	if (!ts->crc_known) {
+	if (!ts->crc_known &&
+	    (code == TCM_REPORT_IDENTIFY ||
+	     (ts->cmd && code == TCM_STATUS_OK))) {
 		u8 a = ts->rx[xfer_len - 2];
 		u8 b = ts->rx[xfer_len - 1];
 
@@ -301,6 +313,7 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 		ts->has_crc = !((a == TCM_PADDING && b == TCM_PADDING) ||
 				(a == TCM_MARKER && b == TCM_STATUS_CONTINUED_READ));
 		ts->crc_known = true;
+		ts->crc_confirmed = code == TCM_REPORT_IDENTIFY;
 	}
 
 	return 0;
@@ -540,7 +553,7 @@ static int tcm_read_message(struct tcm_ts *ts)
 		goto out_unlock;
 
 	if (len) {
-		error = tcm_read_payload(ts, len);
+		error = tcm_read_payload(ts, code, len);
 		if (error)
 			goto out_unlock;
 	}
@@ -774,6 +787,8 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 static int tcm_get_info(struct tcm_ts *ts)
 {
 	struct device *dev = &ts->spi->dev;
+	const int min_info = offsetof(struct tcm_app_info, max_objects) + 2;
+	bool was_known, was_crc;
 	unsigned int cfg_size;
 	int ret;
 
@@ -781,9 +796,41 @@ static int tcm_get_info(struct tcm_ts *ts)
 			  &ts->app, sizeof(ts->app));
 	if (ret < 0)
 		return ret;
-	if (ret < (int)(offsetof(struct tcm_app_info, max_objects) + 2)) {
-		dev_err(dev, "short application info (%d bytes)\n", ret);
-		return -EIO;
+	if (ret < min_info) {
+		/*
+		 * An answer with no application info looks like a command the
+		 * controller did not take, which is what a wrong CRC setting
+		 * does to every command. If an identify report settled it, the
+		 * setting is right and the controller is at fault. If not,
+		 * try the other setting once and keep it if that works.
+		 */
+		if (ts->crc_confirmed) {
+			dev_err(dev, "short application info (%d bytes)\n", ret);
+			return -EIO;
+		}
+
+		dev_warn(dev, "short application info (%d bytes), retrying with message CRC %s\n",
+			 ret, ts->has_crc ? "off" : "on");
+		mutex_lock(&ts->io_lock);
+		was_known = ts->crc_known;
+		was_crc = ts->has_crc;
+		ts->has_crc = !was_crc;
+		ts->crc_known = true;
+		mutex_unlock(&ts->io_lock);
+
+		ret = tcm_command(ts, TCM_CMD_GET_APP_INFO, NULL, 0,
+				  &ts->app, sizeof(ts->app));
+		if (ret < min_info) {
+			mutex_lock(&ts->io_lock);
+			ts->has_crc = was_crc;
+			ts->crc_known = was_known;
+			mutex_unlock(&ts->io_lock);
+			if (ret < 0)
+				dev_err(dev, "application info failed: %d\n", ret);
+			else
+				dev_err(dev, "short application info (%d bytes)\n", ret);
+			return ret < 0 ? ret : -EIO;
+		}
 	}
 
 	ts->max_x = le16_to_cpu(ts->app.max_x);

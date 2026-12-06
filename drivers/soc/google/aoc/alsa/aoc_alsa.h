@@ -14,6 +14,7 @@
 
 #include <linux/device.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/interrupt.h>
 #include <linux/wait.h>
 #include <linux/usb.h>
@@ -37,6 +38,20 @@
 struct snd_usb_audio;
 
 #define AOC_SND_CARD "aoc-snd-card"
+
+/*
+ * The AoC path (the DAIs) and the components that serve the front ends' PCMs
+ * have no device tree nodes: aoc_alsa_dev_util creates their devices, the
+ * path's as a child of the AoC so that <&aoc PORT> names its DAIs, and the
+ * card names its links' platforms by these device names.
+ */
+#define AOC_PATH_DRV_NAME "google-aoc-path"
+#define AOC_PCM_DRV_NAME "google-aoc-snd-pcm"
+#define AOC_VOICE_DRV_NAME "google-aoc-snd-voice"
+#define AOC_COMPR_DRV_NAME "google-aoc-snd-compr"
+#define AOC_NOHOST_DRV_NAME "google-aoc-snd-nohost"
+#define AOC_VOIP_DRV_NAME "google-aoc-snd-voip"
+#define AOC_INCALL_DRV_NAME "google-aoc-snd-incall"
 #define ALSA_AOC_CMD "alsa-aoc"
 #define CMD_INPUT_CHANNEL "audio_input_control"
 #define CMD_OUTPUT_CHANNEL "audio_output_control"
@@ -392,6 +407,11 @@ struct aoc_alsa_stream {
 	int running;
 	int draining;
 	int wq_busy_count;
+	/*
+	 * Where the firmware empties a playback ring at the start: held by
+	 * the ring writes of the copy path and by the start's requeue
+	 */
+	struct mutex ring_lock;
 
 	struct work_struct free_aoc_service_work;
 	struct workqueue_struct *pcm_period_wq;

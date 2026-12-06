@@ -2732,6 +2732,8 @@ static int aoc_platform_probe(struct platform_device *pdev)
 		rc = -EINVAL;
 		goto err_invalid_dt;
 	}
+	prvdata->start_drops_playback_ring =
+		of_property_read_bool(aoc_node, "google,start-drops-playback-ring");
 
 	prvdata->mbox_channels = devm_kzalloc(dev,
 		sizeof(struct mbox_slot) * prvdata->aoc_mbox_channels, GFP_KERNEL);

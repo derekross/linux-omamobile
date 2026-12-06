@@ -214,12 +214,11 @@
 	 * and the DisplayPort links are left out. The model is the phone's
 	 * own, so userspace can give its speakers their own limits. The node
 	 * name is part of the PipeWire node names, so it stays sound-aoc.
-	 * Disabled until the AoC start is settled on this phone.
 	 */
 	sound-aoc {
 		compatible = "google,stallion-aoc-sound", "google,zumapro-aoc-sound";
 		model = "google,stallion-aoc-snd-card";
-		status = "disabled";
+		status = "okay";
 
 		fe-ep1-rx-dai-link {
 			link-name = "EP1 playback";

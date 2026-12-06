@@ -14,6 +14,7 @@
 
 #include <linux/device.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/interrupt.h>
 #include <linux/wait.h>
 #include <linux/usb.h>
@@ -392,6 +393,11 @@ struct aoc_alsa_stream {
 	int running;
 	int draining;
 	int wq_busy_count;
+	/*
+	 * Where the firmware empties a playback ring at the start: held by
+	 * the ring writes of the copy path and by the start's requeue
+	 */
+	struct mutex ring_lock;
 
 	struct work_struct free_aoc_service_work;
 	struct workqueue_struct *pcm_period_wq;

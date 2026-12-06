@@ -400,6 +400,12 @@
 		pinctrl-names = "default";
 		touchscreen-x-mm = <71>;
 		touchscreen-y-mm = <154>;
+		/*
+		 * stock's synaptics,grip-{border,delta}-threshold values, applied
+		 * by the driver here (this controller's firmware ignores them)
+		 */
+		syna,grip-border-threshold = <50>;
+		syna,grip-delta-threshold = <50>;
 	};
 };
 

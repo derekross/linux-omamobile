@@ -38,6 +38,21 @@ properties:
   avdd-supply:
     description: 3.3 V analog supply
 
+  syna,grip-border-threshold:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Width, in touchscreen units, of a band along the left and right edges.
+      A contact that starts in it is taken for the hand holding the phone and
+      not reported until it moves more than syna,grip-delta-threshold. Absent
+      or 0, every contact is reported.
+
+  syna,grip-delta-threshold:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      How far, in touchscreen units along either axis, a contact that started
+      in the grip band must move to be reported. Defaults to
+      syna,grip-border-threshold.
+
   spi-max-frequency: true
   touchscreen-inverted-x: true
   touchscreen-inverted-y: true
@@ -74,5 +89,7 @@ examples:
         spi-max-frequency = <10000000>;
         touchscreen-x-mm = <71>;
         touchscreen-y-mm = <154>;
+        syna,grip-border-threshold = <50>;
+        syna,grip-delta-threshold = <50>;
       };
     };

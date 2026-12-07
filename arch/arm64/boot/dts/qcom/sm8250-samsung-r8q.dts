@@ -333,6 +333,16 @@ reserved-memory {
 			regulator-always-on;
 		};
 
+		/* Stock pm8150l_l1 (L1C): 1.8 V, the NFC controller's supply. */
+		vreg_l1c_1p8: ldo1 {
+			regulator-name = "vreg_l1c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
 		vreg_l3c_1p056: ldo3 {
 			regulator-name = "vreg_l3c_1p056";
 			regulator-min-microvolt = <1056000>;
@@ -555,6 +565,23 @@ reserved-memory {
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
 		cirrus,subsystem-id = "r8q";
+	};
+};
+
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@27 {
+		compatible = "samsung,s3fwrn5-i2c";
+		reg = <0x27>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <31 IRQ_TYPE_EDGE_RISING>;
+		en-gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		wake-gpios = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_clk_req_default &nfc_irq_default
+			     &nfc_ven_default &nfc_firm_default>;
 	};
 };
 
@@ -918,6 +945,34 @@ reserved-memory {
 		drive-strength = <2>;
 		bias-disable;
 		output-high;
+	};
+
+	nfc_clk_req_default: nfc-clk-req-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_irq_default: nfc-irq-state {
+		pins = "gpio31";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_ven_default: nfc-ven-state {
+		pins = "gpio8";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_firm_default: nfc-firm-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 };
 

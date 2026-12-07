@@ -22,8 +22,6 @@
 #include "mobile-firmware.h"
 #include "mobile-pm.h"
 
-static struct edgetpu_dev *edgetpu_debug_pointer;
-
 /*
  * Log and trace buffers at the beginning of the remapped region,
  * pool memory afterwards.
@@ -338,8 +336,13 @@ static inline const char *get_driver_commit(void)
 #endif
 }
 
-static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
-					 struct edgetpu_mobile_platform_dev *etmdev)
+/*
+ * The chip file that includes this one (janeiro-platform.c) calls probe and
+ * remove; built on its own, as the W=1 check does, they have no caller.
+ */
+static int __maybe_unused
+edgetpu_mobile_platform_probe(struct platform_device *pdev,
+			      struct edgetpu_mobile_platform_dev *etmdev)
 {
 	struct device *dev = &pdev->dev;
 	struct edgetpu_dev *etdev = &etmdev->edgetpu_dev;
@@ -468,8 +471,6 @@ static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
 	/* Turn the device off unless a client request is already received. */
 	edgetpu_pm_shutdown(etdev, false);
 
-	edgetpu_debug_pointer = etdev;
-
 	return 0;
 out_destroy_fw:
 	edgetpu_mobile_firmware_destroy(etdev);
@@ -489,7 +490,7 @@ out_shutdown:
 	return ret;
 }
 
-static int edgetpu_mobile_platform_remove(struct platform_device *pdev)
+static int __maybe_unused edgetpu_mobile_platform_remove(struct platform_device *pdev)
 {
 	struct edgetpu_dev *etdev = platform_get_drvdata(pdev);
 	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
@@ -506,8 +507,6 @@ static int edgetpu_mobile_platform_remove(struct platform_device *pdev)
 	edgetpu_pm_put(etdev->pm);
 	edgetpu_pm_shutdown(etdev, true);
 	edgetpu_mobile_pm_destroy(etdev);
-
-	edgetpu_debug_pointer = NULL;
 
 	return 0;
 }

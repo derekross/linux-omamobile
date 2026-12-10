@@ -11200,8 +11200,10 @@ F:	Documentation/devicetree/bindings/clock/google,gs201-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,zuma-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,zumapro*
 F:	Documentation/devicetree/bindings/devfreq/google,gs201-mif.yaml
+F:	Documentation/devicetree/bindings/gpio/google,da9188-gpio.yaml
 F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
 F:	Documentation/devicetree/bindings/phy/google,zuma-pcie-phy.yaml
+F:	Documentation/devicetree/bindings/rtc/google,da9188-rtc.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
@@ -11213,12 +11215,14 @@ F:	drivers/clk/samsung/clk-gs201.c
 F:	drivers/clk/samsung/clk-zuma.c
 F:	drivers/clk/samsung/clk-zumapro.c
 F:	drivers/devfreq/gs201-mif-devfreq.c
+F:	drivers/gpio/gpio-da9188.c
 F:	drivers/phy/phy-google-usb.c
 F:	drivers/soc/samsung/gs101-pmu.c
 F:	drivers/soc/samsung/gs201-bcl.c
 F:	drivers/phy/samsung/phy-gs101-ufs.c
 F:	drivers/phy/samsung/phy-zuma-pcie.c
 F:	drivers/phy/samsung/phy-zumapro-ufs.c
+F:	drivers/rtc/rtc-da9188.c
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
 F:	drivers/usb/dwc3/dwc3-google.c
 F:	include/dt-bindings/clock/google,gs101*
@@ -11226,6 +11230,7 @@ F:	include/dt-bindings/clock/google,gs201*
 F:	include/dt-bindings/clock/google,zuma-acpm.h
 F:	include/dt-bindings/clock/google,zuma.h
 F:	include/dt-bindings/clock/google,zumapro*
+F:	include/linux/malibu-cpm.h
 K:	[gG]oogle.?[tT]ensor
 
 GPD FAN DRIVER

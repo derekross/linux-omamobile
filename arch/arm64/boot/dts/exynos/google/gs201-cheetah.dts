@@ -240,10 +240,11 @@
 
 &acpm_ipc {
 	/*
-	 * Main PMIC, for its RTC (the wake-up timer for suspend tests). The
-	 * driver only reads and writes the RTC and the interrupt masks; the
-	 * rails stay as the bootloader set them. Disabled until proven on
-	 * the phone (SUSPEND-PLAN.md).
+	 * Main PMIC, for its RTC (the wake-up timer for suspend tests) and
+	 * the touchscreen rails. Only the rails described below can be
+	 * switched; the rest have no constraints and are left as the
+	 * bootloader set them. Disabled until proven on the phone
+	 * (SUSPEND-PLAN.md); the touchscreen needs it.
 	 */
 	pmic-1 {
 		compatible = "samsung,s2mpg12-pmic";
@@ -251,6 +252,21 @@
 		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
 		wakeup-source;
 		status = "disabled";
+
+		/* Touchscreen rails, as on stock; claimed by touchscreen@0. */
+		regulators {
+			ldo25m: ldo25m {
+				regulator-name = "vdd-ts";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			ldo26m: ldo26m {
+				regulator-name = "avdd-ts";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
 	};
 
 	/*
@@ -386,16 +402,18 @@
 
 	/*
 	 * The 1.8 V (VDD) and 3.3 V (AVDD) supplies are S2MPG12 LDO25M and
-	 * LDO26M. There is no S2MPG12 regulator driver yet; the bootloader
-	 * leaves both on.
+	 * LDO26M, described under pmic-1.
 	 */
 	touchscreen@0 {
 		compatible = "syna,s3908";
 		reg = <0>;
 		spi-max-frequency = <10000000>;
+		spi-cs-setup-delay-ns = <2000>;
 		interrupt-parent = <&gpa7>;
 		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&gpp23 2 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&ldo25m>;
+		avdd-supply = <&ldo26m>;
 		pinctrl-0 = <&ts_irq &ts_reset>;
 		pinctrl-names = "default";
 		touchscreen-x-mm = <71>;

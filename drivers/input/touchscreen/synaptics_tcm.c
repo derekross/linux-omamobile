@@ -45,9 +45,12 @@
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define TCM_MARKER			0xa5
 #define TCM_PADDING			0x5a
+/* No report for this long while touched: the lift report was lost */
+#define TCM_RELEASE_MS			250
 #define TCM_HEADER_SIZE			4
 
 /* Largest payload we read in one go; longer messages are read in chunks. */
@@ -176,6 +179,17 @@ struct tcm_ts {
 	u8 last_code;
 	unsigned int last_len;
 	unsigned int desyncs;
+	unsigned int bad_reports;
+	unsigned int resyncs;
+
+	/* Releases the contacts when their lift report was lost */
+	struct delayed_work release_work;
+	bool touching;
+	unsigned int lost_lifts;
+	/* A report, read or resync was misframed this boot */
+	bool misframed;
+	/* The report's first used field starts past byte 0 */
+	bool realign_early_ok;
 
 	/* Message being read; DMA safe. */
 	u8 *rx;
@@ -235,13 +249,53 @@ static int tcm_spi_write(struct tcm_ts *ts, const u8 *buf, unsigned int len)
 }
 
 /*
+ * Some controllers (seen on a Pixel 7 Pro with an aftermarket display) now
+ * and then send the 0xa5 marker of a continued read and then start it over
+ * a few bits later: "a5 28 18 ..." is "a5 a5 03 ..." from bit 5 on. Find
+ * "a5 03" at bit offsets 1..8 * extra (the bytes read past the padding, so
+ * the padding byte survives) and shift the buffer back. Returns true if
+ * the buffer was shifted.
+ */
+static bool tcm_bit_resync(struct tcm_ts *ts, unsigned int xfer_len,
+			   unsigned int extra)
+{
+	u8 *b = ts->rx;
+	unsigned int shift, i, max_shift = 8 * extra;
+
+	for (shift = 1; shift <= max_shift; shift++) {
+		unsigned int byte = shift / 8, bit = shift % 8;
+		u8 m, c;
+
+		if (byte + 2 >= xfer_len)
+			return false;
+		m = bit ? (b[byte] << bit) | (b[byte + 1] >> (8 - bit)) : b[byte];
+		c = bit ? (b[byte + 1] << bit) | (b[byte + 2] >> (8 - bit))
+			: b[byte + 1];
+		if (m != TCM_MARKER || c != TCM_STATUS_CONTINUED_READ)
+			continue;
+
+		for (i = 0; i + byte < xfer_len; i++) {
+			u8 hi = b[i + byte];
+			u8 lo = i + byte + 1 < xfer_len ? b[i + byte + 1] : 0;
+
+			b[i] = bit ? (hi << bit) | (lo >> (8 - bit)) : hi;
+		}
+		for (; i < xfer_len; i++)
+			b[i] = 0;
+		return true;
+	}
+	return false;
+}
+
+/*
  * Read the payload of the message whose header was just read. Called with
  * io_lock held. Up to TCM_MAX_PAYLOAD bytes land in ts->rx + 2; anything
  * beyond that is read and dropped.
  */
 static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 {
-	unsigned int extra = ts->crc_known ? (ts->has_crc ? 2 : 0) : 2;
+	/* Without CRCs, one more padding byte: see tcm_realign_touch() */
+	unsigned int extra = ts->crc_known ? (ts->has_crc ? 2 : 1) : 2;
 	unsigned int xfer_len;
 	int error;
 
@@ -277,7 +331,16 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 		return error;
 	}
 
+	if (ts->rx[1] != TCM_STATUS_CONTINUED_READ &&
+	    tcm_bit_resync(ts, xfer_len, extra)) {
+		ts->misframed = true;
+		if (!ts->resyncs++)
+			dev_warn(&ts->spi->dev,
+				 "continued read restarted part way, shifted back (more are only counted)\n");
+	}
+
 	if (ts->rx[1] != TCM_STATUS_CONTINUED_READ) {
+		ts->misframed = true;
 		dev_err_ratelimited(&ts->spi->dev,
 				    "bad continued read header %02x %02x\n",
 				    ts->rx[0], ts->rx[1]);
@@ -361,6 +424,48 @@ static unsigned int tcm_skip_foreach(const u8 *cfg, unsigned int len,
 	}
 
 	return len;
+}
+
+/*
+ * Bit offset at which the report's first field that tcm_parse_touch_report()
+ * uses starts, by the report configuration. A report realigned one byte early
+ * gets a 0 in its first byte; that is only safe when no used field starts
+ * there.
+ */
+static unsigned int tcm_first_field_bit(struct tcm_ts *ts)
+{
+	const u8 *cfg = ts->report_cfg;
+	unsigned int idx = 0, offset = 0;
+
+	while (idx < ts->report_cfg_len) {
+		u8 code = cfg[idx++];
+
+		switch (code) {
+		case TCM_TR_END:
+			return UINT_MAX;
+		case TCM_TR_FOREACH_ACTIVE_OBJECT:
+		case TCM_TR_FOREACH_OBJECT:
+		case TCM_TR_FOREACH_END:
+			continue;
+		case TCM_TR_PAD_TO_NEXT_BYTE:
+			offset = round_up(offset, 8);
+			continue;
+		case TCM_TR_NUM_OF_ACTIVE_OBJECTS:
+		case TCM_TR_OBJECT_N_INDEX:
+		case TCM_TR_OBJECT_N_CLASSIFICATION:
+		case TCM_TR_OBJECT_N_X_POSITION:
+		case TCM_TR_OBJECT_N_Y_POSITION:
+		case TCM_TR_OBJECT_N_Z:
+		case TCM_TR_OBJECT_N_X_WIDTH:
+		case TCM_TR_OBJECT_N_Y_WIDTH:
+			return offset;
+		}
+		if (idx >= ts->report_cfg_len)
+			break;
+		offset += cfg[idx++];
+	}
+
+	return UINT_MAX;
 }
 
 static void tcm_parse_touch_report(struct tcm_ts *ts, const u8 *report,
@@ -493,6 +598,89 @@ static void tcm_report_touch(struct tcm_ts *ts, const u8 *report,
 
 	input_mt_sync_frame(input);
 	input_sync(input);
+
+	/*
+	 * While touched the controller reports at the scan rate, also for a
+	 * finger that doesn't move. If its last report (the lift) is lost,
+	 * nothing follows: release the contacts after a quiet spell. Only once
+	 * this boot has seen a misframe: a controller that never misframes
+	 * never loses its lift, and may pause its reports for a still finger.
+	 */
+	ts->touching = false;
+	for (i = 0; i < ts->max_objects; i++)
+		if (input_mt_is_active(&input->mt->slots[i]))
+			ts->touching = true;
+	if (ts->touching && READ_ONCE(ts->misframed))
+		mod_delayed_work(system_wq, &ts->release_work,
+				 msecs_to_jiffies(TCM_RELEASE_MS));
+}
+
+static void tcm_cancel_release(void *data)
+{
+	struct tcm_ts *ts = data;
+
+	cancel_delayed_work_sync(&ts->release_work);
+}
+
+static void tcm_release_work(struct work_struct *work)
+{
+	struct tcm_ts *ts = container_of(to_delayed_work(work), struct tcm_ts,
+					 release_work);
+	struct input_dev *input = ts->input;
+	unsigned int i;
+
+	/* Keep the IRQ thread out while the slots are released */
+	disable_irq(ts->spi->irq);
+	if (ts->touching && !delayed_work_pending(&ts->release_work)) {
+		for (i = 0; i < ts->max_objects; i++) {
+			input_mt_slot(input, i);
+			input_mt_report_slot_inactive(input);
+		}
+		input_mt_sync_frame(input);
+		input_sync(input);
+		ts->touching = false;
+		if (!ts->lost_lifts++)
+			dev_warn(&ts->spi->dev,
+				 "no touch report for %u ms, releasing contacts (more are only counted)\n",
+				 TCM_RELEASE_MS);
+	}
+	enable_irq(ts->spi->irq);
+}
+
+/*
+ * Some controllers (seen on a Pixel 7 Pro with an aftermarket display) now
+ * and then lose a byte at the start of a touch report, or send a stray one
+ * first. The report then sits one byte off: its fields land at the wrong bit
+ * offsets, fingers vanish and come back, and one tap is reported several
+ * times. The report is followed by the 0x5a padding byte, so find it one byte
+ * early or late and shift the report back. The bytes at the front are fields
+ * this driver does not use. Returns NULL for a report that can't be placed.
+ */
+static const u8 *tcm_realign_touch(struct tcm_ts *ts, unsigned int len)
+{
+	u8 *p = ts->rx + 2;
+
+	if (p[len] == TCM_PADDING)
+		return p;
+
+	ts->misframed = true;
+	if (len && p[len - 1] == TCM_PADDING && ts->realign_early_ok) {
+		memmove(p + 1, p, len - 1);
+		p[0] = 0;
+	} else if (p[len + 1] == TCM_PADDING) {
+		p++;
+	} else {
+		p = NULL;
+	}
+
+	if (!ts->bad_reports++)
+		dev_warn(&ts->spi->dev,
+			 "touch report off by one byte (%s), more are only counted\n",
+			 p ? "realigned" : "dropped");
+	else
+		dev_dbg(&ts->spi->dev, "touch report #%u off by one byte (%s)\n",
+			ts->bad_reports, p ? "realigned" : "dropped");
+	return p;
 }
 
 /* Read and dispatch one message. Called from the IRQ thread. */
@@ -549,8 +737,10 @@ static int tcm_read_message(struct tcm_ts *ts)
 
 	if (code >= TCM_REPORT_IDENTIFY) {
 		if (code == TCM_REPORT_TOUCH) {
-			if (READ_ONCE(ts->input_ready))
-				tcm_report_touch(ts, ts->rx + 2, len);
+			const u8 *report = tcm_realign_touch(ts, len);
+
+			if (report && READ_ONCE(ts->input_ready))
+				tcm_report_touch(ts, report, len);
 		} else if (code == TCM_REPORT_IDENTIFY) {
 			dev_dbg(&ts->spi->dev, "identify report\n");
 			tcm_handle_identify(ts, ts->rx + 2, len);
@@ -818,6 +1008,7 @@ static int tcm_get_info(struct tcm_ts *ts)
 	ts->report_cfg_len = min_t(unsigned int, ret, cfg_size);
 	dev_dbg(dev, "touch report config: %*ph\n",
 		ts->report_cfg_len, ts->report_cfg);
+	ts->realign_early_ok = tcm_first_field_bit(ts) >= 8;
 
 	return 0;
 }
@@ -915,6 +1106,9 @@ static int tcm_probe(struct spi_device *spi)
 		return dev_err_probe(dev, error, "failed to enable digital supply\n");
 	msleep(200);
 
+	/* Cancelled after the input device is registered: see below */
+	INIT_DELAYED_WORK(&ts->release_work, tcm_release_work);
+
 	error = devm_request_threaded_irq(dev, spi->irq, NULL, tcm_irq,
 					  IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					  dev_name(dev), ts);
@@ -952,6 +1146,14 @@ static int tcm_probe(struct spi_device *spi)
 	if (error)
 		return dev_err_probe(dev, error, "failed to register input\n");
 
+	/*
+	 * Registered after the input device, so on unbind it runs first and the
+	 * release work can't touch a freed input device.
+	 */
+	error = devm_add_action_or_reset(dev, tcm_cancel_release, ts);
+	if (error)
+		return error;
+
 	return 0;
 }
 
@@ -969,6 +1171,9 @@ static int tcm_suspend(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
 	int irq = ts->spi->irq;
+
+	/* Runs the release now if one is pending, so no contact stays down */
+	flush_delayed_work(&ts->release_work);
 
 	if (!device_may_wakeup(dev)) {
 		disable_irq(irq);

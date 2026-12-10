@@ -3,7 +3,6 @@
 // Generated with linux-mdss-dsi-panel-driver-generator from vendor device tree:
 // Copyright (c) 2022, The Linux Foundation. All rights reserved.
 
-#include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
@@ -23,9 +22,17 @@ struct ss_notch_fhd_ea8074 {
 	struct regulator_bulk_data *supplies;
 };
 
+/*
+ * The panel's own rails: 1.8 V display/touch VDDIO and the PMI8998 labibb pair
+ * driving the AMOLED positive (VDDPOS) and negative (VDDNEG) rails. Nothing
+ * else turns these on, so without them the first DCS command fails with
+ * -EINVAL and the panel stays dark; it only worked before because the
+ * bootloader left the rails up for its splash, which a warm reboot does not.
+ */
 static const struct regulator_bulk_data ss_notch_fhd_ea8074_supplies[] = {
-	{ .supply = "vci" },
 	{ .supply = "vddio" },
+	{ .supply = "vddpos" },
+	{ .supply = "vddneg" },
 };
 
 static inline
@@ -83,6 +90,10 @@ static int ss_notch_fhd_ea8074_on(struct ss_notch_fhd_ea8074 *ctx)
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x00);
+
+	/* The DT backlight is WLED, so set DCS brightness or the panel stays black. */
+	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x03ff);
+
 	mipi_dsi_msleep(&dsi_ctx, 110);
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
@@ -205,38 +216,6 @@ static int ss_notch_fhd_ea8074_get_modes(struct drm_panel *panel,
 	return 1;
 }
 
-static int ss_notch_fhd_ea8074_bl_update_status(struct backlight_device *bl)
-{
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
-	int brightness, ret;
-
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	brightness = backlight_get_brightness(bl);
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return ret;
-}
-
-static const struct backlight_ops ss_notch_fhd_ea8074_bl_ops = {
-	.update_status = ss_notch_fhd_ea8074_bl_update_status,
-};
-
-static struct backlight_device *
-ss_notch_fhd_ea8074_create_backlight(struct mipi_dsi_device *dsi)
-{
-	const struct backlight_properties props = {
-		.type = BACKLIGHT_RAW,
-		.brightness = 511,
-		.max_brightness = 1023,
-	};
-
-	return devm_backlight_device_register(&dsi->dev, dev_name(&dsi->dev),
-					      &dsi->dev, dsi,
-					      &ss_notch_fhd_ea8074_bl_ops,
-					      &props);
-}
-
 static const struct drm_panel_funcs ss_notch_fhd_ea8074_panel_funcs = {
 	.prepare = ss_notch_fhd_ea8074_prepare,
 	.enable = ss_notch_fhd_ea8074_enable,
@@ -250,7 +229,6 @@ static int ss_notch_fhd_ea8074_probe(struct mipi_dsi_device *dsi)
 	struct device *dev = &dsi->dev;
 	struct ss_notch_fhd_ea8074 *ctx;
 	int ret;
-	struct backlight_device *backlight;
 
 	ctx = devm_drm_panel_alloc(dev, struct ss_notch_fhd_ea8074, panel,
 				   &ss_notch_fhd_ea8074_panel_funcs,
@@ -280,11 +258,6 @@ static int ss_notch_fhd_ea8074_probe(struct mipi_dsi_device *dsi)
 	 */
 	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_LPM;
 	ctx->panel.prepare_prev_first = true;
-	backlight = ss_notch_fhd_ea8074_create_backlight(dsi);
-	if (IS_ERR(backlight))
-		return dev_err_probe(dev, PTR_ERR(backlight),
-				     "Failed to create backlight\n");
-	ctx->panel.backlight = backlight;
 
 	drm_panel_add(&ctx->panel);
 

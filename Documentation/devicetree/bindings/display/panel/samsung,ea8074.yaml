@@ -22,11 +22,14 @@ properties:
   reset-gpios:
     maxItems: 1
 
-  vci-supply:
-    description: VCI regulator
-
   vddio-supply:
-    description: VDDIO regulator
+    description: VDDIO (1.8 V display/touch I/O) regulator
+
+  vddpos-supply:
+    description: Positive AMOLED supply (PMI8998 labibb LAB)
+
+  vddneg-supply:
+    description: Negative AMOLED supply (PMI8998 labibb IBB)
 
   port: true
 
@@ -34,8 +37,9 @@ required:
   - compatible
   - reg
   - reset-gpios
-  - vci-supply
   - vddio-supply
+  - vddpos-supply
+  - vddneg-supply
   - port
 
 unevaluatedProperties: false
@@ -52,8 +56,9 @@ examples:
             compatible = "samsung,ea8074";
             reg = <0>;
             reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
-            vci-supply = <&vreg_panel_vci>;
-            vddio-supply = <&vreg_tp_vddio>;
+            vddio-supply = <&vreg_l14a_1p8>;
+            vddpos-supply = <&lab>;
+            vddneg-supply = <&ibb>;
 
             port {
                 panel_in: endpoint {

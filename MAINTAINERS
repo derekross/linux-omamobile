@@ -11202,6 +11202,7 @@ F:	Documentation/devicetree/bindings/clock/google,zumapro*
 F:	Documentation/devicetree/bindings/devfreq/google,gs201-mif.yaml
 F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
 F:	Documentation/devicetree/bindings/phy/google,zuma-pcie-phy.yaml
+F:	Documentation/devicetree/bindings/pinctrl/google,malibu-lsioe-i2c3-pinctrl.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
@@ -11219,6 +11220,7 @@ F:	drivers/soc/samsung/gs201-bcl.c
 F:	drivers/phy/samsung/phy-gs101-ufs.c
 F:	drivers/phy/samsung/phy-zuma-pcie.c
 F:	drivers/phy/samsung/phy-zumapro-ufs.c
+F:	drivers/pinctrl/pinctrl-google-malibu-lsioe.c
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
 F:	drivers/usb/dwc3/dwc3-google.c
 F:	include/dt-bindings/clock/google,gs101*

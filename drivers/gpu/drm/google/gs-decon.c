@@ -1565,6 +1565,24 @@ static int gs_decon_probe(struct platform_device *pdev)
 			goto err_irqs;
 	}
 
+	/*
+	 * Without fbdev no in-kernel client probes the connector, and a
+	 * GETCONNECTOR from a non-master (Plymouth drops master before it
+	 * asks) only reads the cache: status unknown, no modes. Fill the
+	 * cache once before userspace can see the device.
+	 */
+	if (!fbdev) {
+		int n;
+
+		mutex_lock(&dc->drm.mode_config.mutex);
+		n = drm_helper_probe_single_connector_modes(&dc->connector,
+							    dc->width,
+							    dc->height);
+		mutex_unlock(&dc->drm.mode_config.mutex);
+		if (!n)
+			dev_warn(dc->dev, "connector probe found no modes\n");
+	}
+
 	dc->kms = true;
 	ret = drm_dev_register(&dc->drm, 0);
 	if (ret)

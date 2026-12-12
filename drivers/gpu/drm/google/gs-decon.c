@@ -42,6 +42,7 @@
 #include <linux/aperture.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/dma-fence.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -610,6 +611,20 @@ static irqreturn_t gs_decon_fd_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * Send a flip event whose buffer DECON has not latched. The out-fence still
+ * has to signal, but with an error, so that user space with explicit sync
+ * can tell the old buffer may still be scanned out. drm.event_lock is held.
+ */
+static void gs_decon_send_unlatched_event(struct drm_crtc *crtc,
+					  struct drm_pending_vblank_event *event,
+					  int err)
+{
+	if (event->base.fence)
+		dma_fence_set_error(event->base.fence, err);
+	drm_crtc_send_vblank_event(crtc, event);
+}
+
 static void gs_decon_flip_timeout(struct work_struct *work)
 {
 	struct gs_decon *dc = container_of(to_delayed_work(work),
@@ -626,7 +641,8 @@ static void gs_decon_flip_timeout(struct work_struct *work)
 				     readl(dc->regs + DECON_SHD_REG_UP_REQ));
 		spin_lock(&dc->drm.event_lock);
 		if (dc->event) {
-			drm_crtc_send_vblank_event(&dc->crtc, dc->event);
+			gs_decon_send_unlatched_event(&dc->crtc, dc->event,
+						      -ETIMEDOUT);
 			dc->event = NULL;
 			spin_unlock(&dc->drm.event_lock);
 			spin_unlock_irqrestore(&dc->lock, flags);
@@ -1056,7 +1072,15 @@ static void gs_decon_crtc_atomic_flush(struct drm_crtc *crtc,
 		dc->flip_armed = ktime_get();
 		mod_delayed_work(system_percpu_wq, &dc->flip_timeout,
 				 msecs_to_jiffies(GS_DECON_FLIP_TIMEOUT_MS));
+	} else if (crtc->state->active && dc->flip_pending) {
+		/* no vblank reference: the new address isn't latched yet */
+		dev_warn_ratelimited(dc->dev,
+				     "flip sent without vblank, fence marked failed\n");
+		spin_lock(&crtc->dev->event_lock);
+		gs_decon_send_unlatched_event(crtc, event, -EAGAIN);
+		spin_unlock(&crtc->dev->event_lock);
 	} else {
+		/* inactive, or no new address written: nothing left to latch */
 		spin_lock(&crtc->dev->event_lock);
 		drm_crtc_send_vblank_event(crtc, event);
 		spin_unlock(&crtc->dev->event_lock);
@@ -1197,7 +1221,8 @@ static const struct drm_mode_config_helper_funcs gs_decon_mode_config_helpers = 
 DEFINE_DRM_GEM_DMA_FOPS(gs_decon_fops);
 
 static const struct drm_driver gs_decon_driver = {
-	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
+	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC |
+			   DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.fops = &gs_decon_fops,
 	DRM_GEM_DMA_DRIVER_OPS,
 	DRM_FBDEV_DMA_DRIVER_OPS,

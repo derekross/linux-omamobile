@@ -66,6 +66,13 @@ enum cp_boot_mode {
 	CP_BOOT_REQ_CP_RAM_LOGGING = 5,
 	CP_BOOT_MODE_MANUAL = 7,
 	CP_BOOT_EXT_BAAW = 11,
+	/* The S5400's two-stage boot and its resets, as its cbd asks for them */
+	CP_BOOT_MODE_NORMAL_BL1 = 32,
+	CP_BOOT_MODE_NORMAL_BOOTLOADER,
+	CP_BOOT_MODE_DUMP_BL1,
+	CP_BOOT_MODE_DUMP_BOOTLOADER,
+	CP_BOOT_MODE_DUMP_PARTIAL,
+	CP_BOOT_MODE_DUMP_WARM,
 	MAX_CP_BOOT_MODE
 };
 struct boot_mode {
@@ -548,6 +555,9 @@ struct modemctl_ops {
 	int (*silent_reset)(struct modem_ctl *mc);
 
 	int (*start_normal_boot)(struct modem_ctl *mc);
+	/* S5400 only, NULL for every other modem */
+	int (*start_normal_boot_bl1)(struct modem_ctl *mc);
+	int (*start_normal_boot_bootloader)(struct modem_ctl *mc);
 	int (*complete_normal_boot)(struct modem_ctl *mc);
 
 	int (*trigger_cp_crash)(struct modem_ctl *mc);
@@ -602,11 +612,25 @@ struct modem_shared {
 	struct class *cdev_class;
 };
 
+/*
+ * The modem behind the S5100 family's control driver, from the device
+ * tree's "mif,name" as in Google's driver: "s5400..." is the S5400, every
+ * other name is handled as the S5300 (and the S5123 before it) always was.
+ */
+enum modem_variant {
+	MODEM_SEC_5300,
+	MODEM_SEC_5400,
+};
+
 struct modem_ctl {
 	struct device *dev;
 	char *name;
 	struct modem_data *mdm_data;
 	struct modem_shared *msd;
+	enum modem_variant variant;
+	/* S5400 only: its partial-reset line (optional) and a power-on seen */
+	struct cpif_gpio cp_gpio_partial_rst;
+	bool cp_ever_powered_on;
 #if IS_ENABLED(CONFIG_S5910)
 	struct device *s5910_dev;
 #endif
@@ -761,6 +785,12 @@ struct modem_ctl {
 #endif
 	struct logbuffer *log;
 };
+
+/* Whether this is the S5400: every difference from the S5300 asks this */
+static inline bool cp_is_s5400(struct modem_ctl *mc)
+{
+	return mc->variant == MODEM_SEC_5400;
+}
 
 static inline bool cp_offline(struct modem_ctl *mc)
 {

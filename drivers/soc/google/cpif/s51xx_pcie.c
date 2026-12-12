@@ -28,6 +28,8 @@
 #include <linux/pci.h>
 #include <linux/seq_file.h>
 #include <linux/pm_runtime.h>
+#include <linux/resource_ext.h>
+#include <linux/sizes.h>
 //#include <sound/samsung/abox.h>
 
 #include <linux/exynos-pci-ctrl.h>
@@ -180,6 +182,15 @@ void first_save_s51xx_status(struct pci_dev *pdev)
 	}
 
 	pci_save_state(pdev);
+	if (s51xx_pcie->s5400) {
+		/* Google's S5400 driver keeps this one apart, see restore */
+		s51xx_pcie->first_pci_saved_configs = pci_store_saved_state(pdev);
+		if (!s51xx_pcie->first_pci_saved_configs)
+			mif_err("s51xx config NOT saved (first_pci_saved_configs)\n");
+		else
+			mif_info("first s51xx config status save: done\n");
+		return;
+	}
 	s51xx_pcie->pci_saved_configs = pci_store_saved_state(pdev);
 	if (s51xx_pcie->pci_saved_configs == NULL)
 		mif_err("MSI-DBG: s51xx pcie.pci_saved_configs is NULL(s51xx config NOT saved)\n");
@@ -267,6 +278,7 @@ static void s51xx_pcie_release_bars(struct pci_dev *pdev)
 void s51xx_pcie_restore_state(struct pci_dev *pdev, bool boot_on)
 {
 	struct s51xx_pcie *s51xx_pcie = pci_get_drvdata(pdev);
+	struct pci_saved_state *saved = s51xx_pcie->pci_saved_configs;
 	int ret;
 	u32 val;
 
@@ -280,10 +292,18 @@ void s51xx_pcie_restore_state(struct pci_dev *pdev, bool boot_on)
 	if (pci_set_power_state(pdev, PCI_D0))
 		mif_err("Can't set D0 state!!!!\n");
 
-	if (!s51xx_pcie->pci_saved_configs)
+	/*
+	 * S5400: for its ROM (boot_on), and until the link first went down,
+	 * the configuration of the first enumeration, not the running one
+	 * (Google's S5400 driver).
+	 */
+	if (s51xx_pcie->s5400 && (boot_on || !saved))
+		saved = s51xx_pcie->first_pci_saved_configs;
+
+	if (!saved)
 		dev_err(&pdev->dev, "[%s] s51xx pcie saved configs is NULL\n", __func__);
 
-	pci_load_saved_state(pdev, s51xx_pcie->pci_saved_configs);
+	pci_load_saved_state(pdev, saved);
 	pci_restore_state(pdev);
 
 	/* move chk_ep_conf function after setting BME(Bus Master Enable)
@@ -312,17 +332,19 @@ void s51xx_pcie_restore_state(struct pci_dev *pdev, bool boot_on)
 		s51xx_pcie_l1ss_ctrl(1, s51xx_pcie->pcie_channel_num);
 	}
 
-	/* BAR0 value correction  */
-	pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0, &val);
-	dev_dbg(&pdev->dev, "restored:PCI_BASE_ADDRESS_0 = %#x\n", val);
-	if ((val & PCI_BASE_ADDRESS_MEM_MASK) != s51xx_pcie->dbaddr_changed_base) {
-		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0,
-					s51xx_pcie->dbaddr_changed_base);
-		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_1, 0x0);
-		mif_info("write BAR0 value: %#x\n", s51xx_pcie->dbaddr_changed_base);
-		s51xx_pcie_chk_ep_conf(pdev);
+	/* BAR0 value correction; the S5400's BARs are left as restored */
+	if (!s51xx_pcie->s5400) {
+		pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0, &val);
+		dev_dbg(&pdev->dev, "restored:PCI_BASE_ADDRESS_0 = %#x\n", val);
+		if ((val & PCI_BASE_ADDRESS_MEM_MASK) != s51xx_pcie->dbaddr_changed_base) {
+			pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0,
+					       s51xx_pcie->dbaddr_changed_base);
+			pci_write_config_dword(pdev, PCI_BASE_ADDRESS_1, 0x0);
+			mif_info("write BAR0 value: %#x\n", s51xx_pcie->dbaddr_changed_base);
+			s51xx_pcie_chk_ep_conf(pdev);
+		}
+		s51xx_pcie_fold_bars(pdev, s51xx_pcie->dbaddr_changed_base);
 	}
-	s51xx_pcie_fold_bars(pdev, s51xx_pcie->dbaddr_changed_base);
 
 	/* Enable L1.2 after PCIe power on */
 	s51xx_pcie_l1ss_ctrl(1, s51xx_pcie->pcie_channel_num);
@@ -370,6 +392,21 @@ int s51xx_pcie_request_msi_int(struct pci_dev *pdev, int int_num)
 	}
 
 	return pdev->irq;
+}
+
+/*
+ * S5400: its BARs stay where the PCI core put them, and the doorbell must
+ * lie in the memory window the host maps to the link (all of it,
+ * cp_host_atu() in pcie-gs201-cp; Google's maps the first 2 MiB).
+ */
+static bool s51xx_pcie_doorbell_mapped(struct pci_dev *pdev, resource_size_t db)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(pdev->bus);
+	struct resource_entry *win;
+
+	win = resource_list_first_type(&bridge->windows, IORESOURCE_MEM);
+
+	return win && db >= win->res->start && db + SZ_4 - 1 <= win->res->end;
 }
 
 static void s51xx_pcie_event_cb(struct exynos_pcie_notify *noti)
@@ -443,9 +480,26 @@ static int s51xx_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *en
 	s51xx_pcie->pcie_channel_num = mc->pcie_ch_num;
 
 	mc->s51xx_pdev = pdev;
+	s51xx_pcie->s5400 = cp_is_s5400(mc);
 
 	if (of_property_read_u32(mc_dev->of_node, "pci_db_addr", &db_addr)) {
-		dev_err(dev, "Failed to parse the EP DB base address\n");
+		if (!s51xx_pcie->s5400) {
+			dev_err(dev, "Failed to parse the EP DB base address\n");
+			mc->s51xx_pdev = NULL;
+			return -EINVAL;
+		}
+		/* S5400: optional in Google's driver, the doorbell at BAR0 */
+		db_addr = 0;
+	}
+
+	/*
+	 * S5400: stock says pci_db_addr 0, and Google's driver then keeps
+	 * the core's BARs and rings BAR0's first word. With an address it
+	 * would rewrite the BARs as for the S5300, which no S5400 board
+	 * asks for and nothing here has tried: refuse.
+	 */
+	if (s51xx_pcie->s5400 && db_addr) {
+		dev_err(dev, "S5400: pci_db_addr %#x, only 0 is supported\n", db_addr);
 		mc->s51xx_pdev = NULL;
 		return -EINVAL;
 	}
@@ -481,10 +535,21 @@ static int s51xx_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *en
 		 bar0, (unsigned long long)bar0_bus.start, val,
 		 s51xx_pcie->dbaddr_offset, db_addr);
 
-	s51xx_pcie_release_bars(pdev);
-	s51xx_pcie_fold_bars(pdev, s51xx_pcie->dbaddr_changed_base);
-	dev_info(dev, "BARs 2-5 on BAR0's bus address %#x, as stock\n",
-		 s51xx_pcie->dbaddr_changed_base);
+	if (s51xx_pcie->s5400) {
+		/* no BAR rewrite: Google's S5400 path (pci_db_addr 0) */
+		if (!s51xx_pcie_doorbell_mapped(pdev, bar0->start)) {
+			dev_err(dev, "S5400: doorbell at BAR0 %pR, outside the window the host maps\n",
+				bar0);
+			mc->s51xx_pdev = NULL;
+			return -ENODEV;
+		}
+		dev_info(dev, "S5400: BARs kept as assigned, doorbell at BAR0\n");
+	} else {
+		s51xx_pcie_release_bars(pdev);
+		s51xx_pcie_fold_bars(pdev, s51xx_pcie->dbaddr_changed_base);
+		dev_info(dev, "BARs 2-5 on BAR0's bus address %#x, as stock\n",
+			 s51xx_pcie->dbaddr_changed_base);
+	}
 
 	mif_info("Set Doorbell register address.\n");
 	s51xx_pcie->doorbell_addr = devm_ioremap(&pdev->dev,
@@ -589,6 +654,8 @@ static void s51xx_pcie_remove(struct pci_dev *pdev)
 
 	if (s51xx_pcie->pci_saved_configs)
 		kfree(s51xx_pcie->pci_saved_configs);
+	/* S5400 only, NULL for the others */
+	kfree(s51xx_pcie->first_pci_saved_configs);
 }
 
 /*

@@ -217,6 +217,14 @@ config BATTERY_QCOM_BATTMGR
 	  which is used on modern Qualcomm platforms to provide battery and
 	  power supply information.
 
+config BATTERY_QCOM_FG
+	tristate "Qualcomm PMIC fuel gauge driver"
+	depends on MFD_SPMI_PMIC
+	help
+	  Say Y here to enable the Qualcomm PMIC Fuel Gauge driver. This
+	  adds support for battery fuel gauging and state of charge of
+	  battery connected to the fuel gauge (pmi8996-fg on PMI8950).
+
 config BATTERY_OLPC
 	tristate "One Laptop Per Child battery"
 	depends on OLPC_EC
@@ -786,6 +794,17 @@ config CHARGER_QCOM_SMBB
 	  configuration is required for loading, see the devicetree
 	  documentation for more detail.  The base name for this driver is
 	  'pm8941_charger'.
+
+config CHARGER_QCOM_SMBCHG
+	tristate "Qualcomm Switch-Mode Battery Charger"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	depends on OF
+	depends on EXTCON
+	depends on REGULATOR
+	select QCOM_PMIC_SEC_WRITE
+	help
+	  Say Y to include support for the Switch-Mode Battery Charger block
+	  found in Qualcomm PMICs such as PMI8994/PMI8996 (PMI8950 on tissot).
 
 config BATTERY_PM8916_BMS_VM
 	tristate "Qualcomm PM8916 BMS-VM support"

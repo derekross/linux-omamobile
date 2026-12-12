@@ -266,7 +266,7 @@ static int pmic_spmi_probe(struct spmi_device *sdev)
 		return -ENOMEM;
 
 	ctx->num_usids = (uintptr_t)device_get_match_data(&sdev->dev);
-	dev_err(&sdev->dev, "pmic_spmi_probe: usid=%d num_usids=%d\n", sdev->usid, ctx->num_usids);
+	dev_dbg(&sdev->dev, "pmic_spmi_probe: usid=%d num_usids=%d\n", sdev->usid, ctx->num_usids);
 
 	/* Only the first slave id for a PMIC contains this information */
 	if (sdev->usid % ctx->num_usids == 0) {

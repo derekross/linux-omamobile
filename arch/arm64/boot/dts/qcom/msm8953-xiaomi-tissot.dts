@@ -566,29 +566,20 @@
 };
 
 &usb3 {
-	/* Restored (v6): the legacy DWC3 glue consumes this extcon to drive
-	 * the QSCRATCH VBUS override from EXTCON_USB (see
-	 * dwc3-qcom-legacy.c dwc3_qcom_register_extcon). Without it the
-	 * override is stuck on, DWC3 never disconnects/suspends on unplug,
-	 * the HS PHY keeps driving DP/DM, and PMIC APSD can no longer
-	 * detect a source on replug (smbchg online stays 0 with VBUS
-	 * present). The DWC3 core node below stays peripheral-only with
-	 * no extcon of its own. */
-	/* extcon removed in safe variant: DWC3 must probe immediately
-	 * in initramfs (no deferred-probe boot race); replug APSD is
-	 * handled by smbchg usbin-uv IRQ rerun. See kernel-v5-status. */
+	/* No extcon on the glue node (safe variant): DWC3 must probe
+	 * immediately in initramfs (no deferred-probe boot race).
+	 * Replug detection is handled by the SMBCHG usbin-uv IRQ +
+	 * APSD rerun (proven on device). */
 	status = "okay";
 };
 
 &usb3_dwc3 {
 	/delete-property/ usb-role-switch;
-	/* omamobile: keep peripheral (RAM-boot gadget/SSH). The glue-node
-	 * extcon above (v6) provides the VBUS-override signalling the
-	 * charger APSD needs on replug; the core node itself takes no
-	 * extcon (no dual-role/USB_HOST switching -- peripheral-only by
-	 * design), no vbus-supply (not consumed by the qcom glue/core in
-	 * this tree) and no usb-psy-name (DWC3 vbus_draw(0) on disconnect
-	 * would otherwise suspend the USB charge path via ICL=0). */
+	/* omamobile: keep peripheral (RAM-boot gadget/SSH): no
+	 * dual-role switching, no vbus-supply (not consumed by the
+	 * qcom glue/core in this tree) and no usb-psy-name (DWC3
+	 * vbus_draw(0) on disconnect would otherwise suspend the USB
+	 * charge path via ICL=0). */
 	dr_mode = "peripheral";
 };
 

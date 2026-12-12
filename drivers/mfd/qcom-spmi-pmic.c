@@ -55,6 +55,7 @@ static const struct of_device_id pmic_spmi_id_table[] = {
 	{ .compatible = "qcom,pm8916", .data = N_USIDS(2) },
 	{ .compatible = "qcom,pm8937", .data = N_USIDS(2) },
 	{ .compatible = "qcom,pm8941", .data = N_USIDS(2) },
+	{ .compatible = "qcom,pm8953", .data = N_USIDS(2) },
 	{ .compatible = "qcom,pm8950", .data = N_USIDS(2) },
 	{ .compatible = "qcom,pm8994", .data = N_USIDS(2) },
 	{ .compatible = "qcom,pm8998", .data = N_USIDS(2) },
@@ -265,6 +266,7 @@ static int pmic_spmi_probe(struct spmi_device *sdev)
 		return -ENOMEM;
 
 	ctx->num_usids = (uintptr_t)device_get_match_data(&sdev->dev);
+	dev_err(&sdev->dev, "pmic_spmi_probe: usid=%d num_usids=%d\n", sdev->usid, ctx->num_usids);
 
 	/* Only the first slave id for a PMIC contains this information */
 	if (sdev->usid % ctx->num_usids == 0) {

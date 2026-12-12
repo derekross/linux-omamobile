@@ -369,6 +369,10 @@ static int max17042_get_property(struct power_supply *psy,
 		if (ret < 0)
 			return ret;
 
+		/* The MAX77759 gauge counts in 1 % of a full cycle */
+		if (chip->chip_type == MAXIM_DEVICE_TYPE_MAX77759)
+			data = DIV_ROUND_CLOSEST(data, 100);
+
 		val->intval = data;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:

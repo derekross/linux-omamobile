@@ -2,6 +2,8 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/gpio/consumer.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
@@ -22,6 +24,9 @@
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	void __iomem *mic_iomux;
+	void __iomem *quin_iomux;
+	struct gpio_desc *speaker_pa_gpio;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -33,6 +38,8 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	int i, rval;
 
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX:
@@ -41,7 +48,43 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
 	default:
-		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
+		rval = qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
+		if (rval)
+			return rval;
+
+		/*
+		 * Internal WCD codec on PRI/TERT MI2S (e.g. pm8953 in
+		 * msm8953): qcom_snd_wcd_jack_setup() creates the jack
+		 * pins but only connects the codec jack for
+		 * LPI/TX-codec-DMA links, and nothing sets the digital
+		 * codec mclk that msm8916-wcd-digital requires in
+		 * startup (9.6 or 12.288 MHz). Mirror apq8016_sbc.c
+		 * apq8016_dai_init() for these links. -ENOTSUPP is
+		 * expected for the companion codec component (the
+		 * analog codec has no set_sysclk, the digital codec
+		 * has no set_jack) and is ignored.
+		 */
+		if (cpu_dai->id == PRIMARY_MI2S_RX ||
+		    cpu_dai->id == TERTIARY_MI2S_TX) {
+			for_each_rtd_codec_dais(rtd, i, codec_dai) {
+				rval = snd_soc_component_set_jack(codec_dai->component,
+								  &data->jack, NULL);
+				if (rval && rval != -ENOTSUPP) {
+					dev_warn(rtd->card->dev,
+						 "Failed to set jack: %d\n", rval);
+					return rval;
+				}
+				rval = snd_soc_component_set_sysclk(codec_dai->component,
+								    0, 0, 9600000,
+								    SND_SOC_CLOCK_IN);
+				if (rval && rval != -ENOTSUPP) {
+					dev_warn(rtd->card->dev,
+						 "Failed to set mclk: %d\n", rval);
+					return rval;
+				}
+			}
+		}
+		return 0;
 	}
 }
 
@@ -87,6 +130,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
 	switch (cpu_dai->id) {
 	case PRIMARY_MI2S_RX:
@@ -113,8 +157,48 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
+	case TERTIARY_MI2S_TX:
+		/* Internal codec capture (msm8953 pm8953 WCD via TERT_MI2S_TX). */
+		/*
+		 * Route tertiary MI2S WS/SCLK: set TER WS slave select
+		 * (BIT(21)) + TLMM SCLK enable (BIT(1)) in the mic iomux
+		 * register, mirroring upstream apq8016_sbc.c
+		 * apq8016_dai_init() MI2S_TERTIARY (the driver the
+		 * msm8953-qdsp6-sndcard community port uses), which the
+		 * sm8250 machine driver otherwise never programs -- only
+		 * the quin iomux was wired up here. Without it the
+		 * LPASS<->digital-codec WS/BCLK framing is wrong and
+		 * capture is loud structured garbage on every ADC path.
+		 * Bit is sticky: intentionally not cleared on shutdown.
+		 */
+		if (data->mic_iomux)
+			writel(readl(data->mic_iomux) | BIT(21) | BIT(1),
+			       data->mic_iomux);
+		else
+			dev_warn_once(rtd->card->dev,
+				    "no mic-iomux reg on sound node, TERTIARY MI2S WS/SCLK not routed\n");
+		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		snd_soc_dai_set_sysclk(cpu_dai,
+			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_CAPTURE);
+		snd_soc_dai_set_fmt(cpu_dai, fmt);
+		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		break;
 	case QUINARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		/*
+		 * Route Quinary MI2S to TLMM (msm8953/tissot: GPIO88/91/92/93).
+		 * Mirrors apq8016_dai_init() MI2S_QUINARY in apq8016_sbc.c
+		 * (msm8953-mainline) and EVX msm_quin_mi2s_snd_startup().
+		 * Bit is sticky: intentionally not cleared on shutdown.
+		 */
+		if (data->quin_iomux)
+			writel(readl(data->quin_iomux) | BIT(0), data->quin_iomux);
+		else
+			dev_warn_once(rtd->card->dev,
+				    "no quin-iomux reg on sound node, QUINARY MI2S not routed to TLMM\n");
+		if (data->speaker_pa_gpio)
+			gpiod_set_value_cansleep(data->speaker_pa_gpio, 1);
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
@@ -142,6 +226,18 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	}
 
 	return qcom_snd_sdw_startup(substream);
+}
+
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+	if (cpu_dai->id == QUINARY_MI2S_RX && data->speaker_pa_gpio)
+		gpiod_set_value_cansleep(data->speaker_pa_gpio, 0);
+
+	qcom_snd_sdw_shutdown(substream);
 }
 
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
@@ -304,7 +400,7 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
@@ -330,6 +426,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	struct snd_soc_card *card;
 	struct sm8250_snd_data *data;
 	struct device *dev = &pdev->dev;
+	struct resource *res;
 	int ret;
 
 	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
@@ -348,6 +445,39 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	ret = qcom_snd_parse_of(card);
 	if (ret)
 		return ret;
+
+	/*
+	 * Optional microphone MI2S routing register (msm8953, LPASS
+	 * csr_gp_io_mux_mic_ctl at 0xc051000, used for TERTIARY MI2S
+	 * WS/SCLK routing; see the TERTIARY_MI2S_TX case in startup).
+	 * Optional so other sm8250/sdm660 boards without the reg keep
+	 * probing; a present-but-unmappable reg is fatal.
+	 */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mic-iomux");
+	if (res) {
+		data->mic_iomux = devm_ioremap_resource(dev, res);
+		if (IS_ERR(data->mic_iomux))
+			return PTR_ERR(data->mic_iomux);
+	}
+
+	/*
+	 * Optional Quinary MI2S routing register (msm8953, LPASS
+	 * csr_gp_io_mux_quin_ctl at 0xc052000, bit0 = route to TLMM).
+	 * Optional so other sm8250/sdm660 boards without the reg keep
+	 * probing; a present-but-unmappable reg is fatal.
+	 */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "quin-iomux");
+	if (res) {
+		data->quin_iomux = devm_ioremap_resource(dev, res);
+		if (IS_ERR(data->quin_iomux))
+			return PTR_ERR(data->quin_iomux);
+	}
+
+	/* Optional external speaker PA enable (tissot GPIO141). */
+	data->speaker_pa_gpio = devm_gpiod_get_optional(dev, "speaker-enable",
+							GPIOD_OUT_LOW);
+	if (IS_ERR(data->speaker_pa_gpio))
+		return PTR_ERR(data->speaker_pa_gpio);
 
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);

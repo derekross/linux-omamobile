@@ -3925,7 +3925,7 @@ static struct gdsc oxili_gx_gdsc = {
 	.pd = {
 		.name = "oxili_gx_gdsc",
 	},
-	.pwrsts = PWRSTS_RET_ON,
+	.pwrsts = PWRSTS_OFF_ON,
 	.flags = CLAMP_IO,
 };
 
@@ -3936,7 +3936,7 @@ static struct gdsc oxili_cx_gdsc = {
 	.pd = {
 		.name = "oxili_cx_gdsc",
 	},
-	.pwrsts = PWRSTS_RET_ON,
+	.pwrsts = PWRSTS_OFF_ON,
 };
 
 static struct gdsc cpp_gdsc = {

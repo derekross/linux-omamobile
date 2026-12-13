@@ -235,7 +235,32 @@
 			alignment = <0x0 0x200000>;
 			alloc-ranges = <0x0 0x80000000 0x80000000>;
 		};
+
+		/*
+		 * MFC firmware, contexts and frames. The MFC (google,gs201-mfc,
+		 * v15.6) takes 32-bit addresses, its System MMU is in bypass and
+		 * the firmware rejects any buffer below its own base, so they all
+		 * come from one contiguous pool below 4 GiB, firmware first. The
+		 * s5p-mfc driver sets a 32-bit DMA mask and binds this region as
+		 * its reserved pool. Reusable, so the pages serve movable
+		 * allocations while no video is decoded. 256 MiB holds the
+		 * firmware and a 4K stream decoded to single-buffer NV12 (matches
+		 * gs201-panther). The node itself is left disabled in gs201.dtsi
+		 * and enabled by the mfc-test bring-up overlay.
+		 */
+		mfc_pool: mfc-pool {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x10000000>;
+			/* read with the root's #address-cells (2), not #size-cells */
+			alignment = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
 	};
+};
+
+&mfc {
+	memory-region = <&mfc_pool>;
 };
 
 &acpm_ipc {

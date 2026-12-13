@@ -2248,6 +2248,7 @@ unlock:
 
 	if (ret < 0) {
 		suspend_report_result(dev, callback, ret);
+		dpm_save_failed_dev(dev_name(dev));
 		pm_runtime_unblock(dev);
 		pm_runtime_put(dev);
 		return ret;

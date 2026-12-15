@@ -390,7 +390,7 @@
 &dsi0 {
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "google,staea";
 		reg = <0>;
 	};
@@ -820,7 +820,8 @@
  * CS0, SPI mode 0) with the 9a's lines and supplies, as in stock's 10a
  * overlay. Stock clocks it at 20 MHz and takes its interrupt on the falling
  * edge; this starts at the 9a's 10 MHz. Positions are in sixteenths of a
- * pixel.
+ * pixel. It follows the panel: with the panel off, the chip watches for
+ * taps only (tap to wake).
  */
 &spi20 {
 	status = "okay";
@@ -833,6 +834,7 @@
 		reset-gpios = <&gpp1 1 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&touch_vdd>;
 		avdd-supply = <&touch_avdd>;
+		panel = <&panel>;
 		spi-max-frequency = <10000000>;
 		touchscreen-size-x = <17280>;
 		touchscreen-size-y = <38784>;

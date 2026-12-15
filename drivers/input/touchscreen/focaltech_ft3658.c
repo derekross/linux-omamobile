@@ -10,11 +10,10 @@
  * focaltech_core.c for the power sequence and the report):
  *   Copyright (c) 2012-2020, FocalTech Systems, Ltd.
  *
- * The controller runs its own firmware from flash; this driver only powers
- * it up, waits for it to answer and reads touch reports. It never writes a
- * register or the firmware. Power follows Google's driver: AVDD, then VDD,
- * 1 ms, then reset released; reset is asserted again before the supplies
- * go off.
+ * The controller runs its own firmware from flash; this driver powers it
+ * up, waits for it to answer and reads touch reports. It never writes the
+ * firmware. Power follows Google's driver: AVDD, then VDD, 1 ms, then reset
+ * released; reset is asserted again before the supplies go off.
  *
  * A register read is one full-duplex transfer:
  *
@@ -44,8 +43,21 @@
  * Both chips answer 0x56 at register 0xa3; register 0x9f tells them apart.
  * The FT3683U's firmware starts with its interrupt off (register 0xeb at
  * 0), so the driver turns it on once the chip answers.
+ *
+ * Tap to wake (FT3683U): with the panel off, the firmware stops scanning a
+ * few seconds after the last touch. When the touchscreen follows its panel
+ * (a "panel" property), the driver puts the chip in Google's low-power
+ * gesture mode ("LP active": 0xa5 at 0, 0xd0 at 1, 0x86 at 0) as the panel
+ * powers off, and back in its reset state (0xd0 at 0, 0xa5 at 1, 0x86 at 1)
+ * once the panel is on again. In gesture mode the chip raises the interrupt
+ * for each tap only, with a 14-byte record at 0xe1: id (0x25 for a tap), x
+ * and y (16 bits each, big-endian, in the units of the touch reports), and
+ * at byte 8 a 1 that marks the record valid. Each tap is reported as a short
+ * touch, so user space sees a double tap as two taps. The low-power "idle"
+ * scan (0xa5 at 1, 0x86 at 3) misses most taps, so it isn't used.
  */
 
+#include <drm/drm_panel.h>
 #include <linux/cache.h>
 #include <linux/crc-ccitt.h>
 #include <linux/delay.h>
@@ -55,8 +67,11 @@
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
+#include <linux/string_choices.h>
 #include <linux/unaligned.h>
 
 #define FT3658_REG_TOUCH_DATA	0x01
@@ -64,6 +79,15 @@
 #define FT3658_REG_CHIP_ID	0xa3
 #define FT3658_REG_FW_VER	0xa6
 #define FT3658_REG_IRQ_ONOFF	0xeb
+
+/* FT3683U gesture mode, as in Google's gti_set_scan_mode() */
+#define FT3683U_REG_MONITOR	0x86
+#define FT3683U_REG_POWER	0xa5
+#define FT3683U_REG_GESTURE_EN	0xd0
+#define FT3683U_REG_GESTURE	0xe1
+#define FT3683U_GESTURE_LEN	14
+#define FT3683U_GESTURE_VALID	8
+#define FT3683U_GESTURE_TAP	0x25
 
 #define FT3658_CHIP_ID		0x56
 #define FT3683U_CHIP_ID2	0x72
@@ -108,6 +132,7 @@ struct ft3658_chip {
 	const char *name;
 	u8 chip_id2;		/* 0: not checked */
 	bool irq_off_at_reset;	/* the firmware starts with 0xeb at 0 */
+	bool tap_wake;		/* has the gesture mode for tap to wake */
 	size_t report_len;
 	/* reports the touches; false: an invalid report, nothing to sync */
 	bool (*report)(struct ft3658 *ts);
@@ -121,6 +146,21 @@ struct ft3658 {
 	struct regulator *vdd;
 	struct regulator *avdd;
 	struct touchscreen_properties prop;
+	/*
+	 * From ft3658_suspend() to ft3658_resume() nothing reads or writes
+	 * the chip, since the SPI controller may already be suspended: an
+	 * interrupt only reports the wakeup (power/wakeup enabled), and a
+	 * gesture mode change waits for the resume.
+	 */
+	bool suspended;
+	bool irq_deferred;
+	bool irq_off;		/* the suspend turned the interrupt off */
+	bool wake_armed;
+	/* the panel is off (want_tap); the chip is in gesture mode (tap_mode) */
+	struct mutex mode_lock;
+	bool want_tap;
+	bool tap_mode;
+	struct drm_panel_follower follower;
 	u8 report[FT3658_REPORT_LEN];
 	/* SPI buffers, DMA-safe: each on its own DMA alignment boundary */
 	u8 tx[FT3658_BUF_LEN] __aligned(ARCH_DMA_MINALIGN);
@@ -346,10 +386,111 @@ static bool ft3683u_report(struct ft3658 *ts)
 	}
 }
 
+/* A tap in gesture mode, reported as a short touch in slot 0 */
+static void ft3683u_report_tap(struct ft3658 *ts)
+{
+	u8 g[FT3683U_GESTURE_LEN];
+	int ret;
+
+	ret = ft3658_read(ts, FT3683U_REG_GESTURE, g, sizeof(g));
+	if (ret) {
+		dev_err_ratelimited(&ts->spi->dev, "gesture read failed: %d\n", ret);
+		return;
+	}
+	if (g[FT3683U_GESTURE_VALID] != 1 || g[0] != FT3683U_GESTURE_TAP) {
+		dev_dbg(&ts->spi->dev, "gesture %*ph ignored\n", (int)sizeof(g), g);
+		return;
+	}
+
+	input_mt_slot(ts->input, 0);
+	input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
+	touchscreen_report_pos(ts->input, &ts->prop, get_unaligned_be16(&g[1]),
+			       get_unaligned_be16(&g[3]), true);
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+
+	input_mt_slot(ts->input, 0);
+	input_mt_report_slot_inactive(ts->input);
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
+/* Into or out of gesture mode; mode_lock held, not suspended */
+static void ft3683u_set_tap_mode(struct ft3658 *ts, bool on)
+{
+	int irq = ts->spi->irq;
+	int ret;
+
+	lockdep_assert_held(&ts->mode_lock);
+
+	/* no report read while the mode changes */
+	disable_irq(irq);
+	if (on)
+		ret = ft3658_write_reg(ts, FT3683U_REG_POWER, 0) ?:
+		      ft3658_write_reg(ts, FT3683U_REG_GESTURE_EN, 1) ?:
+		      ft3658_write_reg(ts, FT3683U_REG_MONITOR, 0);
+	else
+		ret = ft3658_write_reg(ts, FT3683U_REG_GESTURE_EN, 0) ?:
+		      ft3658_write_reg(ts, FT3683U_REG_POWER, 1) ?:
+		      ft3658_write_reg(ts, FT3683U_REG_MONITOR, 1);
+	if (ret) {
+		dev_err(&ts->spi->dev, "cannot turn gesture mode %s: %d\n",
+			str_on_off(on), ret);
+	} else {
+		WRITE_ONCE(ts->tap_mode, on);
+		/* a finger down as the panel went off is up now */
+		input_mt_sync_frame(ts->input);
+		input_sync(ts->input);
+	}
+	enable_irq(irq);
+}
+
+static void ft3683u_want_tap(struct ft3658 *ts, bool on)
+{
+	guard(mutex)(&ts->mode_lock);
+	ts->want_tap = on;
+	if (!ts->suspended && ts->tap_mode != on)
+		ft3683u_set_tap_mode(ts, on);
+}
+
+static int ft3683u_panel_prepared(struct drm_panel_follower *follower)
+{
+	ft3683u_want_tap(container_of(follower, struct ft3658, follower), false);
+	return 0;
+}
+
+static int ft3683u_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	ft3683u_want_tap(container_of(follower, struct ft3658, follower), true);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs ft3683u_follower_funcs = {
+	.panel_prepared = ft3683u_panel_prepared,
+	.panel_unpreparing = ft3683u_panel_unpreparing,
+};
+
 static irqreturn_t ft3658_irq(int irq, void *dev_id)
 {
 	struct ft3658 *ts = dev_id;
 	int ret;
+
+	if (READ_ONCE(ts->suspended)) {
+		/*
+		 * No read before resume. Keep the line off until then, and
+		 * report the wakeup: a suspend still in progress is aborted,
+		 * and in suspend-to-idle the IRQ core has already counted it.
+		 */
+		disable_irq_nosync(irq);
+		WRITE_ONCE(ts->irq_deferred, true);
+		pm_wakeup_dev_event(&ts->spi->dev, 0, true);
+		return IRQ_HANDLED;
+	}
+
+	if (READ_ONCE(ts->tap_mode)) {
+		ft3683u_report_tap(ts);
+		return IRQ_HANDLED;
+	}
 
 	ret = ft3658_read(ts, FT3658_REG_TOUCH_DATA, ts->report,
 			  ts->chip->report_len);
@@ -382,6 +523,9 @@ static int ft3658_probe(struct spi_device *spi)
 		return -ENODEV;
 	ts->spi = spi;
 	spi_set_drvdata(spi, ts);
+	ret = devm_mutex_init(dev, &ts->mode_lock);
+	if (ret)
+		return ret;
 
 	spi->mode = SPI_MODE_0;
 	spi->bits_per_word = 8;
@@ -456,8 +600,88 @@ static int ft3658_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
 
-	return input_register_device(ts->input);
+	/* Able to wake the system on a touch; off until user space asks. */
+	device_set_wakeup_capable(dev, true);
+
+	ret = input_register_device(ts->input);
+	if (ret)
+		return ret;
+
+	/* Tap to wake: gesture mode while the panel is off */
+	if (ts->chip->tap_wake && drm_is_panel_follower(dev)) {
+		ts->follower.funcs = &ft3683u_follower_funcs;
+		ret = devm_drm_panel_add_follower(dev, &ts->follower);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot follow the panel\n");
+	}
+
+	return 0;
 }
+
+/*
+ * Keep the interrupt from reading anything across system sleep: it can fire
+ * after the SPI controller has suspended, and the read then fails
+ * ("report read failed: -108").
+ *
+ * By default the interrupt is simply off. When user space has enabled the
+ * device as a wakeup source (power/wakeup), it stays on and armed for wakeup
+ * instead, so a touch wakes the system from suspend-to-idle: with the panel
+ * off, a tap in gesture mode (FT3683U). What raised the interrupt is read at
+ * resume in gesture mode, so the tap that woke the system is reported; a
+ * touch report is not, and the next one raises the interrupt again.
+ */
+static int ft3658_suspend(struct device *dev)
+{
+	struct ft3658 *ts = dev_get_drvdata(dev);
+	int irq = ts->spi->irq;
+
+	scoped_guard(mutex, &ts->mode_lock)
+		WRITE_ONCE(ts->suspended, true);
+
+	if (!device_may_wakeup(dev)) {
+		disable_irq(irq);
+		ts->irq_off = true;
+		return 0;
+	}
+
+	/* A thread already reading finishes before the bus can suspend. */
+	synchronize_irq(irq);
+	ts->wake_armed = !enable_irq_wake(irq);
+	if (!ts->wake_armed)
+		dev_warn(dev, "could not arm the touch interrupt for wakeup\n");
+	return 0;
+}
+
+static int ft3658_resume(struct device *dev)
+{
+	struct ft3658 *ts = dev_get_drvdata(dev);
+	int irq = ts->spi->irq;
+
+	if (ts->wake_armed) {
+		disable_irq_wake(irq);
+		ts->wake_armed = false;
+	}
+	/* The IRQ thread can't be in its deferral once this returns. */
+	synchronize_irq(irq);
+
+	guard(mutex)(&ts->mode_lock);
+	WRITE_ONCE(ts->suspended, false);
+	if (ts->irq_deferred) {
+		ts->irq_deferred = false;
+		if (ts->tap_mode)
+			ft3683u_report_tap(ts);
+		enable_irq(irq);
+	}
+	if (ts->irq_off) {
+		ts->irq_off = false;
+		enable_irq(irq);
+	}
+	if (ts->tap_mode != ts->want_tap)
+		ft3683u_set_tap_mode(ts, ts->want_tap);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ft3658_pm_ops, ft3658_suspend, ft3658_resume);
 
 static const struct ft3658_chip ft3658_chip = {
 	.name = "FT3658",
@@ -469,6 +693,7 @@ static const struct ft3658_chip ft3683u_chip = {
 	.name = "FT3683U",
 	.chip_id2 = FT3683U_CHIP_ID2,
 	.irq_off_at_reset = true,
+	.tap_wake = true,
 	.report_len = FT3683U_REPORT_LEN,
 	.report = ft3683u_report,
 };
@@ -491,6 +716,7 @@ static struct spi_driver ft3658_driver = {
 	.driver = {
 		.name = "ft3658",
 		.of_match_table = ft3658_of_match,
+		.pm = pm_sleep_ptr(&ft3658_pm_ops),
 	},
 	.id_table = ft3658_spi_ids,
 	.probe = ft3658_probe,

@@ -44,6 +44,11 @@ properties:
     description: Active-low reset
     maxItems: 1
 
+  panel:
+    description:
+      The panel the touchscreen sits on. The FT3683U then follows it, and
+      watches for taps only while the panel is off.
+
   spi-max-frequency: true
 
 required:

@@ -41,6 +41,9 @@ properties:
           - samsung,exynosautov920-usbdrd-combo-hsphy
           - samsung,exynosautov920-usbdrd-phy
       - items:
+          - const: google,gs201-lynx-usb31drd-phy
+          - const: google,gs201-usb31drd-phy
+      - items:
           - const: google,zumapro-usb32drd-phy
           - const: google,zuma-usb32drd-phy
 

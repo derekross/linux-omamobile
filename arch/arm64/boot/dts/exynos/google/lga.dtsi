@@ -58,6 +58,11 @@
 			no-map;
 		};
 
+		cp_aoc_rmem: cp-aoc@900c000 {
+			reg = <0x0 0x0900c000 0x0 0x3000>;
+			no-map;
+		};
+
 		xhci_dma@9010000 {
 			reg = <0x0 0x09010000 0x0 0x40000>;
 			no-map;
@@ -148,6 +153,21 @@
 
 		farawimg@c4b00000 {
 			reg = <0x0 0xc4b00000 0x0 0x5000000>;
+		};
+
+		cp_rmem_1: cp-extra@e8000000 {
+			reg = <0x0 0xe8000000 0x0 0x2000000>;
+			no-map;
+		};
+
+		cp_rmem: cp@ea400000 {
+			reg = <0x0 0xea400000 0x0 0xc00000>;
+			no-map;
+		};
+
+		cp_msi_rmem: cp-msi@f6200000 {
+			reg = <0x0 0xf6200000 0x0 0x1000>;
+			no-map;
 		};
 
 		gc_rmem@f6fce000 {
@@ -2432,6 +2452,25 @@
 			max-link-speed = <4>;
 			dma-coherent;
 			status = "disabled";
+
+			modem {
+				compatible = "samsung,s5400-modem";
+				memory-region = <&cp_rmem>, <&cp_msi_rmem>,
+						<&cp_rmem_1>, <&cp_aoc_rmem>;
+				ap2cp-cp-pwr-on-gpios = <&pinctrl_hsios 6 GPIO_ACTIVE_HIGH>;
+				ap2cp-nreset-gpios = <&pinctrl_hsios 2 GPIO_ACTIVE_HIGH>;
+				ap2cp-wakeup-gpios = <&pinctrl_lsios 0x26 GPIO_ACTIVE_HIGH>;
+				cp2ap-wakeup-gpios = <&pinctrl_cpm 0x19 GPIO_ACTIVE_HIGH>;
+				ap2cp-dump-noti-gpios = <&pinctrl_hsios 3 GPIO_ACTIVE_HIGH>;
+				ap2cp-pda-active-gpios = <&pinctrl_hsios 4 GPIO_ACTIVE_HIGH>;
+				cp2ap-phone-active-gpios = <&pinctrl_cpm 0xb GPIO_ACTIVE_HIGH>;
+				ap2cp-cp-wrst-gpios = <&pinctrl_hsios 7 GPIO_ACTIVE_HIGH>;
+				cp2ap-cp-wrst-gpios = <&pinctrl_cpm 0x1a GPIO_ACTIVE_HIGH>;
+				ap2cp-pm-wrst-gpios = <&pinctrl_hsios 5 GPIO_ACTIVE_HIGH>;
+				cp2ap-ps-hold-gpios = <&pinctrl_gdmc 2 GPIO_ACTIVE_HIGH>;
+				ap2cp-partial-rst-n-gpios = <&pinctrl_lsioe 0xe GPIO_ACTIVE_HIGH>;
+				status = "disabled";
+			};
 		};
 
 		pcie1: pcie@3c500000 {
@@ -2930,6 +2969,32 @@
 		mbox-channels = <1>;
 		channel-max-pending-msgs = <1>;
 		status = "disabled";
+	};
+
+	s5910_bb: spmi-bitbang {
+		compatible = "google,bitbang-spmi-controller";
+		#address-cells = <2>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cp_spmi_scl &cp_spmi_sda>;
+		clk-gpios = <&pinctrl_lsios 0x20 GPIO_ACTIVE_HIGH>;
+		dat-gpios = <&pinctrl_lsios 0x21 GPIO_ACTIVE_HIGH>;
+		delay-us = <10>;
+		status = "disabled";
+
+		cp_pmic: pmic@0 {
+			compatible = "google,cp-pmic-spmi";
+			reg = <0x0 SPMI_USID>;
+			warm_reset_seq = <0x675 0xa1 0x0 0x67d 0xbe 0x0>;
+			pmic-otp-reg = <0x30e>;
+		};
+
+		s5910: s5910@5 {
+			compatible = "google,s5910-spmi";
+			reg = <0x5 SPMI_USID>;
+			google,seq = <0x0 0x215 0xf 0x3e8 0x20e 0x4 0x0 0x240 0x10>;
+			google,on-seq = <0x0 0x211 0x47 0x0 0x236 0xe 0x0 0x215 0x7f 0x0 0x20e 0x0>;
+		};
 	};
 
 	thermal-zones {

@@ -1,0 +1,4 @@
+Captured execution of: /data/data/com.termux/files/home/audit-four-repo-recovery-exclusions.sh
+Run ID: 20261216T073410Z-13287
+Purpose: preserve the script, output, and execution metadata in all four
+owned repositories' tracked recovery archives.

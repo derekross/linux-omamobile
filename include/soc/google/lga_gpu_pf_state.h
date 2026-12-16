@@ -7,7 +7,7 @@
 
 struct device;
 
-#if IS_REACHABLE(CONFIG_GOOGLE_LGA_GPU_PF_STATE)
+#if IS_REACHABLE(CONFIG_GOOGLE_LGA_GPU_PF_STATE) || defined(__LGA_GPU_PF_STATE_IMPL)
 int lga_gpu_pf_state_populate_opps(struct device *consumer_dev);
 #else
 static inline int lga_gpu_pf_state_populate_opps(struct device *consumer_dev)

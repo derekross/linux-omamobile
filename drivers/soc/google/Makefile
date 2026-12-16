@@ -2,6 +2,9 @@
 obj-$(CONFIG_GOOGLE_MBA_CPM_INTERFACE)	+= goog-mba-cpm-iface.o
 obj-$(CONFIG_GOOGLE_GSA)	+= gsa.o
 obj-$(CONFIG_GOOGLE_LGA_AOC)	+= lga-aoc.o
+obj-$(CONFIG_GOOGLE_MODEMCTL)	+= modem_notifier.o
+obj-$(CONFIG_S5910)		+= s5910.o
+obj-$(CONFIG_CP_PMIC)		+= cp-pmic.o
 obj-$(CONFIG_GS201_AOC_SYSMMU)	+= gs201-aoc-sysmmu.o
 obj-$(CONFIG_GS201_AOC_BOOT)	+= gs201-aoc-boot.o
 obj-$(CONFIG_GS201_AOC_RAILS)	+= gs201-aoc-rails.o

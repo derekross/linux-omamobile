@@ -135,6 +135,63 @@ properties:
   iommu-map: true
   dma-coherent: true
 
+  modem:
+    type: object
+    additionalProperties: false
+    description:
+      The S5400i cellular modem control GPIOs and shared-memory regions
+      under the Laguna PCIe0 root complex, matching gs201/zumapro
+      samsung,s5300-modem layout.
+    properties:
+      compatible:
+        const: samsung,s5400-modem
+      status: true
+      memory-region:
+        items:
+          - description: IPC buffers shared with the modem
+          - description: Modem MSI page
+          - description: Packet buffers shared with the modem
+          - description: AoC voice shared memory region
+      ap2cp-cp-pwr-on-gpios:
+        maxItems: 1
+      ap2cp-nreset-gpios:
+        maxItems: 1
+      ap2cp-wakeup-gpios:
+        maxItems: 1
+      cp2ap-wakeup-gpios:
+        maxItems: 1
+      ap2cp-dump-noti-gpios:
+        maxItems: 1
+      ap2cp-pda-active-gpios:
+        maxItems: 1
+      cp2ap-phone-active-gpios:
+        maxItems: 1
+      ap2cp-cp-wrst-gpios:
+        maxItems: 1
+      cp2ap-cp-wrst-gpios:
+        maxItems: 1
+      ap2cp-pm-wrst-gpios:
+        maxItems: 1
+      cp2ap-ps-hold-gpios:
+        maxItems: 1
+      ap2cp-partial-rst-n-gpios:
+        maxItems: 1
+    required:
+      - compatible
+      - memory-region
+      - ap2cp-cp-pwr-on-gpios
+      - ap2cp-nreset-gpios
+      - ap2cp-wakeup-gpios
+      - cp2ap-wakeup-gpios
+      - ap2cp-dump-noti-gpios
+      - ap2cp-pda-active-gpios
+      - cp2ap-phone-active-gpios
+      - ap2cp-cp-wrst-gpios
+      - cp2ap-cp-wrst-gpios
+      - ap2cp-pm-wrst-gpios
+      - cp2ap-ps-hold-gpios
+      - ap2cp-partial-rst-n-gpios
+
 required:
   - compatible
   - reg

@@ -1,0 +1,7 @@
+# Exclude from source-content comparisons, source-family discovery,
+# production build inputs, and test discovery:
+.recovery/**
+
+# IMPORTANT:
+# This is NOT a Git ignore file. Do not put .recovery in .gitignore.
+# The recovery archive MUST remain tracked and pushed.

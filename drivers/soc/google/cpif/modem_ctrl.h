@@ -10,6 +10,11 @@
 #define MIF_INIT_TIMEOUT	(15 * HZ)
 
 #if IS_ENABLED(CONFIG_SEC_MODEM_S5100)
+extern struct device_attribute dev_attr_s5100_wake_lock;
+extern struct device_attribute dev_attr_s5100_wrst_wake_lock;
+extern const struct attribute_group s5100_sim_group;
+void s5100_set_global_mc(struct modem_ctl *mc);
+int s5100_get_ds_detect(void);
 struct msi_reg_type {
 	u32 msi_data;
 	u32 msi_check;

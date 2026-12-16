@@ -38,6 +38,7 @@
 #include "modem_variation.h"
 #if IS_ENABLED(CONFIG_LINK_DEVICE_PCIE)
 #include "s51xx_pcie.h"
+#include "s51xx_pcie_s5400.h"
 #endif
 #if IS_ENABLED(CONFIG_EXYNOS_DIT)
 #include "dit.h"
@@ -2829,14 +2830,23 @@ static void pcie_send_ap2cp_irq(struct mem_link_device *mld, u16 mask)
 		mif_info_limited("Reserve doorbell interrupt: PCI not powered on\n");
 		set_ctrl_msg(&mld->ap2cp_msg, mask);
 		mc->reserve_doorbell_int = true;
-		s5100_try_gpio_cp_wakeup(mc);
+		if (mc->variant == MODEM_SEC_5400 && mc->ap2cp_wakeup_wq)
+			queue_work(mc->ap2cp_wakeup_wq, &mc->ap2cp_wakeup_work);
+		else
+			s5100_try_gpio_cp_wakeup(mc);
 		goto exit;
 	}
 
 	set_ctrl_msg(&mld->ap2cp_msg, mask);
 	mc->reserve_doorbell_int = false;
-	if (s51xx_pcie_send_doorbell_int(mc->s51xx_pdev, mld->intval_ap2cp_msg) != 0)
+	if (mc->variant == MODEM_SEC_5400) {
+		if (s5400_pcie_send_doorbell_int(mc->s51xx_pdev,
+						 mld->intval_ap2cp_msg) != 0)
+			force_crash = true;
+	} else if (s51xx_pcie_send_doorbell_int(mc->s51xx_pdev,
+						mld->intval_ap2cp_msg) != 0) {
 		force_crash = true;
+	}
 
 exit:
 	spin_unlock_irqrestore(&mc->pcie_tx_lock, flags);
@@ -3063,8 +3073,15 @@ static irqreturn_t shmem_cp2ap_rat_mode_handler(int irq, void *data)
 
 	mif_info("value: %u\n", req);
 
-	if (mc)
+	if (mc && mc->variant == MODEM_SEC_5400) {
+		struct s5400_pcie *s5400_pcie =
+			mc->s51xx_pdev ? pci_get_drvdata(mc->s51xx_pdev) : NULL;
+
+		if (s5400_pcie)
+			s5400_pcie_l1ss_ctrl(req ? 0 : 1, s5400_pcie);
+	} else if (mc) {
 		s51xx_pcie_l1ss_ctrl(req ? 0 : 1, mc->pcie_ch_num);
+	}
 
 	if (req)
 		mif_info("cp requests pcie l1ss disable\n");

@@ -261,7 +261,7 @@ static const struct drm_display_mode hk3_decon_modes[] = {
 
 /*
  * The Pixel 7's S6E3FC3 at 1080x2400, from panel-samsung-s6e3fc3.c, at the
- * 60 Hz the bootloader starts it at.
+ * 60 Hz the bootloader starts it at and at 90 Hz.
  */
 #define FC3_DECON_MODE(hz) {						\
 	.clock = (1080 + 32 + 12 + 26) * (2400 + 12 + 4 + 26) * (hz) / 1000, \
@@ -280,6 +280,7 @@ static const struct drm_display_mode hk3_decon_modes[] = {
 
 static const struct drm_display_mode fc3_decon_modes[] = {
 	FC3_DECON_MODE(60),
+	FC3_DECON_MODE(90),
 };
 
 struct gs_decon_soc_data {
@@ -1430,8 +1431,8 @@ static void gs_decon_put_dsim(void *data)
 static int gs_decon_get_dsim(struct gs_decon *dc)
 {
 	struct device_node *np;
-	unsigned int hz;
-	int ret;
+	unsigned int hz, top;
+	int ret, i;
 
 	np = of_graph_get_remote_node(dc->dev->of_node, 0, 0);
 	if (!np) {
@@ -1460,11 +1461,24 @@ static int gs_decon_get_dsim(struct gs_decon *dc)
 	}
 	dc->hz = hz;
 
-	if (max_refresh >= 120 && (dc->mif || dc->soc->floors_optional) &&
-	    gs_dsim_can_set_refresh_rate(dc->dsim, 120))
-		dc->max_hz = 120;
-	else if (max_refresh >= 120)
-		dev_info(dc->dev, "120 Hz needs the mif clock, gs_dsim_cmd.allow_tx and the panel\n");
+	/*
+	 * The highest rate this panel's table offers: 120 Hz on the ones
+	 * that have it, 90 Hz on the Pixel 7's S6E3FC3.
+	 */
+	top = 0;
+	for (i = 0; i < dc->num_modes; i++) {
+		unsigned int h = drm_mode_vrefresh(&dc->modes[i]);
+
+		if (h > top)
+			top = h;
+	}
+	if (top > GS_DECON_BOOT_HZ && max_refresh >= top &&
+	    (dc->mif || dc->soc->floors_optional) &&
+	    gs_dsim_can_set_refresh_rate(dc->dsim, top))
+		dc->max_hz = top;
+	else if (top > GS_DECON_BOOT_HZ && max_refresh >= top)
+		dev_info(dc->dev, "%u Hz needs the mif clock, gs_dsim_cmd.allow_tx and the panel\n",
+			 top);
 	if (dc->hz > dc->max_hz)
 		dc->max_hz = dc->hz;
 	/* a kexec from a kernel that left 120 Hz */

@@ -623,8 +623,31 @@ reserved-memory {
 	status = "okay";
 };
 
+/*
+ * GICv3 Message Based Interrupts for the PCIe2 root complex (the external
+ * SDX55M modem). INTID 864-895 (SPI 832-863) are unused on sm8250; the
+ * MBI allocator picks from this range and writes the INTID to
+ * GICD_SETSPI_NSR at the distributor alias.
+ */
+&intc {
+	msi-controller;
+	mbi-alias = <0x0 0x17a10000>;
+	mbi-ranges = <864 32>;
+};
+
 &pcie0 {
 	status = "okay";
+};
+
+&pcie2 {
+	/*
+	 * Route the SDX55M's MSI through GICv3 MBI instead of the wired
+	 * msi0-msi7 SPIs. Verified live on the S20 FE: /proc/interrupts
+	 * shows MBI-PCI-MSI-0002:01:00.0 delivering all seven BHI/MHI
+	 * event vectors (IRQs 242-248) in mission mode. pcie2 stays
+	 * disabled in the base DT; the bring-up overlay enables it.
+	 */
+	msi-parent = <&intc>;
 };
 
 &pcie0_phy {

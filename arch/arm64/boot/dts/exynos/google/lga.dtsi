@@ -127,6 +127,11 @@
 			no-map;
 		};
 
+		gpu_fw_rmem: gpu-fw@b9f00000 {
+			reg = <0x0 0xb9f00000 0x0 0x2100000>;
+			no-map;
+		};
+
 		abl@be000000 {
 			reg = <0x0 0xbe000000 0x0 0x1000000>;
 			no-map;
@@ -2444,6 +2449,64 @@
 			status = "disabled";
 		};
 
+		gpu_smmu: iommu@34c00000 {
+			compatible = "arm,smmu-v3";
+			reg = <0x0 0x34c00000 0x0 0x40000>;
+			dma-coherent;
+			power-domains = <&sswrp_gpu_pd>;
+			#iommu-cells = <1>;
+			arm,instdata-override;
+			arm,max-sid-bits = <8>;
+			status = "disabled";
+		};
+
+		gpu_pf_state: clock-controller@34813000 {
+			compatible = "google,lga-gpu-pf-state";
+			reg = <0x0 0x34813000 0x0 0xc>,
+			      <0x0 0x05361500 0x0 0x44>;
+			reg-names = "pfsm-ns", "fabric_vote";
+			#clock-cells = <0>;
+			mboxes = <&goog_mba_cpm_iface>;
+			power-domains = <&sswrp_gpu_pd>;
+			google,domain-name = "gpu";
+			google,pf-state-rates = <0 0 0>, <0 0 0>, <0 0 1>,
+						<1 1 2>, <1 1 3>, <2 2 4>,
+						<2 2 5>, <3 3 6>, <3 3 7>,
+						<4 4 8>, <4 4 9>, <5 5 10>,
+						<5 5 11>, <6 6 12>, <7 7 13>;
+			/* Efficiency knee: FABHBW 711 / MEMSS 800 / GMC 3148 MHz */
+			google,fabric-vote-min-levels = <0 1 2>;
+			status = "disabled";
+		};
+
+		gpu0: gpu@34f00000 {
+			compatible = "google,lga-gpu", "img,img-volcanic";
+			reg = <0x0 0x34f00000 0x0 0x100000>,
+			      <0x0 0x34e08000 0x0 0x1000>,
+			      <0x0 0x34900200 0x0 0x200>,
+			      <0x0 0x34901200 0x0 0x200>,
+			      <0x0 0x34902200 0x0 0x200>,
+			      <0x0 0x34e40000 0x0 0x48>,
+			      <0x0 0x34ea0000 0x0 0x4000>,
+			      <0x0 0x3480a000 0x0 0x4>,
+			      <0x0 0x34826000 0x0 0x400>,
+			      <0x0 0x34820a30 0x0 0x10>,
+			      <0x0 0x34855c40 0x0 0x10>;
+			reg-names = "rgx", "req_pbha_lut",
+				    "ra_lut_0", "ra_lut_1", "ra_lut_2",
+				    "mba_glue", "mba_client",
+				    "gpu_control", "pvtc", "pvtc_pwroff", "dts";
+			clocks = <&gpu_pf_state>;
+			clock-names = "gpu_pf_state";
+			#cooling-cells = <2>;
+			interrupts = <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&sswrp_gpu_pd>;
+			iommus = <&gpu_smmu 0>, <&gpu_smmu 1>;
+			iommu-idmapped;
+			memory-region = <&gpu_fw_rmem>;
+			status = "disabled";
+		};
+
 		cpufreq: cpufreq@200c0790 {
 			compatible = "google,lga-cpufreq";
 			reg = <0x0 0x200c0790 0x0 0x20>;
@@ -2603,6 +2666,54 @@
 				map1 {
 					trip = <&little_trip1>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tmu_thermal 4>;
+
+			trips {
+				gpu_trip0: gpu-trip0 {
+					temperature = <68000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				gpu_trip1: gpu-trip1 {
+					temperature = <78000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				gpu_crit: gpu-crit {
+					temperature = <102000>;
+					hysteresis = <5000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_trip0>;
+					cooling-device = <&gpu0 1 7>;
+				};
+
+				map1 {
+					trip = <&gpu_trip1>;
+					cooling-device = <&gpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map2 {
+					trip = <&gpu_trip1>;
+					cooling-device = <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map3 {
+					trip = <&gpu_trip1>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};

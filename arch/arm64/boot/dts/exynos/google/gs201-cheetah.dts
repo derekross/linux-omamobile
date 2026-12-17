@@ -590,21 +590,30 @@
 		status = "disabled";
 
 		/*
-		 * Sink only for now: sourcing VBUS goes through an external
-		 * boost on this board (stock: max77759,ext-otg-only, switched
-		 * by MAX77759 GPIO5 "bst-on" and the TCPC's EXTBST_CTRL), which
-		 * has no driver yet, so there is no vbus-supply. MAX77759 GPIO6
-		 * is the VBUS input switch (stock in-switch-gpio): leave it.
-		 * Stock is dual role with try-sink and a 5 V / 900 mA source
-		 * PDO. Sink PDOs as on gs101 and stock; PD stays off.
+		 * VBUS sourcing (host/OTG) goes through an external boost on
+		 * this board (stock: max77759,ext-otg-only): the boost IC is
+		 * enabled by MAX77759 GPIO5 ("bst-on" below) and its output is
+		 * gated onto CC by the TCPC's EXTBST_CTRL (driven by
+		 * tcpci_maxim when TCPM sources VBUS). MAX77759 GPIO6 is the
+		 * VBUS input/OVP switch (stock in-switch-gpio): left alone.
+		 * Dual role with try-sink and a 5 V / 900 mA source PDO, as
+		 * stock. Sink PDOs as on gs101 and stock; PD stays off.
+		 * Enabled, with the dwc3 role switch, by the usbc overlays.
 		 */
+		bst-on-gpios = <&max77759_gpio 0 GPIO_ACTIVE_HIGH>;
+
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			data-role = "dual";
-			power-role = "sink";
+			power-role = "dual";
+			try-power-role = "sink";
 			self-powered;
 			op-sink-microwatt = <2600000>;
+			source-pdos = <PDO_FIXED(5000, 900,
+						 (PDO_FIXED_DATA_SWAP
+						  | PDO_FIXED_USB_COMM
+						  | PDO_FIXED_DUAL_ROLE))>;
 			sink-pdos = <PDO_FIXED(5000, 3000,
 					       (PDO_FIXED_DATA_SWAP
 						| PDO_FIXED_USB_COMM
@@ -686,7 +695,7 @@
 		/* for the charger cell */
 		monitored-battery = <&battery>;
 
-		gpio {
+		max77759_gpio: gpio {
 			compatible = "maxim,max77759-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;

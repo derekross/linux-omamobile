@@ -133,6 +133,19 @@ static const struct gs_dsim_rate gs_dsim_rates[][2] = {
 		{ .hz = 60, .underrun = 0x2235, .te_ctrl1 = 0x34c53c1e },
 		{ .hz = 120, .underrun = 0x06a7, .te_ctrl1 = 0x1a621e0f },
 	},
+	/*
+	 * Pixel 7, S6E3FC3 P10: 90 Hz, not 120. The bootloader leaves the
+	 * same CMD_TE_CTRL1 as the Pixel 9a's, so the link runs at the same
+	 * word clock and only the underrun differs, for 2400 lines instead
+	 * of 2424. The 90 Hz pair scales the two TE timeouts by 60/90, as
+	 * the 120 Hz entries halve them, and takes 2/3 of tg4c's 60-to-120
+	 * underrun step, because 1/60 - 1/90 is 2/3 of 1/60 - 1/120 at the
+	 * same word clock.
+	 */
+	{
+		{ .hz = 60, .underrun = 0x1cf8, .te_ctrl1 = 0x2a82306d },
+		{ .hz = 90, .underrun = 0x0e33, .te_ctrl1 = 0x1c562048 },
+	},
 };
 
 struct gs_dsim {

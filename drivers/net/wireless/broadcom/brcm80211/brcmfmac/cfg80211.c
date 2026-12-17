@@ -5255,7 +5255,20 @@ brcmf_parse_configure_security(struct brcmf_if *ifp,
 		}
 	} else {
 		brcmf_dbg(TRACE, "No WPA(2) IEs found\n");
-		brcmf_configure_opensecurity(ifp);
+		err = brcmf_configure_opensecurity(ifp);
+		if (err < 0)
+			return err;
+		/* WEP: the keys may already be in the firmware (hostapd adds
+		 * them before the beacon), but opensecurity just cleared
+		 * wsec, and with wsec 0 the firmware drops every encrypted
+		 * frame. Keep WEP on.
+		 */
+		if (settings->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP40 ||
+		    settings->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP104) {
+			err = brcmf_fil_bsscfg_int_set(ifp, "wsec", WEP_ENABLED);
+			if (err < 0)
+				bphy_err(ifp->drvr, "WEP wsec error %d\n", err);
+		}
 	}
 
 	return err;
@@ -5451,6 +5464,12 @@ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
 			bphy_err(drvr, "SET SSID error (%d)\n", err);
 			goto exit;
 		}
+
+		/* Starting the BSS clears the keys too: without this the
+		 * firmware has no WEP key and counts every client frame as
+		 * undecryptable (rxundec).
+		 */
+		brcmf_cfg80211_reconfigure_wep(ifp);
 
 		closednet =
 			(settings->hidden_ssid != NL80211_HIDDEN_SSID_NOT_IN_USE);

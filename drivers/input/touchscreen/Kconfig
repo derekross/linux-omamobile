@@ -1322,6 +1322,8 @@ config TOUCHSCREEN_FOCALTECH_FT3658
 	tristate "FocalTech FT3658 SPI touchscreen"
 	depends on SPI
 	depends on GPIOLIB || COMPILE_TEST
+	# It follows the panel, so if DRM=m this can't be 'y'
+	depends on DRM || !DRM
 	select CRC_CCITT
 	help
 	  Say Y here if you have a FocalTech FT3658 touchscreen controller

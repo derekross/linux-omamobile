@@ -22,6 +22,7 @@ extern const struct regmap_config max77779_charger_spmi_regmap;
 extern const struct regmap_config max77779_charger_laguna_regmap;
 
 int max77779_charger_probe(struct device *dev, struct regmap *map);
+int max77779_charger_spmi_probe_generic(struct device *dev, struct regmap *map);
 void max77779_charger_shutdown(struct device *dev);
 
 int max77779_charger_laguna_probe(struct device *dev, struct regmap *map,

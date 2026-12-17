@@ -303,7 +303,6 @@ static int max77779_charger_property_is_writeable(struct power_supply *psy,
 
 static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
-	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
@@ -314,10 +313,32 @@ static const enum power_supply_property max77779_charger_props[] = {
 static const struct power_supply_desc max77779_charger_desc = {
 	.name = "max77779-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
-	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
-		     BIT(POWER_SUPPLY_USB_TYPE_SDP),
 	.properties = max77779_charger_props,
 	.num_properties = ARRAY_SIZE(max77779_charger_props),
+	.get_property = max77779_charger_get_property,
+	.set_property = max77779_charger_set_property,
+	.property_is_writeable = max77779_charger_property_is_writeable,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+};
+
+static const enum power_supply_property max77779_charger_spmi_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+};
+
+static const struct power_supply_desc max77779_charger_spmi_desc = {
+	.name = "max77779-charger",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+		     BIT(POWER_SUPPLY_USB_TYPE_SDP),
+	.properties = max77779_charger_spmi_props,
+	.num_properties = ARRAY_SIZE(max77779_charger_spmi_props),
 	.get_property = max77779_charger_get_property,
 	.set_property = max77779_charger_set_property,
 	.property_is_writeable = max77779_charger_property_is_writeable,
@@ -484,7 +505,8 @@ static void max77779_charger_cancel_poll(void *data)
 	cancel_delayed_work_sync(&chg->poll);
 }
 
-int max77779_charger_probe(struct device *dev, struct regmap *map)
+static int max77779_charger_probe_desc(struct device *dev, struct regmap *map,
+				       const struct power_supply_desc *desc)
 {
 	struct power_supply_config cfg = {};
 	struct regulator_config rcfg = {};
@@ -559,7 +581,7 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(dev);
-	chg->psy = devm_power_supply_register(dev, &max77779_charger_desc, &cfg);
+	chg->psy = devm_power_supply_register(dev, desc, &cfg);
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register the power supply\n");
@@ -578,7 +600,19 @@ int max77779_charger_probe(struct device *dev, struct regmap *map)
 	queue_delayed_work(system_freezable_wq, &chg->poll, 0);
 	return 0;
 }
+
+int max77779_charger_probe(struct device *dev, struct regmap *map)
+{
+	return max77779_charger_probe_desc(dev, map, &max77779_charger_desc);
+}
 EXPORT_SYMBOL_GPL(max77779_charger_probe);
+
+int max77779_charger_spmi_probe_generic(struct device *dev, struct regmap *map)
+{
+	return max77779_charger_probe_desc(dev, map,
+					   &max77779_charger_spmi_desc);
+}
+EXPORT_SYMBOL_GPL(max77779_charger_spmi_probe_generic);
 
 /* Don't let an inhibit outlive the system: reboot with charging on. */
 void max77779_charger_shutdown(struct device *dev)

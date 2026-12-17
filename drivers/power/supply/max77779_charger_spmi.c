@@ -54,7 +54,7 @@ static int max77779_charger_spmi_probe(struct spmi_device *sdev)
 						&max77779_charger_spmi_regmap);
 		if (IS_ERR(map))
 			return PTR_ERR(map);
-		return max77779_charger_probe(&sdev->dev, map);
+		return max77779_charger_spmi_probe_generic(&sdev->dev, map);
 	}
 
 	map = devm_regmap_init_spmi_ext(sdev, &max77779_charger_laguna_regmap);

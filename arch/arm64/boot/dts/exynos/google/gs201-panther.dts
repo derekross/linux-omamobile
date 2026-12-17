@@ -184,6 +184,22 @@
 		};
 
 		/*
+		 * Scanout buffers for gs-decon (DISPLAY-PLAN.md D3), as
+		 * cheetah's. DPP0 takes 32-bit addresses and the DPU SysMMU is
+		 * bypassed. Room for five 1080x2400 XRGB8888 buffers (49.4 MiB)
+		 * with headroom for a padded pitch. Reusable, so the pages
+		 * serve movable allocations while unused.
+		 */
+		display_pool: display-pool {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x3800000>;
+			/* read with the root's #address-cells (2), not #size-cells */
+			alignment = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x80000000 0x80000000>;
+		};
+
+		/*
 		 * MFC firmware, contexts and frames. The MFC takes 32-bit
 		 * addresses, its System MMU is in bypass and the firmware
 		 * rejects any buffer below its own base, so they all come from
@@ -958,4 +974,16 @@
 		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
 		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
 	};
+};
+
+/*
+ * Flip-only KMS on the bootloader's pipeline (DISPLAY-PLAN.md D3): gs-decon
+ * takes the screen over from simpledrm once it and the DSIM and panel
+ * drivers have probed. gs-decon picks the S6E3FC3's 1080x2400 mode table
+ * from the size the bootloader left.
+ */
+&decon0 {
+	memory-region = <&display_pool>, <&cont_splash_mem>;
+	memory-region-names = "pool", "boot-framebuffer";
+	status = "okay";
 };

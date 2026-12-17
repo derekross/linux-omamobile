@@ -7,6 +7,7 @@
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/thermal/thermal.h>
 #include <dt-bindings/spmi/spmi.h>
 
 / {
@@ -282,6 +283,98 @@
 			#cooling-cells = <2>;
 		};
 
+		idle-states {
+			entry-method = "psci";
+
+			cpu_lit_c2: cpu-lit-c2 {
+				compatible = "arm,idle-state";
+				idle-state-name = "cpu-lit-c2";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <132>;
+				exit-latency-us = <296>;
+				min-residency-us = <3610>;
+				local-timer-stop;
+			};
+
+			cpu_mid1_c2: cpu-mid1-c2 {
+				compatible = "arm,idle-state";
+				idle-state-name = "cpu-mid1-c2";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <130>;
+				exit-latency-us = <274>;
+				min-residency-us = <2720>;
+				local-timer-stop;
+			};
+
+			cpu_mid2_c2: cpu-mid2-c2 {
+				compatible = "arm,idle-state";
+				idle-state-name = "cpu-mid2-c2";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <130>;
+				exit-latency-us = <274>;
+				min-residency-us = <2720>;
+				local-timer-stop;
+			};
+
+			cpu_big_c2: cpu-big-c2 {
+				compatible = "arm,idle-state";
+				idle-state-name = "cpu-big-c2";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <110>;
+				exit-latency-us = <413>;
+				min-residency-us = <3950>;
+				local-timer-stop;
+			};
+		};
+
+		domain-idle-states {
+			cluster1_c3: cluster-1-c3 {
+				compatible = "domain-idle-state";
+				idle-state-name = "cluster1-c3";
+				arm,psci-suspend-param = <0x40010033>;
+				entry-latency-us = <325>;
+				exit-latency-us = <553>;
+				min-residency-us = <10000>;
+			};
+
+			cluster2_c3: cluster-2-c3 {
+				compatible = "domain-idle-state";
+				idle-state-name = "cluster2-c3";
+				arm,psci-suspend-param = <0x40010033>;
+				entry-latency-us = <345>;
+				exit-latency-us = <673>;
+				min-residency-us = <10000>;
+			};
+
+			cluster_c4_deep: cluster-c4-deep {
+				compatible = "domain-idle-state";
+				idle-state-name = "cluster-c4-deep";
+				arm,psci-suspend-param = <0x40020333>;
+				entry-latency-us = <510>;
+				exit-latency-us = <1027>;
+				min-residency-us = <10000>;
+			};
+		};
+	};
+
+	cpu_opp_little: opp-table-0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+	};
+
+	cpu_opp_mid0: opp-table-1 {
+		compatible = "operating-points-v2";
+		opp-shared;
+	};
+
+	cpu_opp_mid1: opp-table-2 {
+		compatible = "operating-points-v2";
+		opp-shared;
+	};
+
+	cpu_opp_big: opp-table-3 {
+		compatible = "operating-points-v2";
+		opp-shared;
 	};
 
 	psci {
@@ -918,6 +1011,40 @@
 			ngpios = <32>;
 			status = "disabled";
 		};
+
+		da9188_rtc: rtc {
+			compatible = "google,lga-da9188-rtc";
+			mba-dest-channel = <0xa>;
+			mboxes = <&goog_mba_cpm_iface>;
+			interrupt-parent = <&cpm_irq>;
+			interrupts = <0 0>;
+			wakeup-source;
+			status = "disabled";
+		};
+	};
+
+	gmc_freq: gmc-freq {
+		compatible = "google,lga-mem-fabric";
+		mboxes = <&goog_mba_cpm_iface>;
+		google,domain-name = "gmc";
+		google,lpcm-id = <0x25>;
+		status = "disabled";
+	};
+
+	memss_freq: memss-freq {
+		compatible = "google,lga-mem-fabric";
+		mboxes = <&goog_mba_cpm_iface>;
+		google,domain-name = "memss";
+		google,lpcm-id = <0x9>;
+		status = "disabled";
+	};
+
+	fabhbw_freq: fabhbw-freq {
+		compatible = "google,lga-mem-fabric";
+		mboxes = <&goog_mba_cpm_iface>;
+		google,domain-name = "fabhbw";
+		google,lpcm-id = <0x8>;
+		status = "disabled";
 	};
 
 	gpio_keys: gpio-keys {
@@ -2316,6 +2443,15 @@
 			dma-coherent;
 			status = "disabled";
 		};
+
+		cpufreq: cpufreq@200c0790 {
+			compatible = "google,lga-cpufreq";
+			reg = <0x0 0x200c0790 0x0 0x20>;
+			mboxes = <&goog_mba_cpm_iface>;
+			google,domain-names = "cpu0", "cpu1g0", "cpu1g1", "cpu2";
+			google,cpu-domain-map = <0 0 1 1 1 2 2 3>;
+			status = "disabled";
+		};
 	};
 
 	thermal-zones {
@@ -2341,6 +2477,18 @@
 					temperature = <102000>;
 					hysteresis = <5000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&big_trip0>;
+					cooling-device = <&cpu7 1 6>;
+				};
+
+				map1 {
+					trip = <&big_trip1>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2369,6 +2517,18 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&big_mid_trip0>;
+					cooling-device = <&cpu5 1 6>;
+				};
+
+				map1 {
+					trip = <&big_mid_trip1>;
+					cooling-device = <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		mid-thermal {
@@ -2393,6 +2553,18 @@
 					temperature = <102000>;
 					hysteresis = <5000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&mid_trip0>;
+					cooling-device = <&cpu2 1 6>;
+				};
+
+				map1 {
+					trip = <&mid_trip1>;
+					cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2421,6 +2593,18 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&little_trip0>;
+					cooling-device = <&cpu0 1 6>;
+				};
+
+				map1 {
+					trip = <&little_trip1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		mem-thermal {
@@ -2445,6 +2629,28 @@
 					temperature = <102000>;
 					hysteresis = <5000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&mem_trip0>;
+					cooling-device = <&cpu2 1 6>;
+				};
+
+				map1 {
+					trip = <&mem_trip1>;
+					cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map2 {
+					trip = <&mem_trip1>;
+					cooling-device = <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map3 {
+					trip = <&mem_trip1>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};

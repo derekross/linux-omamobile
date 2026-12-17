@@ -282,6 +282,7 @@ static const struct gs_decon_soc_data gs201_decon_data = {
 	.image_size_reg = RDMA_IMG_SIZE,
 	.source_offset_reg = RDMA_SRC_OFFSET,
 	.shadow_update_mask = SHD_REG_UP_REQ_FLIP(SHD_REG_UP_REQ_ALL_WIN),
+	.padded_pitch = true,
 };
 
 /*
@@ -660,8 +661,19 @@ static void gs_decon_set_scanout_locked(struct gs_decon *dc, dma_addr_t addr,
 	}
 
 	/* G4's source width includes row padding, in pixels, not bytes. */
-	if (dc->soc->padded_pitch)
-		writel(pitch / 4, dc->dma + RDMA_SRC_SIZE);
+	if (dc->soc->padded_pitch) {
+		if (dc->soc->separate_source_height) {
+			writel(pitch / 4, dc->dma + RDMA_SRC_SIZE);
+		} else {
+			/*
+			 * gs201 packs the source height in the high half of
+			 * the same register, so keep it while the width
+			 * follows the buffer's stride.
+			 */
+			writel((dc->height << 16) | (pitch / 4),
+			       dc->dma + RDMA_SRC_SIZE);
+		}
+	}
 	writel(lower_32_bits(addr), dc->dma + RDMA_BASEADDR_Y8);
 	writel(readl(dc->regs + DECON_SHD_REG_UP_REQ) | dc->soc->shadow_update_mask,
 	       dc->regs + DECON_SHD_REG_UP_REQ);

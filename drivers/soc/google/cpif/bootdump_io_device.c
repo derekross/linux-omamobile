@@ -225,7 +225,23 @@ static long bootdump_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
 			ret = mc->ops.power_reset_dump(mc, 1);
 			break;
 
+		case CP_BOOT_MODE_DUMP_PARTIAL:
+		case CP_BOOT_MODE_DUMP_WARM:
+			/*
+			 * The S5400's partial reset (a pulse on its
+			 * partial-reset line) and warm reset (the reset lines,
+			 * then the CP PMIC's warm-reset sequence over SPMI) in
+			 * Google's driver. Neither is ported: no line moves.
+			 * Any other modem never had these modes.
+			 */
+			if (!cp_is_s5400(mc))
+				goto invalid_reset_mode;
+			mif_err("%s: reset mode %d isn't supported on the S5400 here: reboot\n",
+				iod->name, mode.idx);
+			return -EOPNOTSUPP;
+
 		default:
+invalid_reset_mode:
 			mif_err("boot_mode is invalid:%d\n", mode.idx);
 			return -EINVAL;
 		}
@@ -293,7 +309,36 @@ static long bootdump_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
 			}
 			return mc->ops.start_dump_boot(mc);
 
+		case CP_BOOT_MODE_NORMAL_BL1:
+			/* the S5400's first stage; no other modem has the op */
+			if (!mc->ops.start_normal_boot_bl1)
+				goto invalid_boot_mode;
+			mif_info("%s: bl1 boot mode\n", iod->name);
+			return mc->ops.start_normal_boot_bl1(mc);
+
+		case CP_BOOT_MODE_NORMAL_BOOTLOADER:
+			/* the S5400's second stage; no other modem has the op */
+			if (!mc->ops.start_normal_boot_bootloader)
+				goto invalid_boot_mode;
+			mif_info("%s: bootloader boot mode\n", iod->name);
+			return mc->ops.start_normal_boot_bootloader(mc);
+
+		case CP_BOOT_MODE_DUMP_BL1:
+		case CP_BOOT_MODE_DUMP_BOOTLOADER:
+		case CP_BOOT_MODE_DUMP_PARTIAL:
+			/*
+			 * The S5400's crash-dump and partial-reset boots in
+			 * Google's driver: not ported, and they follow a reset
+			 * that is refused above.
+			 */
+			if (!cp_is_s5400(mc))
+				goto invalid_boot_mode;
+			mif_err("%s: boot mode %d isn't supported on the S5400 here: reboot\n",
+				iod->name, mode.idx);
+			return -EOPNOTSUPP;
+
 		default:
+invalid_boot_mode:
 			mif_err("boot_mode is invalid:%d\n", mode.idx);
 			return -EINVAL;
 		}

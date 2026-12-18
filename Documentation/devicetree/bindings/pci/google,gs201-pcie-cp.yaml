@@ -20,7 +20,9 @@ description: |
   zumapro (Tensor G4, Pixel 9a) connects the same modem through PCIe GEN3A_0
   in its HSI1 block, a two-lane Gen3 root complex. It has no I/A sequencer
   and no secure monitor translation: the host programs its outbound address
-  translation itself, and its two-lane PHY has a driver of its own.
+  translation itself, and its two-lane PHY has a driver of its own. The
+  Pixel 10a connects a Samsung S5400 to the same controller, with the
+  memory window mapped to the same address on the bus.
 
 allOf:
   - $ref: /schemas/pci/pci-host-bridge.yaml#
@@ -143,7 +145,9 @@ properties:
       and the memory from it.
     properties:
       compatible:
-        const: samsung,s5300-modem
+        enum:
+          - samsung,s5300-modem
+          - samsung,s5400-modem
       status: true
       memory-region:
         items:
@@ -164,6 +168,11 @@ properties:
         maxItems: 1
       ap2cp-dump-noti-gpios:
         maxItems: 1
+      ap2cp-partial-rst-gpios:
+        maxItems: 1
+        description:
+          The S5400's partial reset, low to reset. Optional, and no other
+          modem has it.
       cp2ap-cp-wrst-gpios:
         maxItems: 1
       cp2ap-ps-hold-gpios:

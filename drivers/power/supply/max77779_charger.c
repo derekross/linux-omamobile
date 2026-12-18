@@ -1,14 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Maxim MAX77779 battery charger: status, charge inhibit and USB OTG VBUS.
+ * Maxim MAX77779 battery charger: status, charge inhibit, USB OTG VBUS and
+ * an optional temperature guard.
  *
- * The charger runs under its own (OTP) defaults. This driver reports what
- * it is doing and can stop charging: inhibit-charge puts it in buck-only
- * mode, so the battery is no longer charged and USB powers the system,
- * though with the battery near full the battery still supplies part of the
- * load. For host mode it supplies VBUS (its chgin-otg regulator). Only the
- * mode is written; the interrupt registers (clear on read) are never read,
- * and the state is polled.
+ * By default the charger runs under the settings it is found with (its OTP
+ * defaults, or the bootloader's). This driver reports what it is doing and
+ * can stop charging: inhibit-charge puts it in buck-only mode, so the
+ * battery is no longer charged and USB powers the system, though with the
+ * battery near full the battery still supplies part of the load. For host
+ * mode it supplies VBUS (its chgin-otg regulator). The interrupt registers
+ * (clear on read) are never read, and the state is polled.
+ *
+ * With temp_guard=1, on a board that has a charging table below, the driver
+ * also sets the float voltage and the charge current from the battery's
+ * temperature and voltage, as the stock phone does. The bootloader's float
+ * voltage is below the cell's, so without the guard the battery stops short
+ * of full. The guard's settings never outlive it: turning it off, unbinding
+ * and shutdown put back the float voltage and current found when it started.
+ *
+ * With follow_source=1 the input current limit follows what the Type-C
+ * port's source advertises (the tcpm-source power supply), so a charger that
+ * offers more than the 500 mA the charger is found with is used. A source
+ * that advertises nothing (Type-C default power) gets the limit found, and
+ * so does the charger at unbind and shutdown.
  *
  * Register fields from Google's driver (google-modules/bms at 183509aff980:
  * max77779_charger.c, GPL, and max77779_v20240115_regs.h).
@@ -21,6 +35,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -40,8 +55,15 @@
 #define  MAX77779_MODE_CHG_BUCK		0x5
 #define MAX77779_CHG_CNFG_02		0xbe
 #define  MAX77779_CHGCC			GENMASK(5, 0)
+#define  MAX77779_CHGCC_200MA		0x03
+#define  MAX77779_CHGCC_4A		0x3c
+#define MAX77779_CHG_CNFG_04		0xc0
+#define  MAX77779_CHG_CV_PRM		GENMASK(5, 0)
 #define MAX77779_CHG_CNFG_09		0xc5
 #define  MAX77779_CHGIN_ILIM		GENMASK(6, 0)
+#define  MAX77779_CHGIN_ILIM_100MA	0x03
+#define  MAX77779_CHGIN_ILIM_MAX	0x7f
+#define  MAX77779_NO_AUTOIBUS		BIT(7)
 
 #define MAX77779_POLL_MS		10000
 /*
@@ -50,6 +72,94 @@
  * watchdog ends it after 40 s.
  */
 #define MAX77779_OTG_LEFT_MS		45000
+
+/* The guard never asks for a float voltage outside these */
+#define MAX77779_FV_MIN_UV		4000000
+#define MAX77779_FV_MAX_UV		4500000
+
+/*
+ * Battery temperature guard: the step-charging policy of the stock phone
+ * (the google,battery node of its device tree: chg-temp-limits,
+ * chg-cv-limits, chg-cc-limits). Off by default.
+ */
+static bool temp_guard;
+module_param(temp_guard, bool, 0644);
+MODULE_PARM_DESC(temp_guard,
+		 "Set the float voltage and charge current from the battery's temperature and voltage as the stock phone does, and stop charging below 0 or from 55 C. Needs a charging table for the board. Reads the battery power supply named by guard_psy every 30 s. Default off.");
+
+static char guard_psy[32] = "max77779-battery";
+module_param_string(guard_psy, guard_psy, sizeof(guard_psy), 0444);
+MODULE_PARM_DESC(guard_psy, "Battery power supply whose temp and voltage_now the guard reads");
+
+/*
+ * Follow the Type-C source's advertised current. Off by default.
+ */
+static bool follow_source;
+module_param(follow_source, bool, 0444);
+MODULE_PARM_DESC(follow_source,
+		 "Set the input current limit to what the Type-C source advertises (the tcpm-source power supply), at most 3 A; a source that advertises no current keeps the limit the charger was found with. Default off.");
+
+#define SOURCE_PSY_PREFIX		"tcpm-source"
+#define SOURCE_ILIM_MAX_UA		3000000
+#define SOURCE_RETRY_MS			2000
+
+#define GUARD_PERIOD_MS			30000
+#define GUARD_RETRY_MS			2000	/* while there is no reading */
+#define GUARD_HYST_DECIC		20	/* 2.0 C into a band before relaxing */
+#define GUARD_NBANDS			6
+#define GUARD_NTIERS			5
+
+/**
+ * struct max77779_guard_table - a board's step-charging policy
+ * @machine: the board's compatible string
+ * @design_uah: the capacity the percentages below refer to
+ * @cc_max_ua: the most the guard asks the charger for
+ * @temp_decic: band i is [temp_decic[i], temp_decic[i + 1]), in 0.1 C
+ * @cv_uv: tier j charges up to cv_uv[j]
+ * @cc_pct: charge current per band and tier, in percent of @design_uah;
+ *	0 ends a band's charging at the tier before
+ */
+struct max77779_guard_table {
+	const char *machine;
+	u32 design_uah;
+	u32 cc_max_ua;
+	int temp_decic[GUARD_NBANDS + 1];
+	u32 cv_uv[GUARD_NTIERS];
+	u8 cc_pct[GUARD_NBANDS][GUARD_NTIERS];
+};
+
+static const struct max77779_guard_table max77779_guard_tables[] = {
+	{
+		/*
+		 * Pixel 10a, from stock's device tree (factory build
+		 * CP4A.261105.040.A1). The current stays at what the
+		 * bootloader leaves (about 1.93 A) until the input current
+		 * limit follows the source: stock's higher currents come with
+		 * its own thermal limits. Stock also lowers the last step's
+		 * float as the cycle count grows (google,aafv-ref-cycles and
+		 * -ref-offset); the guard keeps it fixed.
+		 *
+		 * 44-46 and 46-48 C are only 2 C wide, so the hysteresis
+		 * never lets the guard into them from a hotter band: a cooling
+		 * battery keeps the 48-55 C settings until it is below 42 C,
+		 * 2 C inside 20-44 C. That is on the safe side. 44-46 C, which
+		 * charges as 20-44 C does, is reached only by a first reading.
+		 */
+		.machine = "google,zumapro-stallion",
+		.design_uah = 5000000,
+		.cc_max_ua = 2000000,
+		.temp_decic = { 0, 100, 200, 440, 460, 480, 550 },
+		.cv_uv = { 4200000, 4300000, 4350000, 4400000, 4500000 },
+		.cc_pct = {
+			{  50,  50,  30,  30,   0 },	/*  0-10 C */
+			{  70,  70,  30,  30,  30 },	/* 10-20 C */
+			{ 120, 120, 120,  50,  50 },	/* 20-44 C */
+			{ 120, 120, 120,  50,  50 },	/* 44-46 C */
+			{  50,  50,   0,   0,   0 },	/* 46-48 C */
+			{  30,   0,   0,   0,   0 },	/* 48-55 C */
+		},
+	},
+};
 
 /* CHG_DETAILS_01.CHG_DTLS */
 enum {
@@ -65,11 +175,27 @@ struct max77779_charger {
 	struct regmap *map;
 	struct power_supply *psy;
 	struct delayed_work poll;
+	struct delayed_work guard_work;
+	struct delayed_work source_work;
+	struct notifier_block nb;
+	char source_psy[32];
+	bool source_active;
+	unsigned int found_cnfg_09;	/* when the source was first followed */
+	unsigned int source_ua;		/* the limit last set, 0 for the one found */
+	const struct max77779_guard_table *guard_table;
 	/* serialises the mode changes */
 	struct mutex lock;
 	unsigned int last;
 	int behaviour;
-	bool held;
+	bool held;		/* charge inhibited through charge_behaviour */
+	bool guard_inhibit;	/* charge inhibited by the temperature guard */
+	bool guard_active;
+	bool guard_warned;
+	bool guard_no_reading;	/* the last look found no reading */
+	int guard_band;		/* -2 no reading yet, -1 no charging */
+	int guard_tier;
+	unsigned int found_cv;	/* CHG_CV_PRM and CHGCC when the guard started */
+	unsigned int found_cc;
 	/* the OTG boost that sources VBUS: optional, external */
 	struct regulator *boost;
 	bool otg;
@@ -85,7 +211,8 @@ static bool max77779_charger_readable(struct device *dev, unsigned int reg)
 
 static bool max77779_charger_writeable(struct device *dev, unsigned int reg)
 {
-	return reg == MAX77779_CHG_CNFG_00;
+	return reg == MAX77779_CHG_CNFG_00 || reg == MAX77779_CHG_CNFG_02 ||
+	       reg == MAX77779_CHG_CNFG_04 || reg == MAX77779_CHG_CNFG_09;
 }
 
 static const struct regmap_config max77779_charger_regmap = {
@@ -97,12 +224,119 @@ static const struct regmap_config max77779_charger_regmap = {
 	.cache_type = REGCACHE_NONE,
 };
 
-/* CHG_CNFG_00 is not behind CHGPROT (unlike CNFG_01, 03, 07-08 and 13 on). */
+/*
+ * CHG_CNFG_00, 02, 04 and 09 are not behind CHGPROT (unlike CNFG_01, 03,
+ * 07-08 and 13 on).
+ */
 static int max77779_charger_set_mode(struct max77779_charger *chg,
 				     unsigned int mode)
 {
 	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_00,
 				  MAX77779_MODE, mode);
+}
+
+/* Charging and buck unless the user or the guard holds charging off */
+static unsigned int max77779_charger_wanted_mode(struct max77779_charger *chg)
+{
+	return chg->held || chg->guard_inhibit ? MAX77779_MODE_BUCK :
+						 MAX77779_MODE_CHG_BUCK;
+}
+
+/*
+ * The mode is the OTG session's while it lasts, and a session a reset cut
+ * short keeps standby until max77779_charger_end_left_otg(): both put back
+ * the wanted mode when they end.
+ */
+static int max77779_charger_apply_mode(struct max77779_charger *chg)
+{
+	lockdep_assert_held(&chg->lock);
+
+	if (chg->otg || chg->otg_left)
+		return 0;
+	return max77779_charger_set_mode(chg, max77779_charger_wanted_mode(chg));
+}
+
+/* CHG_CV_PRM: 4.0 V in 10 mV steps up to 4.55 V at 0x37, then 3.8 and 3.9 V */
+static int max77779_charger_cv_to_uv(unsigned int cv)
+{
+	if (cv < 0x38)
+		return 4000000 + cv * 10000;
+	if (cv == 0x38)
+		return 3800000;
+	if (cv == 0x39)
+		return 3900000;
+	return -EINVAL;
+}
+
+static int max77779_charger_set_fv(struct max77779_charger *chg, u32 uv)
+{
+	if (uv < MAX77779_FV_MIN_UV || uv > MAX77779_FV_MAX_UV)
+		return -EINVAL;
+
+	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_04,
+				  MAX77779_CHG_CV_PRM,
+				  FIELD_PREP(MAX77779_CHG_CV_PRM,
+					     (uv - MAX77779_FV_MIN_UV) / 10000));
+}
+
+/* CHGCC as Google's driver reads it: 0 off, 1-2 133 mA, 4 A max */
+static int max77779_charger_cc_to_ua(unsigned int cc)
+{
+	if (!cc)
+		return 0;
+	if (cc < MAX77779_CHGCC_200MA)
+		return 133000;
+	if (cc >= MAX77779_CHGCC_4A)
+		return 4000000;
+	return 133000 + (cc - 2) * 66670;
+}
+
+/* CHGIN_ILIM: 0 off, 1-3 100 mA, then 125 mA in 25 mA steps up to 3.2 A */
+static int max77779_charger_ilim_to_ua(unsigned int ilim)
+{
+	if (!ilim)
+		return 0;
+	if (ilim <= MAX77779_CHGIN_ILIM_100MA)
+		return 100000;
+	return 125000 + (ilim - 4) * 25000;
+}
+
+/*
+ * Rounds down to the charger's steps. Google's driver turns the charger's
+ * own choice of the limit (AUTOIBUS) off with every limit it sets.
+ */
+static int max77779_charger_set_ilim(struct max77779_charger *chg, u32 ua)
+{
+	unsigned int ilim;
+
+	if (ua < 100000)
+		return -EINVAL;
+	if (ua < 125000)
+		ilim = MAX77779_CHGIN_ILIM_100MA;
+	else
+		ilim = min(4 + (ua - 125000) / 25000, MAX77779_CHGIN_ILIM_MAX);
+
+	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_09,
+				  MAX77779_NO_AUTOIBUS | MAX77779_CHGIN_ILIM,
+				  MAX77779_NO_AUTOIBUS |
+				  FIELD_PREP(MAX77779_CHGIN_ILIM, ilim));
+}
+
+/* Rounds down to the charger's 66.67 mA steps */
+static int max77779_charger_set_cc(struct max77779_charger *chg, u32 ua)
+{
+	unsigned int cc;
+
+	if (ua < 200000)
+		return -EINVAL;
+	if (ua >= 4000000)
+		cc = MAX77779_CHGCC_4A;
+	else
+		cc = MAX77779_CHGCC_200MA + (ua - 200000) / 66670;
+
+	return regmap_update_bits(chg->map, MAX77779_CHG_CNFG_02,
+				  MAX77779_CHGCC,
+				  FIELD_PREP(MAX77779_CHGCC, cc));
 }
 
 static int max77779_charger_status(struct max77779_charger *chg, int *status)
@@ -119,7 +353,7 @@ static int max77779_charger_status(struct max77779_charger *chg, int *status)
 
 	if (!(ok & MAX77779_INPUT_OK))
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (chg->held)
+	else if (chg->held || chg->guard_inhibit)
 		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		switch (FIELD_GET(MAX77779_CHG_DTLS, dtls)) {
@@ -151,7 +385,7 @@ static int max77779_charger_charge_type(struct max77779_charger *chg, int *type)
 	if (ret)
 		return ret;
 
-	if (!(ok & MAX77779_INPUT_OK) || chg->held) {
+	if (!(ok & MAX77779_INPUT_OK) || chg->held || chg->guard_inhibit) {
 		*type = POWER_SUPPLY_CHARGE_TYPE_NONE;
 		return 0;
 	}
@@ -203,27 +437,25 @@ static int max77779_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		return max77779_charger_charge_type(chg, &val->intval);
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
-		/* CHGIN_ILIM: 0 off, 1-3 100 mA, then 125 mA in 25 mA steps */
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09, &v);
 		if (ret)
 			return ret;
-		v = FIELD_GET(MAX77779_CHGIN_ILIM, v);
-		val->intval = !v ? 0 : v < 4 ? 100000 : 125000 + (v - 4) * 25000;
+		val->intval = max77779_charger_ilim_to_ua(FIELD_GET(MAX77779_CHGIN_ILIM, v));
 		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		/* CHGCC as Google's driver reads it: 0 off, 1-2 133 mA, 4 A max */
 		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_02, &v);
 		if (ret)
 			return ret;
-		v = FIELD_GET(MAX77779_CHGCC, v);
-		if (!v)
-			val->intval = 0;
-		else if (v < 3)
-			val->intval = 133000;
-		else if (v >= 0x3c)
-			val->intval = 4000000;
-		else
-			val->intval = 133000 + (v - 2) * 66670;
+		val->intval = max77779_charger_cc_to_ua(FIELD_GET(MAX77779_CHGCC, v));
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_04, &v);
+		if (ret)
+			return ret;
+		ret = max77779_charger_cv_to_uv(FIELD_GET(MAX77779_CHG_CV_PRM, v));
+		if (ret < 0)
+			return ret;
+		val->intval = ret;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		val->intval = chg->behaviour;
@@ -238,7 +470,7 @@ static int max77779_charger_set_property(struct power_supply *psy,
 					 const union power_supply_propval *val)
 {
 	struct max77779_charger *chg = power_supply_get_drvdata(psy);
-	bool hold;
+	bool hold, was, was_left;
 	int ret;
 
 	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
@@ -252,14 +484,22 @@ static int max77779_charger_set_property(struct power_supply *psy,
 	scoped_guard(mutex, &chg->lock) {
 		if (chg->otg)
 			return -EBUSY;
+		/*
+		 * Only a change of the choice touches the mode, and ends what a
+		 * reset left of an OTG session: writing the same value again
+		 * leaves both as they are.
+		 */
 		if (hold != chg->held) {
-			ret = max77779_charger_set_mode(chg, hold ?
-							MAX77779_MODE_BUCK :
-							MAX77779_MODE_CHG_BUCK);
-			if (ret)
-				return ret;
+			was = chg->held;
+			was_left = chg->otg_left;
 			chg->held = hold;
 			chg->otg_left = false;
+			ret = max77779_charger_apply_mode(chg);
+			if (ret) {
+				chg->held = was;
+				chg->otg_left = was_left;
+				return ret;
+			}
 		}
 		chg->behaviour = val->intval;
 	}
@@ -280,6 +520,7 @@ static const enum power_supply_property max77779_charger_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 };
 
@@ -327,8 +568,7 @@ static int max77779_charger_otg_enable(struct regulator_dev *rdev)
 
 	ret = regulator_enable(chg->boost);
 	if (ret) {
-		max77779_charger_set_mode(chg, chg->held ? MAX77779_MODE_BUCK :
-					  MAX77779_MODE_CHG_BUCK);
+		max77779_charger_set_mode(chg, max77779_charger_wanted_mode(chg));
 		return ret;
 	}
 	WRITE_ONCE(chg->otg, true);
@@ -349,8 +589,7 @@ static int max77779_charger_otg_disable(struct regulator_dev *rdev)
 	ret = regulator_disable(chg->boost);
 	if (ret)
 		return ret;
-	ret = max77779_charger_set_mode(chg, chg->held ? MAX77779_MODE_BUCK :
-					MAX77779_MODE_CHG_BUCK);
+	ret = max77779_charger_set_mode(chg, max77779_charger_wanted_mode(chg));
 	if (ret)
 		return ret;
 	WRITE_ONCE(chg->otg, false);
@@ -401,8 +640,7 @@ static void max77779_charger_end_left_otg(struct max77779_charger *chg,
 	if (input && time_before(jiffies, chg->otg_left_until))
 		return;
 	/* A failed write is tried again at the next poll. */
-	if (max77779_charger_set_mode(chg, chg->held ? MAX77779_MODE_BUCK :
-				      MAX77779_MODE_CHG_BUCK))
+	if (max77779_charger_set_mode(chg, max77779_charger_wanted_mode(chg)))
 		return;
 	chg->otg_left = false;
 	dev_info(chg->dev,
@@ -436,21 +674,395 @@ static void max77779_charger_poll(struct work_struct *work)
 			   msecs_to_jiffies(MAX77779_POLL_MS));
 }
 
-/* Leave the charger charging, as it is normally found. */
+static int guard_classify(const struct max77779_guard_table *tbl, int decic)
+{
+	int i;
+
+	if (decic < tbl->temp_decic[0] || decic >= tbl->temp_decic[GUARD_NBANDS])
+		return -1;
+	for (i = 0; i < GUARD_NBANDS - 1; i++)
+		if (decic < tbl->temp_decic[i + 1])
+			break;
+	return i;
+}
+
+/* Charging allowed in a band, for comparing how restrictive two bands are */
+static unsigned int guard_band_score(const struct max77779_guard_table *tbl,
+				     int band)
+{
+	return band < 0 ? 0 : tbl->cc_pct[band][0];
+}
+
+/*
+ * Move to a more restrictive band at once; to a less restrictive one only
+ * when the temperature is GUARD_HYST_DECIC inside it on both sides.
+ */
+static int guard_next_band(const struct max77779_guard_table *tbl, int cur,
+			   int decic)
+{
+	int band = guard_classify(tbl, decic);
+
+	/* First reading (cur -2): take it as it is */
+	if (cur < -1 || band == cur ||
+	    guard_band_score(tbl, band) < guard_band_score(tbl, cur))
+		return band;
+	if (guard_classify(tbl, decic - GUARD_HYST_DECIC) == band &&
+	    guard_classify(tbl, decic + GUARD_HYST_DECIC) == band)
+		return band;
+	return cur;
+}
+
+/* Highest tier of a band that may charge at all */
+static int guard_top_tier(const struct max77779_guard_table *tbl, int band)
+{
+	int t;
+
+	for (t = GUARD_NTIERS - 1; t > 0; t--)
+		if (tbl->cc_pct[band][t])
+			break;
+	return t;
+}
+
+static int guard_read(int *decic, int *uv)
+{
+	union power_supply_propval val;
+	struct power_supply *psy;
+	int ret;
+
+	psy = power_supply_get_by_name(guard_psy);
+	if (!psy)
+		return -ENODEV;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val);
+	if (!ret) {
+		*decic = val.intval;
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+						&val);
+		*uv = val.intval;
+	}
+	power_supply_put(psy);
+
+	return ret;
+}
+
+static int guard_set_inhibit(struct max77779_charger *chg, bool inhibit)
+{
+	bool was;
+	int ret;
+
+	scoped_guard(mutex, &chg->lock) {
+		was = chg->guard_inhibit;
+		chg->guard_inhibit = inhibit;
+		ret = max77779_charger_apply_mode(chg);
+		if (ret)
+			chg->guard_inhibit = was;
+	}
+	if (!ret && was != inhibit)
+		power_supply_changed(chg->psy);
+
+	return ret;
+}
+
+/* Remember what the charger was found with, to put it back at the end */
+static int guard_start(struct max77779_charger *chg)
+{
+	unsigned int cv, cc;
+	int ret;
+
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_04, &cv);
+	if (ret)
+		return ret;
+	ret = regmap_read(chg->map, MAX77779_CHG_CNFG_02, &cc);
+	if (ret)
+		return ret;
+
+	chg->found_cv = FIELD_GET(MAX77779_CHG_CV_PRM, cv);
+	chg->found_cc = FIELD_GET(MAX77779_CHGCC, cc);
+	chg->guard_active = true;
+	chg->guard_band = -2;
+	chg->guard_tier = 0;
+	chg->guard_no_reading = false;
+	dev_info(chg->dev,
+		 "temperature guard on (%s); found float %d mV, charge %d uA\n",
+		 guard_psy, max77779_charger_cv_to_uv(chg->found_cv) / 1000,
+		 max77779_charger_cc_to_ua(chg->found_cc));
+
+	return 0;
+}
+
+/*
+ * Back to the float voltage and current found, charging allowed. Also runs
+ * once the power supply is gone, so it tells nobody.
+ */
+static void guard_release(struct max77779_charger *chg)
+{
+	int ret;
+
+	if (!chg->guard_active)
+		return;
+
+	ret = regmap_update_bits(chg->map, MAX77779_CHG_CNFG_04,
+				 MAX77779_CHG_CV_PRM,
+				 FIELD_PREP(MAX77779_CHG_CV_PRM, chg->found_cv));
+	if (!ret)
+		ret = regmap_update_bits(chg->map, MAX77779_CHG_CNFG_02,
+					 MAX77779_CHGCC,
+					 FIELD_PREP(MAX77779_CHGCC, chg->found_cc));
+	scoped_guard(mutex, &chg->lock) {
+		chg->guard_inhibit = false;
+		if (!ret)
+			ret = max77779_charger_apply_mode(chg);
+	}
+	if (ret)
+		dev_err(chg->dev,
+			"temperature guard: failed to put the charger back: %d\n",
+			ret);
+	chg->guard_active = false;
+	dev_info(chg->dev, "temperature guard off\n");
+}
+
+static void max77779_charger_guard(struct work_struct *work)
+{
+	struct max77779_charger *chg =
+		container_of(to_delayed_work(work), struct max77779_charger,
+			     guard_work);
+	const struct max77779_guard_table *tbl = chg->guard_table;
+	int decic = 0, uv = 0, band, tier, top, ret;
+	unsigned int next_ms = GUARD_PERIOD_MS;
+	unsigned int ok;
+	u32 fv, cc;
+
+	if (!temp_guard || !tbl) {
+		if (temp_guard && !chg->guard_warned) {
+			chg->guard_warned = true;
+			dev_warn(chg->dev,
+				 "temp_guard: no charging table for this board, the charger keeps its own settings\n");
+		}
+		if (chg->guard_active) {
+			guard_release(chg);
+			power_supply_changed(chg->psy);
+		}
+		goto out;
+	}
+
+	if (!chg->guard_active && guard_start(chg)) {
+		next_ms = GUARD_RETRY_MS;
+		goto out;
+	}
+
+	/*
+	 * No reading, no charging. A missing reading is usually the gauge
+	 * still starting, so look again soon instead of a guard period later.
+	 * The band and tier stay as they are, so the next reading still has
+	 * to clear the hysteresis of the band the guard was in; a guard that
+	 * never had a reading takes the first one as it is. The warning is
+	 * once per run of missing readings, and none before the first.
+	 */
+	if (guard_read(&decic, &uv)) {
+		if (chg->guard_band != -2 && !chg->guard_no_reading)
+			dev_warn(chg->dev, "no reading from %s: charging inhibited\n",
+				 guard_psy);
+		chg->guard_no_reading = true;
+		guard_set_inhibit(chg, true);
+		next_ms = GUARD_RETRY_MS;
+		goto out;
+	}
+	chg->guard_no_reading = false;
+
+	band = guard_next_band(tbl, chg->guard_band, decic);
+	if (band < 0) {
+		if (chg->guard_band != -1)
+			dev_info(chg->dev, "battery %s%d.%d C: charging inhibited\n",
+				 decic < 0 ? "-" : "", abs(decic) / 10,
+				 abs(decic) % 10);
+		/* Kept even if the write fails, for the hysteresis back in */
+		chg->guard_band = -1;
+		if (guard_set_inhibit(chg, true)) {
+			dev_err_ratelimited(chg->dev,
+					    "temperature guard: failed to inhibit charging\n");
+			next_ms = GUARD_RETRY_MS;
+		}
+		goto out;
+	}
+
+	/*
+	 * Tiers only rise, as the voltage does while charging, until the band
+	 * changes or the source goes away.
+	 */
+	tier = chg->guard_tier;
+	if (band != chg->guard_band ||
+	    (!regmap_read(chg->map, MAX77779_CHG_INT_OK, &ok) &&
+	     !(ok & MAX77779_INPUT_OK)))
+		tier = 0;
+	top = guard_top_tier(tbl, band);
+	while (tier < top && uv >= tbl->cv_uv[tier])
+		tier++;
+	tier = min(tier, top);
+
+	fv = tbl->cv_uv[top];
+	cc = div_u64((u64)tbl->design_uah * tbl->cc_pct[band][tier], 100);
+	cc = min(cc, tbl->cc_max_ua);
+
+	if (band != chg->guard_band || tier != chg->guard_tier)
+		dev_info(chg->dev,
+			 "battery %d.%d C, %d mV: band %d-%d C, float %u mV, charge %u uA\n",
+			 decic / 10, decic % 10, uv / 1000,
+			 tbl->temp_decic[band] / 10,
+			 tbl->temp_decic[band + 1] / 10, fv / 1000, cc);
+
+	ret = max77779_charger_set_fv(chg, fv);
+	if (!ret)
+		ret = max77779_charger_set_cc(chg, cc);
+	if (!ret)
+		ret = guard_set_inhibit(chg, false);
+	/*
+	 * The band and tier are kept even if a write fails, for the
+	 * hysteresis; every look writes them again.
+	 */
+	chg->guard_band = band;
+	chg->guard_tier = tier;
+	if (ret) {
+		dev_err_ratelimited(chg->dev,
+				    "temperature guard: failed to set float %u mV, charge %u uA: %d\n",
+				    fv / 1000, cc, ret);
+		next_ms = GUARD_RETRY_MS;
+	}
+out:
+	queue_delayed_work(system_freezable_wq, &chg->guard_work,
+			   msecs_to_jiffies(next_ms));
+}
+
+/* The input current limit as the charger was found, its own choice included */
+static void source_release(struct max77779_charger *chg)
+{
+	if (!chg->source_active)
+		return;
+
+	if (regmap_write(chg->map, MAX77779_CHG_CNFG_09, chg->found_cnfg_09))
+		dev_err(chg->dev, "failed to put the input current limit back\n");
+	chg->source_active = false;
+	chg->source_ua = 0;
+}
+
+static void max77779_charger_source(struct work_struct *work)
+{
+	struct max77779_charger *chg =
+		container_of(to_delayed_work(work), struct max77779_charger,
+			     source_work);
+	union power_supply_propval max = {}, online = {};
+	struct power_supply *psy;
+	unsigned int ua = 0;
+	int ret;
+
+	psy = power_supply_get_by_name(chg->source_psy);
+	if (!psy)
+		return;
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &max);
+	if (!ret)
+		ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE,
+						&online);
+	power_supply_put(psy);
+	if (ret)
+		goto retry;
+
+	if (online.intval && max.intval >= 100000)
+		ua = min(max.intval, SOURCE_ILIM_MAX_UA);
+	if (ua == chg->source_ua)
+		return;
+
+	if (!ua) {
+		source_release(chg);
+		dev_info(chg->dev,
+			 "the source advertises no current: input limit as found\n");
+		power_supply_changed(chg->psy);
+		return;
+	}
+
+	if (!chg->source_active) {
+		ret = regmap_read(chg->map, MAX77779_CHG_CNFG_09,
+				  &chg->found_cnfg_09);
+		if (ret)
+			goto retry;
+		chg->source_active = true;
+	}
+	ret = max77779_charger_set_ilim(chg, ua);
+	if (ret)
+		goto retry;
+	chg->source_ua = ua;
+	dev_info(chg->dev, "the source advertises %d uA: input limit %u uA\n",
+		 max.intval, ua);
+	power_supply_changed(chg->psy);
+	return;
+
+retry:
+	dev_err_ratelimited(chg->dev, "failed to follow the source: %d\n", ret);
+	queue_delayed_work(system_freezable_wq, &chg->source_work,
+			   msecs_to_jiffies(SOURCE_RETRY_MS));
+}
+
+static bool max77779_charger_is_source(struct power_supply *psy)
+{
+	return strstarts(psy->desc->name, SOURCE_PSY_PREFIX);
+}
+
+static int max77779_charger_psy_changed(struct notifier_block *nb,
+					unsigned long evt, void *data)
+{
+	struct max77779_charger *chg =
+		container_of(nb, struct max77779_charger, nb);
+	struct power_supply *psy = data;
+
+	if (evt != PSY_EVENT_PROP_CHANGED || !max77779_charger_is_source(psy))
+		return NOTIFY_OK;
+
+	/* One port, one source: its name never changes once it is known */
+	if (!chg->source_psy[0])
+		strscpy(chg->source_psy, psy->desc->name);
+	mod_delayed_work(system_freezable_wq, &chg->source_work, 0);
+
+	return NOTIFY_OK;
+}
+
+/* A source that is already there when the driver starts */
+static int max77779_charger_find_source(struct power_supply *psy, void *data)
+{
+	struct max77779_charger *chg = data;
+
+	if (!max77779_charger_is_source(psy))
+		return 0;
+	strscpy(chg->source_psy, psy->desc->name);
+	return 1;
+}
+
+static void max77779_charger_unreg_notifier(void *data)
+{
+	struct max77779_charger *chg = data;
+
+	power_supply_unreg_notifier(&chg->nb);
+}
+
+/*
+ * Leave the charger charging under the settings it was found with. The
+ * guard's and the source's work is stopped by now.
+ */
 static void max77779_charger_restore(void *data)
 {
 	struct max77779_charger *chg = data;
 
+	source_release(chg);
+	guard_release(chg);
 	if (chg->otg)
 		regulator_disable(chg->boost);
 	if (chg->held || chg->otg || chg->otg_left)
 		max77779_charger_set_mode(chg, MAX77779_MODE_CHG_BUCK);
 }
 
-static void max77779_charger_cancel_poll(void *data)
+static void max77779_charger_cancel_work(void *data)
 {
 	struct max77779_charger *chg = data;
 
+	cancel_delayed_work_sync(&chg->source_work);
+	cancel_delayed_work_sync(&chg->guard_work);
 	cancel_delayed_work_sync(&chg->poll);
 }
 
@@ -462,7 +1074,7 @@ static int max77779_charger_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct max77779_charger *chg;
 	unsigned int mode;
-	int ret;
+	int ret, i;
 
 	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
 	if (!chg)
@@ -473,6 +1085,11 @@ static int max77779_charger_probe(struct i2c_client *client)
 	chg->behaviour = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
 	chg->last = ~0U;
 	INIT_DELAYED_WORK(&chg->poll, max77779_charger_poll);
+	INIT_DELAYED_WORK(&chg->guard_work, max77779_charger_guard);
+	INIT_DELAYED_WORK(&chg->source_work, max77779_charger_source);
+	for (i = 0; i < ARRAY_SIZE(max77779_guard_tables); i++)
+		if (of_machine_is_compatible(max77779_guard_tables[i].machine))
+			chg->guard_table = &max77779_guard_tables[i];
 
 	ret = devm_mutex_init(dev, &chg->lock);
 	if (ret)
@@ -523,7 +1140,7 @@ static int max77779_charger_probe(struct i2c_client *client)
 	}
 
 	/*
-	 * Unwound in reverse: the VBUS regulator gone, poll stopped, supply
+	 * Unwound in reverse: the VBUS regulator gone, work stopped, supply
 	 * gone, then the boost off and charging back, and only then the boost
 	 * put.
 	 */
@@ -538,7 +1155,7 @@ static int max77779_charger_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "failed to register the power supply\n");
 
-	ret = devm_add_action_or_reset(dev, max77779_charger_cancel_poll, chg);
+	ret = devm_add_action_or_reset(dev, max77779_charger_cancel_work, chg);
 	if (ret)
 		return ret;
 
@@ -550,15 +1167,37 @@ static int max77779_charger_probe(struct i2c_client *client)
 				     "failed to register the OTG regulator\n");
 
 	queue_delayed_work(system_freezable_wq, &chg->poll, 0);
+	queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+	if (!follow_source)
+		return 0;
+
+	/*
+	 * The notifier goes first on unwind, then the work it queues is
+	 * stopped. The power supply class is up: the supply above is in it.
+	 */
+	chg->nb.notifier_call = max77779_charger_psy_changed;
+	ret = power_supply_reg_notifier(&chg->nb);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register the notifier\n");
+	ret = devm_add_action_or_reset(dev, max77779_charger_unreg_notifier, chg);
+	if (ret)
+		return ret;
+	if (power_supply_for_each_psy(chg, max77779_charger_find_source))
+		mod_delayed_work(system_freezable_wq, &chg->source_work, 0);
 	return 0;
 }
 
-/* Don't let an inhibit outlive the system: reboot with charging on. */
+/*
+ * Don't let an inhibit or the guard's settings outlive the system: reboot
+ * with charging on, as the charger was found.
+ */
 static void max77779_charger_shutdown(struct i2c_client *client)
 {
 	struct max77779_charger *chg = i2c_get_clientdata(client);
 
-	cancel_delayed_work_sync(&chg->poll);
+	if (chg->nb.notifier_call)
+		power_supply_unreg_notifier(&chg->nb);
+	max77779_charger_cancel_work(chg);
 	max77779_charger_restore(chg);
 }
 
@@ -585,5 +1224,5 @@ static struct i2c_driver max77779_charger_driver = {
 };
 module_i2c_driver(max77779_charger_driver);
 
-MODULE_DESCRIPTION("Maxim MAX77779 battery charger status and charge inhibit");
+MODULE_DESCRIPTION("Maxim MAX77779 battery charger status, charge inhibit and temperature guard");
 MODULE_LICENSE("GPL");

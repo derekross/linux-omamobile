@@ -464,6 +464,15 @@
 		#interrupt-cells = <2>;
 	};
 
+	/* USI4, the telephoto camera's bus: gpp8-0/1 in function 3, as stock. */
+	hsi2c4_bus: hsi2c4-bus-pins {
+		samsung,pins = "gpp8-0", "gpp8-1";
+		samsung,pin-function = <GS101_PIN_FUNC_3>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
+
 	/* USI14, the rear flash LED's bus: gpp16-0/1 in function 2, as stock. */
 	hsi2c14_bus: hsi2c14-bus-pins {
 		samsung,pins = "gpp16-0", "gpp16-1";

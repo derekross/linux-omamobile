@@ -8,9 +8,10 @@
  * Only the paths from CMU_TOP to HSI0's USI2 and to CMU_G3D are described,
  * with CMU_APM's clocks for the APM mailbox, its SRAM and the always-on GPIO
  * banks, and the path from CMU_TOP to PERIC1's USI11 (the battery, charger
- * and USB-C I2C bus). PLLs, muxes and dividers keep their firmware settings,
- * except USI2's own divider, which sets the SPI rate. No PLL rate table is
- * supplied.
+ * and USB-C I2C bus), and CMU_TOP's CIS_CLK2, the telephoto camera's master
+ * clock. PLLs, muxes and dividers keep their firmware settings, except USI2's
+ * own divider, which sets the SPI rate, and the CIS_CLK2 mux and divider,
+ * which set the sensor clock. No PLL rate table is supplied.
  */
 
 #include <linux/clk-provider.h>
@@ -73,6 +74,12 @@ PNAME(mout_g3d_switch_parents) = {
 	"zuma_shared0_d4", "zuma_shared1_d4", "zuma_spare", "zuma_spare",
 };
 
+/* Sources 6 and 7 are OSCCLK again. */
+PNAME(mout_cis_clk_parents) = {
+	"oscclk", "zuma_shared0_d3", "zuma_shared1_d3", "zuma_shared2_d2",
+	"zuma_shared3_d2", "zuma_spare", "oscclk", "oscclk",
+};
+
 static const struct samsung_mux_clock top_muxes[] __initconst = {
 	MUX_F(CLK_MOUT_HSI0_NOC, "zuma_mout_hsi0_noc", mout_hsi0_noc_parents,
 	      0x1094, 0, 3, 0, CLK_MUX_READ_ONLY),
@@ -92,6 +99,14 @@ static const struct samsung_mux_clock top_muxes[] __initconst = {
 	      0x1070, 0, 3, 0, CLK_MUX_READ_ONLY),
 	MUX_F(CLK_MOUT_G3D_SWITCH, "zuma_mout_g3d_switch",
 	      mout_g3d_switch_parents, 0x1074, 0, 3, 0, CLK_MUX_READ_ONLY),
+	MUX(CLK_MOUT_CIS_CLK2, "zuma_mout_cis_clk2", mout_cis_clk_parents,
+	    0x1018, 0, 3),
+};
+
+/* The sensor master clocks are Linux's to switch. */
+static const struct samsung_gate_clock top_gates[] __initconst = {
+	GATE(CLK_GOUT_CIS_CLK2, "zuma_gout_cis_clk2", "zuma_mout_cis_clk2",
+	     0x2040, 21, 0, 0),
 };
 
 /*
@@ -138,6 +153,18 @@ static const struct samsung_div_clock top_dividers[] __initconst = {
 	      0x1868, 0, 4, 0, CLK_DIVIDER_READ_ONLY),
 	DIV_F(CLK_DOUT_G3D_SWITCH, "zuma_dout_g3d_switch", "zuma_gout_g3d_switch",
 	      0x186c, 0, 3, 0, CLK_DIVIDER_READ_ONLY),
+	DIV_F(CLK_DOUT_CIS_CLK2, "zuma_dout_cis_clk2", "zuma_gout_cis_clk2",
+	      0x1818, 0, 5, 0, CLK_DIVIDER_ROUND_CLOSEST),
+};
+
+/*
+ * exynos_arm64_init_clocks() sets the manual bit only in the gates listed
+ * here; without it the CIS_CLK2 gate does not switch.
+ */
+static const unsigned long top_clk_regs[] __initconst = {
+	0x1018,	/* CIS_CLK2 mux */
+	0x1818,	/* CIS_CLK2 divider */
+	0x2040,	/* CIS_CLK2 gate */
 };
 
 static const struct samsung_cmu_info top_cmu __initconst = {
@@ -149,9 +176,13 @@ static const struct samsung_cmu_info top_cmu __initconst = {
 	.nr_mux_clks = ARRAY_SIZE(top_muxes),
 	.ro_gate_clks = top_ro_gates,
 	.nr_ro_gate_clks = ARRAY_SIZE(top_ro_gates),
+	.gate_clks = top_gates,
+	.nr_gate_clks = ARRAY_SIZE(top_gates),
 	.div_clks = top_dividers,
 	.nr_div_clks = ARRAY_SIZE(top_dividers),
-	.nr_clk_ids = CLK_DOUT_G3D_SWITCH + 1,
+	.nr_clk_ids = CLK_DOUT_CIS_CLK2 + 1,
+	.clk_regs = top_clk_regs,
+	.nr_clk_regs = ARRAY_SIZE(top_clk_regs),
 };
 
 static void __init zuma_top_init(struct device_node *np)
@@ -389,11 +420,13 @@ static const struct samsung_cmu_info peric1_cmu __initconst = {
 
 /*
  * CMU_PERIC0, 0x10800000. Firmware sets it up, as CMU_PERIC1: USI14 is the
- * I2C bus of the rear flash LED. The user muxes and the divider are
- * read-only, the GPIO and sysreg gates are read-only gates.
+ * I2C bus of the rear flash LED, USI4 the telephoto camera's. The user muxes
+ * and the dividers are read-only, the GPIO and sysreg gates are read-only
+ * gates.
  */
 PNAME(mout_peric0_noc_user_parents) = { "oscclk", "zuma_dout_peric0_noc" };
 PNAME(mout_peric0_usi14_user_parents) = { "oscclk", "zuma_dout_peric0_ip" };
+PNAME(mout_peric0_usi4_user_parents) = { "oscclk", "zuma_dout_peric0_ip" };
 
 static const struct samsung_mux_clock peric0_muxes[] __initconst = {
 	MUX_F(CLK_MOUT_PERIC0_NOC_USER, "zuma_mout_peric0_noc_user",
@@ -401,11 +434,17 @@ static const struct samsung_mux_clock peric0_muxes[] __initconst = {
 	MUX_F(CLK_MOUT_PERIC0_USI14_USER, "zuma_mout_peric0_usi14_user",
 	      mout_peric0_usi14_user_parents, 0x640, 4, 1, 0,
 	      CLK_MUX_READ_ONLY),
+	MUX_F(CLK_MOUT_PERIC0_USI4_USER, "zuma_mout_peric0_usi4_user",
+	      mout_peric0_usi4_user_parents, 0x680, 4, 1, 0,
+	      CLK_MUX_READ_ONLY),
 };
 
 static const struct samsung_div_clock peric0_dividers[] __initconst = {
 	DIV_F(CLK_DOUT_PERIC0_USI14, "zuma_dout_peric0_usi14",
 	      "zuma_mout_peric0_usi14_user", 0x180c, 0, 4, 0,
+	      CLK_DIVIDER_READ_ONLY),
+	DIV_F(CLK_DOUT_PERIC0_USI4, "zuma_dout_peric0_usi4",
+	      "zuma_mout_peric0_usi4_user", 0x181c, 0, 4, 0,
 	      CLK_DIVIDER_READ_ONLY),
 };
 
@@ -423,6 +462,12 @@ static const struct samsung_gate_clock peric0_gates[] __initconst = {
 	     "zuma_mout_peric0_noc_user", 0x206c, 21, 0, 0),
 	GATE(CLK_GOUT_PERIC0_USI14_RSTNSYNC, "zuma_gout_peric0_usi14_rstnsync",
 	     "zuma_dout_peric0_usi14", 0x20cc, 21, 0, 0),
+	GATE(CLK_GOUT_PERIC0_USI4_IPCLK, "zuma_gout_peric0_usi4_ipclk",
+	     "zuma_dout_peric0_usi4", 0x2088, 21, 0, 0),
+	GATE(CLK_GOUT_PERIC0_USI4_PCLK, "zuma_gout_peric0_usi4_pclk",
+	     "zuma_mout_peric0_noc_user", 0x208c, 21, 0, 0),
+	GATE(CLK_GOUT_PERIC0_USI4_RSTNSYNC, "zuma_gout_peric0_usi4_rstnsync",
+	     "zuma_dout_peric0_usi4", 0x20dc, 21, 0, 0),
 };
 
 static const struct samsung_cmu_info peric0_cmu __initconst = {
@@ -434,7 +479,7 @@ static const struct samsung_cmu_info peric0_cmu __initconst = {
 	.nr_ro_gate_clks = ARRAY_SIZE(peric0_ro_gates),
 	.gate_clks = peric0_gates,
 	.nr_gate_clks = ARRAY_SIZE(peric0_gates),
-	.nr_clk_ids = CLK_GOUT_PERIC0_USI14_RSTNSYNC + 1,
+	.nr_clk_ids = CLK_GOUT_PERIC0_USI4_RSTNSYNC + 1,
 	.clk_name = "bus",
 };
 

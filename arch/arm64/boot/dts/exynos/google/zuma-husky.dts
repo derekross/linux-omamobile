@@ -225,12 +225,13 @@
 	};
 
 	/*
-	 * The sub PMIC (S2MPG15), for the GNSS receiver's three rails. On
-	 * stock these are always on, which is why the ranges below are stock's
-	 * and nothing sets a voltage at probe: the GNSS driver will switch
-	 * them. Only these rails are described; every other rail of the chip
-	 * is left as the bootloader set it. No interrupt. Disabled until it
-	 * has been tried on the phone.
+	 * The sub PMIC (S2MPG15), for the GNSS receiver's three rails and the
+	 * rail shared by every camera sensor. On stock the GNSS rails are
+	 * always on. All four use stock's ranges and nothing sets a voltage
+	 * at probe: the GNSS and sensor drivers will switch them. Only these
+	 * rails are described; every other rail of the chip is left as the
+	 * bootloader set it. No interrupt. Disabled until it has been tried
+	 * on the phone.
 	 */
 	pmic-2 {
 		compatible = "samsung,s2mpg15-pmic";
@@ -252,6 +253,19 @@
 
 			ldo11s: ldo11s {
 				regulator-name = "vdd_gnss_aux";
+				regulator-min-microvolt = <1600000>;
+				regulator-max-microvolt = <1950000>;
+			};
+
+			/*
+			 * L12S (L12S_TS2_DVDD on stock), a supply shared by
+			 * every camera sensor. Stock's range, like the GNSS
+			 * rails: the driver cannot set the voltage, so the
+			 * bootloader's value is kept. Only the sensor drivers
+			 * switch it.
+			 */
+			ldo12s: ldo12s {
+				regulator-name = "cam_shared";
 				regulator-min-microvolt = <1600000>;
 				regulator-max-microvolt = <1950000>;
 			};

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * FocalTech FT3658 touchscreen driver (SPI)
+ * FocalTech FT3658 and FT3683U touchscreen driver (SPI)
  *
- * The FT3658 is the touch controller of the Google Pixel 7. The protocol
- * follows Google's GPL FocalTech driver for Pixel devices
- * (kernel/google-modules/touch/focaltech_touch, ft3658/, branch
- * android-gs-pantah-6.1-android16: focaltech_spi.c for the framing,
+ * The FT3658 is the touch controller of the Google Pixel 7, the FT3683U
+ * that of the Google Pixel 10a. The protocol follows Google's GPL FocalTech
+ * driver for Pixel devices (kernel/google-modules/touch/focaltech_touch:
+ * ft3658/ on branch android-gs-pantah-6.1-android16, ft3683u/ on branch
+ * android-gs-tegu-6.1-android16; focaltech_spi.c for the framing,
  * focaltech_core.c for the power sequence and the report):
  *   Copyright (c) 2012-2020, FocalTech Systems, Ltd.
  *
@@ -26,10 +27,23 @@
  * field then counts the padding too.
  *
  * The controller pulls its interrupt line low when a report is ready. A
- * report, read from address 0x01, holds the number of touches and up to
- * ten 6-byte points:
+ * report is read from address 0x01. Byte 1 holds the number of touches in
+ * its low nibble. On the FT3658 the points follow from byte 2, up to ten
+ * 6-byte points:
  *
  *	event (2 bits) | x (12) | id (4) | y (12) | pressure | area
+ *
+ * The FT3683U's firmware names its format in the high nibble of byte 1.
+ * Format 0 is the same six-byte point, from byte 3. Format 2 lists the
+ * touches present, the count in byte 1, as 8-byte points from byte 4, with
+ * the position in sixteenths of a pixel:
+ *
+ *	event (2) | x[15:12] | x[11:4] | id (4) | y[15:12] | y[11:4] |
+ *	x[3:0] y[3:0] | major (7) | minor (7) | orientation
+ *
+ * Both chips answer 0x56 at register 0xa3; register 0x9f tells them apart.
+ * The FT3683U's firmware starts with its interrupt off (register 0xeb at
+ * 0), so the driver turns it on once the chip answers.
  */
 
 #include <linux/cache.h>
@@ -46,12 +60,16 @@
 #include <linux/unaligned.h>
 
 #define FT3658_REG_TOUCH_DATA	0x01
+#define FT3658_REG_CHIP_ID2	0x9f
 #define FT3658_REG_CHIP_ID	0xa3
 #define FT3658_REG_FW_VER	0xa6
+#define FT3658_REG_IRQ_ONOFF	0xeb
 
 #define FT3658_CHIP_ID		0x56
+#define FT3683U_CHIP_ID2	0x72
 
 #define FT3658_READ_CMD		0xa0
+#define FT3658_WRITE_CMD	0x00
 #define FT3658_STATUS_ERR	0xa0
 #define FT3658_HEADER_LEN	4
 #define FT3658_DUMMY_LEN	3
@@ -64,6 +82,16 @@
 #define FT3658_REPORT_LEN	90
 #define FT3658_BUF_LEN		ALIGN(FT3658_DATA_POS + FT3658_REPORT_LEN + FT3658_CRC_LEN, 4)
 
+/* the touch part of Google's FT3683U buffer, before its heatmap */
+#define FT3683U_REPORT_LEN	84
+#define FT3683U_POINT_LEN	8
+#define FT3683U_POINTS_V2	4
+#define FT3683U_POINTS_V0	3
+#define FT3683U_FORMAT_V0	0
+#define FT3683U_FORMAT_V2	2
+/* format 2 reports sixteenths of a pixel, format 0 whole pixels */
+#define FT3683U_SUBPIXEL	16
+
 #define FT3658_EVENT_DOWN	0
 #define FT3658_EVENT_UP		1
 #define FT3658_EVENT_CONTACT	2
@@ -74,7 +102,19 @@
 #define FT3658_READY_MS		20
 #define FT3658_CS_HIGH_US	150
 
+struct ft3658;
+
+struct ft3658_chip {
+	const char *name;
+	u8 chip_id2;		/* 0: not checked */
+	bool irq_off_at_reset;	/* the firmware starts with 0xeb at 0 */
+	size_t report_len;
+	/* reports the touches; false: an invalid report, nothing to sync */
+	bool (*report)(struct ft3658 *ts);
+};
+
 struct ft3658 {
+	const struct ft3658_chip *chip;
 	struct spi_device *spi;
 	struct input_dev *input;
 	struct gpio_desc *reset_gpio;
@@ -135,6 +175,31 @@ static int ft3658_read_reg(struct ft3658 *ts, u8 addr, u8 *val)
 	return ft3658_read(ts, addr, val, 1);
 }
 
+/* One register: header (address, write command, length), dummies, value */
+static int ft3658_write_reg(struct ft3658 *ts, u8 addr, u8 val)
+{
+	struct spi_transfer xfer = {
+		.tx_buf = ts->tx,
+		.rx_buf = ts->rx,
+		.len = FT3658_DATA_POS + 1,
+		.bits_per_word = 8,
+	};
+	int ret;
+
+	memset(ts->tx, 0, xfer.len);
+	ts->tx[0] = addr;
+	ts->tx[1] = FT3658_WRITE_CMD;
+	ts->tx[3] = 1;
+	ts->tx[FT3658_DATA_POS] = val;
+
+	ret = spi_sync_transfer(ts->spi, &xfer, 1);
+	fsleep(FT3658_CS_HIGH_US);
+	if (ret)
+		return ret;
+
+	return ts->rx[3] & FT3658_STATUS_ERR ? -EIO : 0;
+}
+
 /* Called with reset asserted */
 static int ft3658_power_on(struct ft3658 *ts)
 {
@@ -174,54 +239,128 @@ static int ft3658_wait_ready(struct ft3658 *ts)
 	for (i = 0; i < FT3658_READY_TRIES; i++) {
 		ret = ft3658_read_reg(ts, FT3658_REG_CHIP_ID, &id);
 		if (!ret && id == FT3658_CHIP_ID)
-			return 0;
+			break;
 		msleep(FT3658_READY_MS);
 	}
+	if (i == FT3658_READY_TRIES) {
+		dev_err(&ts->spi->dev, "no answer from the controller (id 0x%02x): %d\n",
+			id, ret);
+		return ret ?: -ENODEV;
+	}
 
-	dev_err(&ts->spi->dev, "no answer from the controller (id 0x%02x): %d\n",
-		id, ret);
-	return ret ?: -ENODEV;
+	if (!ts->chip->chip_id2)
+		return 0;
+
+	ret = ft3658_read_reg(ts, FT3658_REG_CHIP_ID2, &id);
+	if (ret)
+		return ret;
+	if (id != ts->chip->chip_id2) {
+		dev_err(&ts->spi->dev, "not an %s (chip id 0x%02x%02x)\n",
+			ts->chip->name, FT3658_CHIP_ID, id);
+		return -ENODEV;
+	}
+	return 0;
+}
+
+static void ft3658_report_point(struct ft3658 *ts, unsigned int id,
+				unsigned int event, unsigned int x,
+				unsigned int y, unsigned int major)
+{
+	input_mt_slot(ts->input, id);
+	if (event == FT3658_EVENT_DOWN || event == FT3658_EVENT_CONTACT) {
+		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
+		touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
+		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, major);
+	} else {
+		input_mt_report_slot_inactive(ts->input);
+	}
+}
+
+/* Six-byte points from @start, until the first unused id */
+static void ft3658_report_v0(struct ft3658 *ts, unsigned int start,
+			     unsigned int scale)
+{
+	unsigned int i;
+
+	for (i = 0; i < FT3658_MAX_TOUCHES; i++) {
+		const u8 *p = &ts->report[start + i * FT3658_POINT_LEN];
+		unsigned int id = p[2] >> 4;
+
+		if (id >= FT3658_MAX_TOUCHES)
+			break;
+
+		ft3658_report_point(ts, id, p[0] >> 6,
+				    (((p[0] & 0x0f) << 8) | p[1]) * scale,
+				    (((p[2] & 0x0f) << 8) | p[3]) * scale,
+				    p[5] >> 1);
+	}
+}
+
+static bool ft3658_report(struct ft3658 *ts)
+{
+	/* report[0] mirrors byte 1 of Google's buffer: [1] is the count */
+	if ((ts->report[1] & 0x0f) > FT3658_MAX_TOUCHES)
+		return false;
+
+	ft3658_report_v0(ts, 2, 1);
+	return true;
+}
+
+static const u8 *ft3683u_point_v2(struct ft3658 *ts, unsigned int i)
+{
+	return &ts->report[FT3683U_POINTS_V2 + i * FT3683U_POINT_LEN];
+}
+
+static bool ft3683u_report(struct ft3658 *ts)
+{
+	unsigned int format = ts->report[1] >> 4;
+	unsigned int count = ts->report[1] & 0x0f;
+	unsigned int i;
+
+	if (count > FT3658_MAX_TOUCHES)
+		return false;
+
+	switch (format) {
+	case FT3683U_FORMAT_V0:
+		ft3658_report_v0(ts, FT3683U_POINTS_V0, FT3683U_SUBPIXEL);
+		return true;
+	case FT3683U_FORMAT_V2:
+		/* the whole list first: a bad id leaves every slot as it was */
+		for (i = 0; i < count; i++)
+			if (ft3683u_point_v2(ts, i)[2] >> 4 >= FT3658_MAX_TOUCHES)
+				return false;
+
+		for (i = 0; i < count; i++) {
+			const u8 *p = ft3683u_point_v2(ts, i);
+
+			ft3658_report_point(ts, p[2] >> 4, p[0] >> 6,
+					    ((p[0] & 0x0f) << 12) | (p[1] << 4) | (p[4] >> 4),
+					    ((p[2] & 0x0f) << 12) | (p[3] << 4) | (p[4] & 0x0f),
+					    (p[5] >> 1) & 0x7f);
+		}
+		return true;
+	default:
+		dev_warn_ratelimited(&ts->spi->dev, "unknown report format %u\n",
+				     format);
+		return false;
+	}
 }
 
 static irqreturn_t ft3658_irq(int irq, void *dev_id)
 {
 	struct ft3658 *ts = dev_id;
-	const u8 *p;
-	unsigned int count, i;
 	int ret;
 
-	ret = ft3658_read(ts, FT3658_REG_TOUCH_DATA, ts->report, FT3658_REPORT_LEN);
+	ret = ft3658_read(ts, FT3658_REG_TOUCH_DATA, ts->report,
+			  ts->chip->report_len);
 	if (ret) {
 		dev_err_ratelimited(&ts->spi->dev, "report read failed: %d\n", ret);
 		return IRQ_HANDLED;
 	}
 
-	/* report[0] mirrors byte 1 of Google's buffer: [1] is the count */
-	count = ts->report[1] & 0x0f;
-	if (count > FT3658_MAX_TOUCHES)
+	/* a report that isn't valid changes no slot, so it gets no sync */
+	if (!ts->chip->report(ts))
 		return IRQ_HANDLED;
-
-	for (i = 0; i < FT3658_MAX_TOUCHES; i++) {
-		unsigned int event, id, x, y;
-
-		p = &ts->report[2 + i * FT3658_POINT_LEN];
-		id = p[2] >> 4;
-		if (id >= FT3658_MAX_TOUCHES)
-			break;
-
-		event = p[0] >> 6;
-		x = ((p[0] & 0x0f) << 8) | p[1];
-		y = ((p[2] & 0x0f) << 8) | p[3];
-
-		input_mt_slot(ts->input, id);
-		if (event == FT3658_EVENT_DOWN || event == FT3658_EVENT_CONTACT) {
-			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
-			touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
-			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, p[5] >> 1);
-		} else {
-			input_mt_report_slot_inactive(ts->input);
-		}
-	}
 
 	input_mt_sync_frame(ts->input);
 	input_sync(ts->input);
@@ -238,6 +377,9 @@ static int ft3658_probe(struct spi_device *spi)
 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 	if (!ts)
 		return -ENOMEM;
+	ts->chip = spi_get_device_match_data(spi);
+	if (!ts->chip)
+		return -ENODEV;
 	ts->spi = spi;
 	spi_set_drvdata(spi, ts);
 
@@ -272,14 +414,28 @@ static int ft3658_probe(struct spi_device *spi)
 	ret = ft3658_wait_ready(ts);
 	if (ret)
 		return ret;
+	/*
+	 * The FT3683U's firmware comes out of reset with its interrupt off
+	 * (register 0xeb reads 0): it scans, but never raises the line.
+	 */
+	if (ts->chip->irq_off_at_reset) {
+		ret = ft3658_write_reg(ts, FT3658_REG_IRQ_ONOFF, 1);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot turn the interrupt on\n");
+	}
+
 	ft3658_read_reg(ts, FT3658_REG_FW_VER, &fw);
-	dev_info(dev, "FT3658, chip id 0x%02x, firmware 0x%02x\n",
-		 FT3658_CHIP_ID, fw);
+	dev_info(dev, "%s, chip id 0x%02x, firmware 0x%02x\n",
+		 ts->chip->name, FT3658_CHIP_ID, fw);
 
 	ts->input = devm_input_allocate_device(dev);
 	if (!ts->input)
 		return -ENOMEM;
-	ts->input->name = "FocalTech FT3658";
+	ts->input->name = devm_kasprintf(dev, GFP_KERNEL, "FocalTech %s",
+					 ts->chip->name);
+	if (!ts->input->name)
+		return -ENOMEM;
 	ts->input->id.bustype = BUS_SPI;
 
 	input_set_capability(ts->input, EV_ABS, ABS_MT_POSITION_X);
@@ -303,14 +459,30 @@ static int ft3658_probe(struct spi_device *spi)
 	return input_register_device(ts->input);
 }
 
+static const struct ft3658_chip ft3658_chip = {
+	.name = "FT3658",
+	.report_len = FT3658_REPORT_LEN,
+	.report = ft3658_report,
+};
+
+static const struct ft3658_chip ft3683u_chip = {
+	.name = "FT3683U",
+	.chip_id2 = FT3683U_CHIP_ID2,
+	.irq_off_at_reset = true,
+	.report_len = FT3683U_REPORT_LEN,
+	.report = ft3683u_report,
+};
+
 static const struct of_device_id ft3658_of_match[] = {
-	{ .compatible = "focaltech,ft3658" },
+	{ .compatible = "focaltech,ft3658", .data = &ft3658_chip },
+	{ .compatible = "focaltech,ft3683u", .data = &ft3683u_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ft3658_of_match);
 
 static const struct spi_device_id ft3658_spi_ids[] = {
-	{ "ft3658" },
+	{ "ft3658", (kernel_ulong_t)&ft3658_chip },
+	{ "ft3683u", (kernel_ulong_t)&ft3683u_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, ft3658_spi_ids);
@@ -325,5 +497,5 @@ static struct spi_driver ft3658_driver = {
 };
 module_spi_driver(ft3658_driver);
 
-MODULE_DESCRIPTION("FocalTech FT3658 touchscreen driver");
+MODULE_DESCRIPTION("FocalTech FT3658 and FT3683U touchscreen driver");
 MODULE_LICENSE("GPL");

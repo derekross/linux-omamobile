@@ -226,16 +226,16 @@ config DRM_PANEL_GOOGLE_HK3
 	  exposes its brightness as a backlight.
 
 config DRM_PANEL_GOOGLE_TG4C
-	tristate "Google TG4C DSI command mode panel"
+	tristate "Google TG4C and STAEA DSI command mode panels"
 	depends on OF
 	depends on DRM_MIPI_DSI
 	depends on BACKLIGHT_CLASS_DEVICE
 	help
 	  Say Y or M here if you want to enable support for the Google
-	  TG4C 1080x2424 command-mode AMOLED panel, found in the Google
-	  Pixel 9a. The driver takes over the panel the bootloader left
-	  running, switches it between 60 and 120 Hz, puts it to sleep and
-	  exposes its brightness as a backlight.
+	  TG4C and STAEA 1080x2424 command-mode AMOLED panels, found in the
+	  Google Pixel 9a and Pixel 10a. The driver takes over the panel the
+	  bootloader left running, switches it between 60 and 120 Hz, puts it
+	  to sleep and exposes its brightness as a backlight.
 
 config DRM_PANEL_LVDS
 	tristate "Generic LVDS panel driver"

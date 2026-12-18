@@ -4,16 +4,19 @@
 $id: http://devicetree.org/schemas/input/touchscreen/focaltech,ft3658.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: FocalTech FT3658 SPI touch controller
+title: FocalTech FT3658 and FT3683U SPI touch controllers
 
 maintainers:
   - Alejandro Garcia <skipper.pelygro@gmail.com>
 
 description:
-  FocalTech FT3658 capacitive touch controller on SPI, as in the Google
-  Pixel 7. The controller runs its firmware from its own flash and reports
-  up to ten touches. The I2C FocalTech controllers are covered by
-  edt-ft5x06.yaml and are different devices.
+  FocalTech FT3658 and FT3683U capacitive touch controllers on SPI, as in
+  the Google Pixel 7 (FT3658) and Pixel 10a (FT3683U). The controller runs
+  its firmware from its own flash and reports up to ten touches. The
+  FT3683U reports positions in sixteenths of a pixel, so its
+  touchscreen-size-x and -y are sixteen times the panel's. The I2C
+  FocalTech controllers are covered by edt-ft5x06.yaml and are different
+  devices.
 
 allOf:
   - $ref: /schemas/spi/spi-peripheral-props.yaml#
@@ -21,7 +24,9 @@ allOf:
 
 properties:
   compatible:
-    const: focaltech,ft3658
+    enum:
+      - focaltech,ft3658
+      - focaltech,ft3683u
 
   reg:
     maxItems: 1

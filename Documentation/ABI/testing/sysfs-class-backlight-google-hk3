@@ -1,0 +1,35 @@
+What:		/sys/class/backlight/<backlight>/local_hbm_mode
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Lef <me@lefteros.com>
+Description:
+		(RW) Local high brightness mode of the Google HK3 panel
+		(Pixel 8 Pro): a bright circle over the under-display
+		fingerprint sensor, which lights the finger for the sensor.
+		Write 1 to light it and 0 to turn it off; read gives the
+		current state. Writing 1 fails with EPERM if the
+		panel_google_hk3 module parameter allow_lhbm is off, or if
+		the panel is not lit (asleep, display off, brightness 0 or
+		blanked) or the system is suspending. Writing 1 while it is
+		on does not extend the timeout. Writing fails with ENODEV
+		while the driver is being removed, and writing 0 returns
+		the DSI error if the off command fails (the driver retries
+		it). Read gives 1 while the circle may still be lit,
+		including after a failed off command until the bit is
+		cleared. Writing fails with EBUSY while a retry of a failed
+		off command is pending. If the off command still failed
+		after its retries, writing 0 tries to clear the bit again
+		and returns the error if that fails (EAGAIN while the
+		panel is asleep). The circle turns itself off at most
+		local_hbm_max_timeout milliseconds after it was turned on,
+		and when the panel turns off, dims to 0 or sleeps, or the
+		system suspends.
+
+What:		/sys/class/backlight/<backlight>/local_hbm_max_timeout
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Lef <me@lefteros.com>
+Description:
+		(RO) How long, in milliseconds, local high brightness mode
+		stays on at most before the panel driver turns it off by
+		itself.

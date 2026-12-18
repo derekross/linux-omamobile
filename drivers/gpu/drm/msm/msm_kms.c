@@ -18,6 +18,7 @@
 #include "disp/msm_disp_snapshot.h"
 #include "msm_drv.h"
 #include "msm_gem.h"
+#include "msm_gpu.h"
 #include "msm_kms.h"
 #include "msm_mmu.h"
 
@@ -346,6 +347,21 @@ int msm_kms_pm_prepare(struct device *dev)
 
 	if (!priv || !priv->kms)
 		return 0;
+
+	/*
+	 * Flush pending GPU recovery before the atomic disable-all in
+	 * drm_mode_config_helper_suspend(), so a fault-storm recovery
+	 * worker cannot power-cycle GX/CX concurrently with it.  Flush
+	 * retire_work after recover_work, as recovery may queue retire.
+	 */
+	if (priv->gpu_pdev) {
+		struct msm_gpu *gpu = dev_to_gpu(&priv->gpu_pdev->dev);
+
+		if (gpu) {
+			kthread_flush_work(&gpu->recover_work);
+			kthread_flush_work(&gpu->retire_work);
+		}
+	}
 
 	return drm_mode_config_helper_suspend(ddev);
 }

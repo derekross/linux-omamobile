@@ -2657,10 +2657,17 @@ static int wcn36xx_smd_tx_compl_ind(struct wcn36xx *wcn, void *buf, size_t len)
 {
 	struct wcn36xx_hal_tx_compl_ind_msg *rsp = buf;
 
-	if (len != sizeof(*rsp)) {
-		wcn36xx_warn("Bad TX complete indication\n");
+	if (len < sizeof(*rsp)) {
+		dev_warn_once(wcn->dev,
+			      "Bad TX complete indication: len %zu < expected %zu\n",
+			      len, sizeof(*rsp));
 		return -EIO;
 	}
+
+	if (len > sizeof(*rsp))
+		dev_warn_once(wcn->dev,
+			      "TX complete indication longer than expected: len %zu > %zu, using first %zu bytes\n",
+			      len, sizeof(*rsp), sizeof(*rsp));
 
 	wcn36xx_dxe_tx_ack_ind(wcn, rsp->status);
 

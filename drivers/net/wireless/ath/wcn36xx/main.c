@@ -263,6 +263,10 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
 	INIT_LIST_HEAD(&wcn->vif_list);
 	spin_lock_init(&wcn->dxe_lock);
 	spin_lock_init(&wcn->survey_lock);
+	/* Fresh DXE rings: a queues_stopped latch left over from before a
+	 * stop/start cycle (suspend resume) must not leak into this start.
+	 */
+	wcn->queues_stopped = false;
 
 	return 0;
 
@@ -987,6 +991,31 @@ static void wcn36xx_remove_interface(struct ieee80211_hw *hw,
 
 	mutex_lock(&wcn->conf_mutex);
 
+	/*
+	 * Tear down any firmware BSS/peer state that has not already been
+	 * removed. On the non-WoWLAN suspend path remove_interface() is
+	 * followed by drv_stop() (HAL stop) and, on resume, by a fresh
+	 * HAL start + add_interface(); peer/BSS entries left behind in
+	 * the firmware across that cycle make later join/auth attempts
+	 * time out on every BSSID until the module is reloaded (the
+	 * reload only worked because unregister flushed this state).
+	 * delete_bss() is a no-op when bss_index is already invalid and
+	 * sta_list is normally empty here (mac80211 flushed the peers
+	 * on disconnect), so this only acts as a safety net.
+	 */
+	if (vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX ||
+	    !list_empty(&vif_priv->sta_list)) {
+		struct wcn36xx_sta *sta_priv;
+
+		wcn36xx_warn("remove_interface: deleting stale FW BSS/peer state bss_idx=%u\n",
+			     vif_priv->bss_index);
+		list_for_each_entry(sta_priv, &vif_priv->sta_list, list) {
+			if (sta_priv->sta_index != WCN36XX_HAL_STA_INVALID_IDX)
+				wcn36xx_smd_delete_sta(wcn, sta_priv->sta_index);
+		}
+		wcn36xx_smd_delete_bss(wcn, vif);
+	}
+
 	list_del(&vif_priv->list);
 	wcn36xx_smd_delete_sta_self(wcn, vif->addr);
 
@@ -1013,6 +1042,34 @@ static int wcn36xx_add_interface(struct ieee80211_hw *hw,
 
 	mutex_lock(&wcn->conf_mutex);
 
+	/*
+	 * (Re-)adding an interface after a stop/start cycle (non-WoWLAN
+	 * suspend resume goes through drv_stop()/drv_start()) must start
+	 * from the same state as a freshly probed interface. Association,
+	 * power (BMPS), encryption and the firmware DPU signature/indexes
+	 * in the TX BDs (txrx.c) otherwise leak across the cycle from the
+	 * dead firmware session: self_ucast_dpu_sign is only refreshed by
+	 * a successful config_bss, encrypt_type is fed into config_sta,
+	 * and pw_state steers DXE TX. A module reload masked this by
+	 * zeroing the whole allocation.
+	 */
+	if (vif_priv->sta_assoc || vif_priv->is_joining ||
+	    vif_priv->pw_state == WCN36XX_BMPS ||
+	    vif_priv->encrypt_type != WCN36XX_HAL_ED_NONE ||
+	    vif_priv->self_ucast_dpu_sign) {
+		wcn36xx_warn("add_interface: resetting stale vif state from previous FW session\n");
+	}
+	vif_priv->sta_assoc = false;
+	vif_priv->is_joining = false;
+	vif_priv->encrypt_type = WCN36XX_HAL_ED_NONE;
+	vif_priv->pw_state = WCN36XX_FULL_POWER;
+	vif_priv->dtim_period = 0;
+	vif_priv->self_sta_index = WCN36XX_HAL_STA_INVALID_IDX;
+	vif_priv->self_dpu_desc_index = 0;
+	vif_priv->self_ucast_dpu_sign = 0;
+	vif_priv->bmps_fail_ct = 0;
+	vif_priv->ssid.length = 0;
+
 	vif_priv->bss_index = WCN36XX_HAL_BSS_INVALID_IDX;
 	INIT_LIST_HEAD(&vif_priv->sta_list);
 	list_add(&vif_priv->list, &wcn->vif_list);
@@ -1035,6 +1092,20 @@ static int wcn36xx_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mutex_lock(&wcn->conf_mutex);
 
 	spin_lock_init(&sta_priv->ampdu_lock);
+	/* Peer indexes/signatures belong to a firmware session; clear any
+	 * left over from before a stop/start cycle (suspend resume) so TX
+	 * BDs never reference dead firmware entries. They are refreshed
+	 * by config_bss/config_sta when the peer is (re)configured.
+	 */
+	sta_priv->sta_index = WCN36XX_HAL_STA_INVALID_IDX;
+	sta_priv->bss_sta_index = WCN36XX_HAL_STA_INVALID_IDX;
+	sta_priv->dpu_desc_index = 0;
+	sta_priv->bss_dpu_desc_index = 0;
+	sta_priv->ucast_dpu_sign = 0;
+	sta_priv->is_data_encrypted = false;
+	sta_priv->aid = 0;
+	sta_priv->non_agg_frame_ct = 0;
+	memset(sta_priv->ampdu_state, 0, sizeof(sta_priv->ampdu_state));
 	sta_priv->vif = vif_priv;
 	list_add(&sta_priv->list, &vif_priv->sta_list);
 

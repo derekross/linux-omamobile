@@ -135,8 +135,10 @@ int mdp5_pipe_release(struct drm_atomic_commit *s, struct mdp5_hw_pipe *hwpipe)
 
 	new_state = &state->hwpipe;
 
-	if (WARN_ON(!new_state->hwpipe_to_plane[hwpipe->idx]))
-		return -EINVAL;
+	if (!new_state->hwpipe_to_plane[hwpipe->idx]) {
+		DBG("%s: already released in new state\n", hwpipe->name);
+		return 0;
+	}
 
 	DBG("%s: release from plane %s", hwpipe->name,
 		new_state->hwpipe_to_plane[hwpipe->idx]->name);

@@ -8,11 +8,16 @@
 #include "msm8953.dtsi"
 #include "pm8953.dtsi"
 #include "pmi8950.dtsi"
+#include <dt-bindings/input/qcom,spmi-haptics.h>
 #include <dt-bindings/leds/common.h>
 
 /delete-node/ &adsp_fw_mem;
 /delete-node/ &qseecom_mem;
 /delete-node/ &wcnss_fw_mem;
+
+&cont_splash_mem {
+	reg = <0x0 0x90001000 0x0 (1080 * 1920 * 3)>;
+};
 
 / {
 	model = "Xiaomi Mi A1";
@@ -20,6 +25,32 @@
 	chassis-type = "handset";
 	qcom,msm-id = <293 0>;
 	qcom,board-id = <0x1000b 0x00>;
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@90001000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x90001000 0x0 (1920 * 1080 * 3)>;
+
+			width = <1080>;
+			height = <1920>;
+			stride = <(1080 * 3)>;
+			format = "r8g8b8";
+
+			power-domains = <&gcc MDSS_GDSC>;
+
+			clocks = <&gcc GCC_MDSS_AHB_CLK>,
+				 <&gcc GCC_MDSS_AXI_CLK>,
+				 <&gcc GCC_MDSS_VSYNC_CLK>,
+				 <&gcc GCC_MDSS_MDP_CLK>,
+				 <&gcc GCC_MDSS_BYTE0_CLK>,
+				 <&gcc GCC_MDSS_PCLK0_CLK>,
+				 <&gcc GCC_MDSS_ESC0_CLK>;
+		};
+	};
 
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -68,11 +99,113 @@
 		};
 	};
 
+	battery: battery {
+		compatible = "simple-battery";
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	sound {
+		compatible = "qcom,sdm660-sndcard";
+		model = "Xiaomi Mi A1";
+		reg = <0x0 0xc051000 0x0 0x4>, /* mic-iomux: TERT MI2S WS/SCLK */
+		      <0x0 0xc052000 0x0 0x4>; /* quin-iomux: speaker PA */
+		reg-names = "mic-iomux", "quin-iomux";
+		speaker-enable-gpios = <&tlmm 141 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pri_mi2s_active &speaker_pa_default
+			&cdc_pdm_lines_act &cdc_pdm_lines_2_act
+			&cdc_pdm_comp_lines_act>;
+		/* AMIC routes restored (v7): pmic@1 analog codec now binds
+		 * (qcom,pm8953 N_USIDS(2) + analog builtin). MM_DL4 stays
+		 * dropped: no MultiMedia4 frontend link on this card. */
+		audio-routing =
+			"AMIC1", "MIC BIAS External1",
+			"AMIC2", "MIC BIAS Internal2",
+			"AMIC3", "MIC BIAS External1",
+			"MM_DL1", "MultiMedia1 Playback",
+			"MM_DL3", "MultiMedia3 Playback",
+			"MultiMedia2 Capture", "MM_UL2";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Quinary MI2S Playback";
+			cpu {
+				sound-dai = <&q6afedai QUINARY_MI2S_RX>;
+				/* v6: 32-bit slots so sm8250_be_hw_params_fixup
+				 * masks the BE to S32_LE (PipeWire negotiates
+				 * S24_32 -> ALSA S32_LE); with slot_width==0 it
+				 * forced S16_LE while the FE carried S32 samples
+				 * (PipeWire silence, direct S16 audible). */
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-num = <2>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&max98927_codec>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-num = <2>;
+			};
+		};
+
+		primary-mi2s-dai-link {
+			link-name = "Primary MI2S";
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&lpass_codec 0>, <&wcd_codec 0>;
+			};
+		};
+
+		tertiary-mi2s-dai-link {
+			link-name = "Tertiary MI2S";
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&lpass_codec 1>, <&wcd_codec 1>;
+			};
+		};
 	};
 };
 
@@ -128,11 +261,13 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <65 IRQ_TYPE_EDGE_FALLING>;
 
-		pinctrl-names = "default";
-		pinctrl-0 = <&ts_int_default>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&ts_reset_active &ts_int_active>;
+		pinctrl-1 = <&ts_reset_suspend &ts_int_suspend>;
 
 		reset-gpios = <&tlmm 64 GPIO_ACTIVE_LOW>;
 
+		iovcc-supply = <&pm8953_l6>;
 		vcc-supply = <&pm8953_l10>;
 
 		touchscreen-size-x = <1080>;
@@ -149,6 +284,51 @@
 	qcom,num-strings = <2>;
 	qcom,external-pfet;
 	qcom,cabc;
+
+	status = "okay";
+};
+
+&battery {
+	charge-full-design-microamp-hours = <3080000>;
+	constant-charge-current-max-microamp = <1000000>;
+	voltage-min-design-microvolt = <3400000>;
+	/* EvX float is 4380mV on all profiles; mainline sets vfloat
+	 * directly from voltage-max-design-microvolt. */
+	voltage-max-design-microvolt = <4380000>;
+	/* EvX SMB/FG charge termination is 200mA; without this the
+	 * driver leaves the PMIC-reset iterm untouched. */
+	charge-term-current-microamp = <200000>;
+};
+
+&pmi8950_fg {
+	monitored-battery = <&battery>;
+	/* Link restored for =m booting: psy core defers FG registration
+	 * only until smbchg psy registers (udev loads both modules at
+	 * boot), after which FG registers with a valid charger pointer
+	 * and reports status correctly. The -517 storm was a built-in
+	 * (=y) RAM-boot artifact when smbchg could never register. */
+	power-supplies = <&pmi8950_smbcharger>;
+	status = "okay";
+};
+
+&pmi8950_smbcharger {
+	monitored-battery = <&battery>;
+	status = "okay";
+};
+
+/* ERM motor. Play mode/actuator/vmax/rate mirror the EvX vendor
+ * tissot tuning (pmi8950.dtsi base + mi8953/common/haptic.dtsi
+ * override): "direct", actuator-type 1, vmax-mv 3000,
+ * wave-play-rate-us 4165. Mainline-property names differ from
+ * vendor ("vmax-millivolt" not "vmax-mv"). Wave shape/brake
+ * pattern are the EvX base + mainline-tissot values. */
+&pmi8950_haptics {
+	qcom,play-mode = <HAP_PLAY_DIRECT>;
+	qcom,actuator-type = <HAP_TYPE_ERM>;
+	qcom,vmax-millivolt = <3000>;
+	qcom,wave-play-rate-us = <4165>;
+	qcom,wave-shape = <HAP_WAVE_SQUARE>;
+	qcom,brake-pattern = <0x3 0x3 0x0 0x0>;
 
 	status = "okay";
 };
@@ -208,6 +388,7 @@
 		pm8953_l6: l6 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
 		};
 
 		pm8953_l7: l7 {
@@ -228,6 +409,7 @@
 		pm8953_l10:l10 {
 			regulator-min-microvolt = <2850000>;
 			regulator-max-microvolt = <2850000>;
+			regulator-always-on;
 		};
 
 		pm8953_l11: l11 {
@@ -272,6 +454,12 @@
 	};
 };
 
+&q6afedai {
+	dai@127 {
+		qcom,sd-lines = <0 1>;
+	};
+};
+
 &sdhc_1 {
 	vmmc-supply = <&pm8953_l8>;
 	vqmmc-supply = <&pm8953_l5>;
@@ -295,6 +483,30 @@
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <16 4>, <135 4>;
 
+	pri_mi2s_active: pri-mi2s-active-state {
+		clk-pins {
+			pins = "gpio88", "gpio91", "gpio93", "gpio94", "gpio95";
+			function = "pri_mi2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio92";
+			function = "pri_mi2s_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	speaker_pa_default: speaker-pa-default-state {
+		pins = "gpio141";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
 	gpio_hall_sensor_default: gpio-hall-sensor-state {
 		pins = "gpio44";
 		function = "gpio";
@@ -302,11 +514,47 @@
 		bias-pull-up;
 	};
 
-	ts_int_default: ts-int-default-state {
+	ts_int_active: ts-int-active-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_int_suspend: ts-int-suspend-state {
 		pins = "gpio65";
 		function = "gpio";
 		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <8>;
 		bias-pull-up;
+	};
+
+	ts_reset_suspend: ts-reset-suspend-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	pmx_mdss_default: pmx-mdss-default-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+		output-high;
+	};
+
+	pmx_mdss_sleep: pmx-mdss-sleep-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 };
 
@@ -318,10 +566,114 @@
 };
 
 &usb3 {
+	/* No extcon on the glue node (safe variant): DWC3 must probe
+	 * immediately in initramfs (no deferred-probe boot race).
+	 * Replug detection is handled by the SMBCHG usbin-uv IRQ +
+	 * APSD rerun (proven on device). */
 	status = "okay";
 };
 
 &usb3_dwc3 {
 	/delete-property/ usb-role-switch;
+	/* omamobile: keep peripheral (RAM-boot gadget/SSH): no
+	 * dual-role switching, no vbus-supply (not consumed by the
+	 * qcom glue/core in this tree) and no usb-psy-name (DWC3
+	 * vbus_draw(0) on disconnect would otherwise suspend the USB
+	 * charge path via ICL=0). */
 	dr_mode = "peripheral";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/msm8953/xiaomi/tissot/a506_zap.mdt";
+};
+
+&ibb {
+	qcom,discharge-resistor-kohms = <32>;
+};
+
+&lab {
+	qcom,soft-start-us = <800>;
+};
+
+&lpass {
+	firmware-name = "qcom/msm8953/xiaomi/tissot/adsp.mdt";
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8953_s3>;
+	vddio-supply = <&pm8953_l6>;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "xiaomi,tissot-panel";
+		reg = <0>;
+
+		backlight = <&pmi8950_wled>;
+		reset-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&pmx_mdss_default>;
+		pinctrl-1 = <&pmx_mdss_sleep>;
+
+		vsp-supply = <&lab>;
+		vsn-supply = <&ibb>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vddio-supply = <&pm8953_l6>;
+	vcca-supply = <&pm8953_l3>;
+	status = "okay";
+};
+
+&wcnss {
+	vddpx-supply = <&pm8953_l5>;
+	firmware-name = "qcom/msm8953/xiaomi/tissot/wcnss.mdt";
+	status = "okay";
+};
+
+&wcd_codec {
+	qcom,gnd-jack-type-normally-open;
+	qcom,hphl-jack-type-normally-open;
+	qcom,mbhc-vthreshold-high = <91 259 488 488 488>;
+	qcom,mbhc-vthreshold-low = <91 259 488 488 488>;
+	qcom,micbias1-ext-cap;
+	qcom,micbias-lvl = <2800>;
+
+	vdd-cdc-io-supply = <&pm8953_l5>;
+	vdd-cdc-tx-rx-cx-supply = <&pm8953_s4>;
+	vdd-micbias-supply = <&pm8953_l13>;
+
+	status = "okay";
+};
+
+&wcnss_iris {
+	compatible = "qcom,wcn3680";
+
+	vddxo-supply = <&pm8953_l7>;
+	vddrfa-supply = <&pm8953_l19>;
+	vddpa-supply = <&pm8953_l9>;
+	vdddig-supply = <&pm8953_l5>;
+
+	status = "okay";
 };

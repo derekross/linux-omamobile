@@ -271,6 +271,8 @@
 };
 
 &usbdrd31_phy {
+	compatible = "google,gs201-lynx-usb31drd-phy",
+		     "google,gs201-usb31drd-phy";
 	status = "okay";
 };
 

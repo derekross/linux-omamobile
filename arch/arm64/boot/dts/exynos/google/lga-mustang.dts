@@ -194,3 +194,7 @@
 		};
 	};
 };
+
+&trusty {
+	status = "okay";
+};

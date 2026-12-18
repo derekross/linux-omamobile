@@ -9,6 +9,7 @@
 #include "pvr_gem.h"
 #include "pvr_hwrt.h"
 #include "pvr_job.h"
+#include "pvr_laguna.h"
 #include "pvr_mmu.h"
 #include "pvr_power.h"
 #include "pvr_rogue_defs.h"
@@ -466,6 +467,10 @@ pvr_dev_query_quirks_get(struct pvr_device *pvr_dev,
 	static const u32 umd_quirks[] = {
 		48545,
 		51764,
+		65104,
+		69700,
+		74812,
+		77899,
 	};
 	struct drm_pvr_dev_query_quirks query;
 	u32 out[ARRAY_SIZE(umd_quirks_musthave) + ARRAY_SIZE(umd_quirks)];
@@ -1492,7 +1497,16 @@ static const struct pvr_device_data pvr_device_data_pwrseq = {
 	.pwr_ops = &pvr_power_sequence_ops_pwrseq,
 };
 
+static const struct pvr_device_data pvr_device_data_laguna = {
+	.pwr_ops = &pvr_power_sequence_ops_laguna,
+	.is_laguna = true,
+};
+
 static const struct of_device_id dt_match[] = {
+	{
+		.compatible = "google,lga-gpu",
+		.data = &pvr_device_data_laguna,
+	},
 	{
 		.compatible = "thead,th1520-gpu",
 		.data = &pvr_device_data_pwrseq,
@@ -1516,6 +1530,7 @@ static const struct of_device_id dt_match[] = {
 MODULE_DEVICE_TABLE(of, dt_match);
 
 static const struct dev_pm_ops pvr_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(pvr_power_device_suspend, pvr_power_device_resume, pvr_power_device_idle)
 };
 

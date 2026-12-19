@@ -36,16 +36,16 @@ properties:
 
   reg-names:
     items:
-      - const: base
-      - const: bl
-      - const: bm
-      - const: br
-      - const: bl1
-      - const: br1
-      - const: lm
-      - const: lt
-      - const: rm
-      - const: rt
+      - const: gpio
+      - const: iocfg_bl
+      - const: iocfg_bm
+      - const: iocfg_br
+      - const: iocfg_bl1
+      - const: iocfg_br1
+      - const: iocfg_lm
+      - const: iocfg_lt
+      - const: iocfg_rm
+      - const: iocfg_rt
       - const: eint-e
       - const: eint-s
       - const: eint-w
@@ -99,7 +99,7 @@ patternProperties:
             description:
               Integer array, represents gpio pin number and mux setting.
               Supported pin number and mux are defined as macros in
-              arch/arm64/boot/dts/mediatek/mt8196-pinfunc.h for this SoC.
+              arch/arm64/boot/dts/mediatek/mt6878-pinfunc.h for this SoC.
 
           drive-strength:
             enum: [2, 4, 6, 8, 10, 12, 14, 16]
@@ -149,6 +149,7 @@ patternProperties:
 required:
   - compatible
   - reg
+  - reg-names
   - interrupts
   - interrupt-controller
   - '#interrupt-cells'
@@ -182,12 +183,13 @@ examples:
               <0x11de0000 0x1000>,
               <0x11e60000 0x1000>,
               <0x1c01e000 0x1000>;
-        reg-names = "base", "bl", "bm", "br", "bl1", "br1",
-                    "lm", "lt", "rm", "rt", "eint-e", "eint-s",
+        reg-names = "gpio", "iocfg_bl", "iocfg_bm", "iocfg_br",
+                    "iocfg_bl1", "iocfg_br1", "iocfg_lm", "iocfg_lt",
+                    "iocfg_rm", "iocfg_rt", "eint-e", "eint-s",
                     "eint-w", "eint-c";
         gpio-controller;
         #gpio-cells = <2>;
-        gpio-ranges = <&pio 0 0 220>;
+        gpio-ranges = <&pio 0 0 196>;
         interrupt-controller;
         interrupts = <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
         #interrupt-cells = <2>;

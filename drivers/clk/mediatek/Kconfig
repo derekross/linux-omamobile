@@ -373,6 +373,18 @@ config COMMON_CLK_MT6797_VENCSYS
 	help
 	  This driver supports MediaTek MT6797 vencsys clocks.
 
+config COMMON_CLK_MT6878
+	tristate "Clock driver for MediaTek MT6878"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	select REGMAP_MMIO
+	default ARCH_MEDIATEK
+	help
+	  This driver supports the MediaTek MT6878 basic clock controllers:
+	  APMIXEDSYS PLLs, TOPCKGEN dividers and muxes, PERICFG_AO,
+	  IMP_IIC_WRAP and UFSCFG_AO/PDN clock gates. It provides the
+	  clocks needed by UART, I2C, UFS and other peripherals.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

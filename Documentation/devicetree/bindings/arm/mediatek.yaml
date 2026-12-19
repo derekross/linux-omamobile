@@ -72,6 +72,10 @@ properties:
               - archermind,mt6797-x20-dev
               - mediatek,mt6797-evb
           - const: mediatek,mt6797
+      - description: Motorola Edge 2025 (XT2519V)
+        items:
+          - const: motorola,oulu
+          - const: mediatek,mt6878
       - items:
           - enum:
               - bananapi,bpi-r64

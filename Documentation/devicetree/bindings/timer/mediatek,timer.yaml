@@ -41,6 +41,7 @@ properties:
       - items:
           - enum:
               - mediatek,mt7629-timer
+              - mediatek,mt6878-timer
               - mediatek,mt8183-timer
               - mediatek,mt8186-timer
               - mediatek,mt8188-timer

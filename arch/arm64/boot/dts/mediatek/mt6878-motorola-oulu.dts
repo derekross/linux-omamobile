@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) device tree source
+ */
+
+/dts-v1/;
+
+#include "mt6878.dtsi"
+
+/ {
+	model = "Motorola Edge 2025 (XT2519V)";
+	compatible = "motorola,oulu", "mediatek,mt6878";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused pd_ignore_unused panic=10";
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * Placeholder matching the stock base DTB: 1 GiB at 0x40000000.
+	 * The bootloader is expected to fix up the real DRAM size (the
+	 * device reports 8 GiB); confirm /proc/meminfo on first boot.
+	 */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+};
+
+&pio {
+	uart0_pins: uart0-pins {
+		pins-tx-rx {
+			pinmux = <PINMUX_GPIO48__FUNC_UTXD0>,
+				 <PINMUX_GPIO49__FUNC_URXD0>;
+		};
+	};
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins>;
+	status = "okay";
+};

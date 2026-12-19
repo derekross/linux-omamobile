@@ -786,6 +786,19 @@ config CHARGER_MT6375
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6375-charger".
 
+config BATTERY_MT6375
+	tristate "MediaTek MT6375 Fuel Gauge Driver"
+	depends on MFD_MT6375
+	depends on IIO
+	help
+	  Say Y here to enable the fuel gauge of the MediaTek MT6375 SubPMIC.
+	  It reports the battery voltage, current, temperature and, using the
+	  open-circuit-voltage table of the monitored-battery node, the state
+	  of charge through the power_supply framework.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375-gauge".
+
 config CHARGER_QCOM_SMBB
 	tristate "Qualcomm Switch-Mode Battery Charger and Boost"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST

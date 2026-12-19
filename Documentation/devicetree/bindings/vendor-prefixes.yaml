@@ -1773,6 +1773,8 @@ patternProperties:
     description: Tronfy
   "^tronsmart,.*":
     description: Tronsmart
+  "^trustonic,.*":
+    description: Trustonic Limited
   "^truly,.*":
     description: Truly Semiconductors Limited
   "^tsd,.*":

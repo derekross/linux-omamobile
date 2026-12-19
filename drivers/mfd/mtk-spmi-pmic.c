@@ -14,7 +14,6 @@
 #include <linux/gfp.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
-#include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/mfd/mt63x3_spmi/registers.h>
@@ -32,7 +31,8 @@
 #define MTK_SPMI_PMIC_RCS_IRQ_DONE	0x41b
 
 /**
- * struct mtk_spmi_pmic_irq_group - Group of interrupts in SPMI PMIC
+ * struct mtk_spmi_pmic_irq_grp - Group of interrupts in SPMI PMIC
+ * @hwirq_base:   First PMIC-internal hwirq of this group
  * @num_int_regs: Number of registers for this group of interrupts
  * @con_reg:      PMIC Interrupt Group Control 0 register
  * @sta_reg:      PMIC Interrupt Group Status 0 register
@@ -201,7 +201,9 @@ static int mtk_spmi_pmic_irq_alloc(struct irq_domain *d, unsigned int virq,
 		irq_set_lockdep_class(virq, &mtk_spmi_pmic_irq_lock_class,
 				      &mtk_spmi_pmic_irq_request_class);
 		irq_domain_set_info(d, virq, hwirq, &mtk_spmi_pmic_irq_chip,
-				    pmic, handle_level_irq, NULL, NULL);
+				    pmic, handle_simple_irq, NULL, NULL);
+		irq_set_parent(virq, pmic->irq);
+		irq_set_nested_thread(virq, true);
 	}
 
 	return 0;
@@ -236,6 +238,7 @@ static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 		saved_status = status;
 		do {
 			irq_hw_number_t hwirq;
+			unsigned int virq;
 			u8 bit = __ffs(status);
 
 			/* Each register has 8 bits: this is the first IRQ of this group */
@@ -249,7 +252,9 @@ static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 
 			status &= ~BIT(bit);
 
-			generic_handle_domain_irq_safe(pmic->dom, hwirq);
+			virq = irq_find_mapping(pmic->dom, hwirq);
+			if (virq)
+				handle_nested_irq(virq);
 		} while (status);
 
 		/* Clear the interrupts by writing the previous status */
@@ -259,17 +264,13 @@ static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 	return 0;
 }
 
-static void mtk_spmi_pmic_handle_chained_irq(struct irq_desc *desc)
+static irqreturn_t mtk_spmi_pmic_irq_thread(int irq, void *data)
 {
-	struct mtk_spmi_pmic *pmic = irq_desc_get_handler_data(desc);
+	struct mtk_spmi_pmic *pmic = data;
 	const struct mtk_spmi_pmic_variant *variant = pmic->variant;
-	struct irq_chip *chip = irq_desc_get_chip(desc);
 	struct regmap *regmap = pmic->regmap;
-	bool irq_handled = false;
 	int i, ret;
 	u32 val;
-
-	chained_irq_enter(chip, desc);
 
 	/* If irq_grp_reg is present there are multiple IRQ groups */
 	if (variant->irq_grp_reg > 0) {
@@ -291,15 +292,9 @@ static void mtk_spmi_pmic_handle_chained_irq(struct irq_desc *desc)
 		const struct mtk_spmi_pmic_irq_grp *irq_grp = &variant->pmic_irq[i];
 		u8 group_bit = BIT(irq_grp->group_num);
 
-		if (val & group_bit) {
-			ret = mtk_spmi_pmic_handle_group_irq(pmic, i);
-			if (ret == 0)
-				irq_handled = true;
-		}
+		if (val & group_bit)
+			mtk_spmi_pmic_handle_group_irq(pmic, i);
 	}
-
-	if (!irq_handled)
-		handle_bad_irq(desc);
 
 rcs_done:
 	/* The RCS flag has to be cleared even if the IRQ was not handled. */
@@ -307,14 +302,13 @@ rcs_done:
 	if (ret)
 		dev_warn(pmic->dev, "Could not clear RCS flag!\n");
 
-	chained_irq_exit(chip, desc);
+	return IRQ_HANDLED;
 }
 
 static void mtk_spmi_pmic_irq_remove(void *data)
 {
 	struct mtk_spmi_pmic *pmic = (struct mtk_spmi_pmic *)data;
 
-	irq_set_chained_handler_and_data(pmic->irq, NULL, NULL);
 	irq_domain_remove(pmic->dom);
 }
 
@@ -360,7 +354,11 @@ static int mtk_spmi_pmic_irq_init(struct device *dev, struct regmap *regmap,
 		}
 	}
 
-	irq_set_chained_handler_and_data(pmic->irq, mtk_spmi_pmic_handle_chained_irq, pmic);
+	ret = devm_request_threaded_irq(dev, pmic->irq, NULL,
+					mtk_spmi_pmic_irq_thread,
+					IRQF_ONESHOT, dev_name(dev), pmic);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot request SPMI PMIC IRQ\n");
 
 	/*
 	 * The PMIC sends no further RCS until the previous one is acked, and

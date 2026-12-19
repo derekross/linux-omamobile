@@ -14,7 +14,6 @@
 
 #include <linux/interrupt.h>
 #include <linux/irq.h>
-#include <linux/irqchip/chained_irq.h>
 #include <linux/irqdomain.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -99,7 +98,9 @@ static int mt6685_irq_map(struct irq_domain *d, unsigned int virq,
 	struct mt6685 *mt = d->host_data;
 
 	irq_set_chip_data(virq, mt);
-	irq_set_chip_and_handler(virq, &mt6685_irq_chip, handle_level_irq);
+	irq_set_chip_and_handler(virq, &mt6685_irq_chip, handle_simple_irq);
+	irq_set_parent(virq, mt->irq);
+	irq_set_nested_thread(virq, true);
 	irq_set_noprobe(virq);
 
 	return 0;
@@ -110,15 +111,12 @@ static const struct irq_domain_ops mt6685_irq_domain_ops = {
 	.xlate	= irq_domain_xlate_twocell,
 };
 
-static void mt6685_handle_chained_irq(struct irq_desc *desc)
+static irqreturn_t mt6685_irq_thread(int irq, void *data)
 {
-	struct mt6685 *mt = irq_desc_get_handler_data(desc);
-	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct mt6685 *mt = data;
 	unsigned long status;
 	unsigned int val;
 	int bit;
-
-	chained_irq_enter(chip, desc);
 
 	if (regmap_read(mt->regmap, MT6685_SCK_TOP_INT_STATUS0, &val))
 		val = 0;
@@ -129,8 +127,12 @@ static void mt6685_handle_chained_irq(struct irq_desc *desc)
 	 */
 	if (val) {
 		status = val;
-		for_each_set_bit(bit, &status, MT6685_NR_INT)
-			generic_handle_domain_irq_safe(mt->domain, bit);
+		for_each_set_bit(bit, &status, MT6685_NR_INT) {
+			unsigned int virq = irq_find_mapping(mt->domain, bit);
+
+			if (virq)
+				handle_nested_irq(virq);
+		}
 		/* Write 1 to clear the serviced sources. */
 		regmap_write(mt->regmap, MT6685_SCK_TOP_INT_STATUS0, val);
 	}
@@ -138,14 +140,13 @@ static void mt6685_handle_chained_irq(struct irq_desc *desc)
 	/* Release the SPMI RCS flag so the PMIC can raise the next interrupt. */
 	regmap_write(mt->regmap, MT6685_RCS_IRQ_DONE, 1);
 
-	chained_irq_exit(chip, desc);
+	return IRQ_HANDLED;
 }
 
 static void mt6685_irq_remove(void *data)
 {
 	struct mt6685 *mt = data;
 
-	irq_set_chained_handler_and_data(mt->irq, NULL, NULL);
 	irq_domain_remove(mt->domain);
 }
 
@@ -171,7 +172,10 @@ static int mt6685_irq_init(struct mt6685 *mt)
 	regmap_write(mt->regmap, MT6685_SCK_TOP_INT_CON0, 0);
 	regmap_write(mt->regmap, MT6685_SCK_TOP_INT_STATUS0, GENMASK(7, 0));
 
-	irq_set_chained_handler_and_data(mt->irq, mt6685_handle_chained_irq, mt);
+	ret = devm_request_threaded_irq(dev, mt->irq, NULL, mt6685_irq_thread,
+					IRQF_ONESHOT, dev_name(dev), mt);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to request SPMI IRQ\n");
 
 	/* The bootloader may have left an RCS pending: release it now. */
 	regmap_write(mt->regmap, MT6685_RCS_IRQ_DONE, 1);

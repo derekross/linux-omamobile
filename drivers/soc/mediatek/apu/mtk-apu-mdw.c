@@ -298,7 +298,8 @@ struct mtk_apu_mdw_mem {
 	struct dma_buf *dbuf;
 	void *vaddr;
 	dma_addr_t dma_addr;
-	size_t size;
+	size_t size;		/* user-requested logical size */
+	size_t alloc_size;	/* PAGE_ALIGN(size): coherent DMA/dma-buf backing */
 	u32 type;
 	u64 flags;
 	u64 device_va;
@@ -410,7 +411,7 @@ mdw_dmabuf_map(struct dma_buf_attachment *attach,
 		return ERR_PTR(-ENOMEM);
 	}
 	sg_dma_address(sgt->sgl) = mem->dma_addr;
-	sg_dma_len(sgt->sgl) = mem->size;
+	sg_dma_len(sgt->sgl) = mem->alloc_size;
 	return sgt;
 }
 
@@ -430,7 +431,7 @@ static int mdw_dmabuf_mmap(struct dma_buf *dbuf, struct vm_area_struct *vma)
 		return -EINVAL;
 
 	return dma_mmap_coherent(mem->apu->dev, vma, mem->vaddr,
-				 mem->dma_addr, mem->size);
+				 mem->dma_addr, mem->alloc_size);
 }
 
 static void mdw_dmabuf_release(struct dma_buf *dbuf)
@@ -444,7 +445,7 @@ static void mdw_dmabuf_release(struct dma_buf *dbuf)
 	list_del(&mem->node);
 	mutex_unlock(&mem->apu->mdw.mem_lock);
 
-	dma_free_coherent(mem->apu->dev, mem->size, mem->vaddr,
+	dma_free_coherent(mem->apu->dev, mem->alloc_size, mem->vaddr,
 			  mem->dma_addr);
 	kfree(mem);
 }
@@ -495,7 +496,7 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 	dma_addr_t dma_addr;
 	u64 flags;
 	u32 type;
-	size_t size, align;
+	size_t size, alloc_size, align;
 	int fd, ret;
 
 	if (copy_from_user(&args, uarg, sizeof(args)))
@@ -517,8 +518,13 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 		return -EINVAL;
 	if (align < PAGE_SIZE)
 		align = PAGE_SIZE;
-	size = PAGE_ALIGN(size);
 
+	/*
+	 * Keep the user-visible logical size for command-buffer/exec-info
+	 * size validation (vendor mdw_mem semantics), and use a separate
+	 * PAGE_ALIGN()d size only for the coherent DMA/dma-buf backing.
+	 */
+	alloc_size = PAGE_ALIGN(size);
 	mem = kzalloc_obj(*mem);
 	if (!mem)
 		return -ENOMEM;
@@ -526,15 +532,16 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 	flags = args.in.alloc.flags;
 	mem->apu = apu;
 	mem->size = size;
+	mem->alloc_size = alloc_size;
 	mem->type = type;
 	mem->flags = flags;
-	mem->vaddr = dma_alloc_coherent(apu->dev, size, &mem->dma_addr,
-					GFP_KERNEL);
+	mem->vaddr = dma_alloc_coherent(apu->dev, mem->alloc_size,
+					&mem->dma_addr, GFP_KERNEL);
 	if (!mem->vaddr) {
 		kfree(mem);
 		return -ENOMEM;
 	}
-	memset(mem->vaddr, 0, size);
+	memset(mem->vaddr, 0, mem->alloc_size);
 	dma_addr = mem->dma_addr;
 	if (dma_addr > U32_MAX) {
 		dev_warn(apu->dev,
@@ -543,7 +550,7 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 	}
 
 	exp_info.ops = &mdw_dmabuf_ops;
-	exp_info.size = size;
+	exp_info.size = mem->alloc_size;
 	exp_info.flags = O_RDWR | O_CLOEXEC;
 	exp_info.priv = mem;
 	dbuf = dma_buf_export(&exp_info);
@@ -573,13 +580,14 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 		return -EFAULT;
 	}
 	dev_dbg(apu->dev,
-		"mdw mem alloc handle=%d type=%u size=%zu dma=0x%llx flags=0x%llx\n",
-		fd, type, size, (u64)dma_addr, flags);
+		"mdw mem alloc handle=%d type=%u size=%zu alloc=%zu dma=0x%llx flags=0x%llx\n",
+		fd, type, size, alloc_size, (u64)dma_addr, flags);
 	dma_buf_fd_install(dbuf, fd);
 	return 0;
 
 err_free:
-	dma_free_coherent(apu->dev, size, mem->vaddr, mem->dma_addr);
+	dma_free_coherent(apu->dev, mem->alloc_size, mem->vaddr,
+			  mem->dma_addr);
 	kfree(mem);
 	return ret;
 }
@@ -598,7 +606,8 @@ static int mdw_mem_map_ioctl(struct mtk_apu_dev *apu, union mdw_mem_args *args)
 	if (!mem)
 		return -EINVAL;
 
-	if (size && size != mem->size) {
+	/* Accept both the logical size and the page-aligned dma-buf size. */
+	if (size && size != mem->size && size != mem->alloc_size) {
 		dma_buf_put(dbuf);
 		return -EINVAL;
 	}
@@ -661,7 +670,7 @@ static int mdw_mem_flush_ioctl(struct mtk_apu_dev *apu,
 	mem = mdw_mem_from_handle(apu, handle, &dbuf);
 	if (!mem)
 		return -EINVAL;
-	if (offset > mem->size || size > mem->size - offset) {
+	if (offset > mem->alloc_size || size > mem->alloc_size - offset) {
 		dma_buf_put(dbuf);
 		return -EINVAL;
 	}
@@ -1111,6 +1120,7 @@ static struct mdw_cmd_ctx *mdw_cmd_ctx_alloc(struct mtk_apu_dev *apu,
 				goto err_inval;
 			ctx->refs[total].dbuf = dbuf;
 			ctx->refs[total].mem = mem;
+			/* Logical size: page padding is in mem->alloc_size. */
 			if (mem->size != cb->size)
 				goto err_inval;
 			if (mem->dma_addr > U32_MAX)
@@ -1124,6 +1134,7 @@ static struct mdw_cmd_ctx *mdw_cmd_ctx_alloc(struct mtk_apu_dev *apu,
 		goto err_inval;
 	ctx->exec_size = sizeof(struct mdw_cmd_exec_info) +
 			 ctx->num_sc * sizeof(struct mdw_subcmd_exec_info);
+	/* Logical size: page padding is in exec_mem->alloc_size. */
 	if (ctx->exec_mem->size != ctx->exec_size)
 		goto err_inval;
 	if (ctx->exec_mem->dma_addr > U32_MAX)
@@ -1638,6 +1649,7 @@ int mtk_apu_mdw_run_single(struct mtk_apu_dev *apu, u32 dev_type,
 		.apu = apu,
 		.dma_addr = device_va,
 		.size = size,
+		.alloc_size = size,
 		.device_va = device_va,
 		.type = MDW_MEM_TYPE_MAIN,
 	};
@@ -1662,6 +1674,7 @@ int mtk_apu_mdw_run_single(struct mtk_apu_dev *apu, u32 dev_type,
 		return -EINVAL;
 
 	exec_mem.size = exec_size;
+	exec_mem.alloc_size = exec_size;
 	exec_mem.vaddr = dma_alloc_coherent(apu->dev, exec_size,
 					    &exec_mem.dma_addr, GFP_KERNEL);
 	if (!exec_mem.vaddr)
@@ -1858,7 +1871,7 @@ void mtk_apu_mdw_remove(struct mtk_apu_dev *apu)
 		list_del(&mem->node);
 		/* Any still-open dma-buf fd must not touch freed memory. */
 		mem->dbuf->priv = NULL;
-		dma_free_coherent(apu->dev, mem->size, mem->vaddr,
+		dma_free_coherent(apu->dev, mem->alloc_size, mem->vaddr,
 				  mem->dma_addr);
 		kfree(mem);
 	}

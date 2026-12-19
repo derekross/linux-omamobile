@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Moto Edge 2025 (oulu, XT2519V) connectivity subsystem: connsys, WiFi,
+ * Bluetooth and GNSS, with the MT6637 A-die (CONNAC2).
+ *
+ * Hardware description derived from the stock oulu DT/DTBO
+ * (Motorola kernel-kernel_device_modules-6.1, GPL-2.0, commit
+ * e247395aa6017b7c7ed19ab7d3ffaa107075e9f2, mt6878.dts and
+ * mt6878-oulu-common-overlay.dtsi) and the MT6878 Plinius mainline port
+ * (karagos01/linux plinius, GPL-2.0-only).
+ *
+ * All four nodes are disabled: enable them only through a bring-up overlay
+ * after the prerequisites below are met.
+ *
+ * Prerequisites / verified facts vs placeholders:
+ * - Consys requires the MT6878 CONN power domain (spm label, CONN id 1),
+ *   the connsys driver, the topckgen syscon, and the MT6363/MT6369 supply
+ *   labels (vrfio18, vcn13, vcn33-1, vcn33-2, vant18) from the board DTS.
+ * - The stock oulu DT leaves emi-addr = <0>; LK allocates the connsys and
+ *   WiFi WFDMA mblocks at boot and patches the DT. The two reserved-memory
+ *   regions below use the MT6878 Plinius layout as PLACEHOLDERS and MUST
+ *   be replaced with oulu's live values (stock /proc/device-tree or
+ *   /proc/iomem, or the LK [connsys] size=... log) before enabling any
+ *   node. Never enable with unverified addresses: the firmware writes to
+ *   them.
+ * - External FEM/ANT_SEL configuration (stock connfem node: parts table,
+ *   hwid GPIOs 131/132/92, ANT_SEL pins 33-43/189-192) has no mainline
+ *   driver and is not described here; see device/oulu/ports/conn.md.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+#include "mt6878-pinfunc.h"
+
+/ {
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* PLACEHOLDER: verify oulu's connsys EMI base/size first */
+		consys_emi: consys-emi@87e00000 {
+			reg = <0x0 0x87e00000 0x0 0xd00000>;
+			no-map;
+		};
+
+		/* PLACEHOLDER: verify oulu's WiFi WFDMA restricted DMA pool */
+		wifi_dma: wifi-dma@88b00000 {
+			compatible = "restricted-dma-pool";
+			reg = <0x0 0x88b00000 0x0 0x1400000>;
+		};
+	};
+
+	consys: connsys@18000000 {
+		compatible = "mediatek,mt6878-connsys";
+		reg = <0x0 0x18000000 0x0 0x80000>,
+		      <0x0 0x1c00d000 0x0 0x1000>;
+		reg-names = "conn", "srclken-rc";
+		memory-region = <&consys_emi>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+		mediatek,topckgen = <&topckgen>;
+		pinctrl-names = "default", "sleep", "adie-cfg";
+		pinctrl-0 = <&conn_pins_default>;
+		pinctrl-1 = <&conn_pins_sleep>;
+		pinctrl-2 = <&conn_pins_adie_cfg>;
+		vrfio18-supply = <&mt6363_vrfio18>;
+		vcn13-supply = <&mt6363_vcn13>;
+		vcn33-1-supply = <&mt6369_vcn33_1>;
+		vcn33-2-supply = <&mt6369_vcn33_2>;
+		vant18-supply = <&mt6369_vant18>;
+		status = "disabled";
+	};
+
+	wifi: wifi@18000000 {
+		compatible = "mediatek,mt6878-wifi";
+		reg = <0x0 0x18000000 0x0 0x700000>;
+		interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
+		memory-region = <&wifi_dma>;
+		mediatek,connsys = <&consys>;
+		status = "disabled";
+	};
+
+	bluetooth: bluetooth@18800000 {
+		compatible = "mediatek,mt6878-bluetooth";
+		reg = <0x0 0x18000000 0x0 0x61000>,
+		      <0x0 0x18800000 0x0 0x21000>;
+		reg-names = "conn", "bgf";
+		interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,connsys = <&consys>;
+		/*
+		 * The firmware has no valid BD address of its own; add
+		 * local-bd-address = [..] from the phone's own stock
+		 * nvdata/APCFG/APRDEB/BT_Addr in a per-device overlay. Never
+		 * commit a real address here.
+		 */
+		status = "disabled";
+	};
+
+	gnss: gps@18c00000 {
+		compatible = "mediatek,mt6878-gps";
+		reg = <0x0 0x18c00000 0x0 0x100000>,
+		      <0x0 0x18000000 0x0 0x100000>;
+		reg-names = "conn_gps", "conn_infra";
+		/* link0 data/nodata/mcub, link1 data/nodata/mcub, dma */
+		interrupts = <GIC_SPI 379 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 380 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 381 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 382 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 383 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 129 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,connsys = <&consys>;
+		/* Stock uses GPIO143/144 as external L1/L5 eLNA enables. */
+		pinctrl-names = "default";
+		pinctrl-0 = <&gps_elna_pins>;
+		status = "disabled";
+	};
+};
+
+&pio {
+	conn_pins_default: conn-default-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO173__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO174__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO175__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO176__FUNC_CONN_HRST_B>,
+				 <PINMUX_GPIO177__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO178__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO179__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO180__FUNC_CONN_WF_CTRL2>,
+				 <PINMUX_GPIO181__FUNC_CONN_WF_CTRL3>,
+				 <PINMUX_GPIO182__FUNC_CONN_WF_CTRL4>;
+			drive-strength = <4>;
+		};
+	};
+
+	/* CONN_WF_CTRL2 low selects a 26 MHz clock while the A-die is set up */
+	conn_pins_adie_cfg: conn-adie-cfg-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO173__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO174__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO175__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO176__FUNC_CONN_HRST_B>,
+				 <PINMUX_GPIO177__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO178__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO179__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO181__FUNC_CONN_WF_CTRL3>,
+				 <PINMUX_GPIO182__FUNC_CONN_WF_CTRL4>;
+			drive-strength = <4>;
+		};
+
+		pins-clk-sel {
+			pinmux = <PINMUX_GPIO180__FUNC_GPIO180>;
+			output-low;
+		};
+	};
+
+	conn_pins_sleep: conn-sleep-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_GPIO172>,
+				 <PINMUX_GPIO173__FUNC_GPIO173>,
+				 <PINMUX_GPIO174__FUNC_GPIO174>,
+				 <PINMUX_GPIO175__FUNC_GPIO175>,
+				 <PINMUX_GPIO176__FUNC_GPIO176>,
+				 <PINMUX_GPIO177__FUNC_GPIO177>,
+				 <PINMUX_GPIO178__FUNC_GPIO178>,
+				 <PINMUX_GPIO179__FUNC_GPIO179>,
+				 <PINMUX_GPIO180__FUNC_GPIO180>,
+				 <PINMUX_GPIO181__FUNC_GPIO181>,
+				 <PINMUX_GPIO182__FUNC_GPIO182>;
+		};
+	};
+
+	/* External GPS L1/L5 eLNA enables, held high while GPS is bound */
+	gps_elna_pins: gps-elna-pins {
+		pins-elna {
+			pinmux = <PINMUX_GPIO143__FUNC_GPIO143>,
+				 <PINMUX_GPIO144__FUNC_GPIO144>;
+			output-high;
+		};
+	};
+};

@@ -8,3 +8,6 @@ mtk-seninf-y := mtk_cam-seninf-drv.o \
 
 obj-$(CONFIG_VIDEO_MTK_ISP7X_SENINF) += mtk-seninf.o
 
+mtk-camsv-y := mtk_cam-sv.o
+
+obj-$(CONFIG_VIDEO_MTK_ISP7X_CAMSV) += mtk-camsv.o

@@ -122,7 +122,7 @@ struct gfp {
 	struct regulator *vdd;
 	struct sock *nl_sk;
 	u32 nl_portid;		/* 0: nobody listening */
-	u32 netlink_proto;
+	u8 netlink_proto;
 	struct mutex lock;	/* users, irq_enabled, powered */
 	unsigned int users;
 	bool irq_enabled;
@@ -283,7 +283,7 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct gfp *gfp = container_of(file->private_data, struct gfp, misc);
 	void __user *uarg = (void __user *)arg;
-	u32 proto = gfp->netlink_proto;
+	u8 proto = gfp->netlink_proto;
 	struct gfp_chip_info info;
 	struct gfp_key key;
 	long ret = 0;
@@ -294,6 +294,7 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	mutex_lock(&gfp->lock);
 	switch (cmd) {
 	case GF_IOC_INIT:
+		/* Stock ABI: _IOR('g', 0, u8); the HAL passes a 1-byte buffer. */
 		if (copy_to_user(uarg, &proto, sizeof(proto)))
 			ret = -EFAULT;
 		break;
@@ -321,13 +322,20 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		dev_info(gfp->dev, "chip: vendor 0x%02x mode 0x%02x op 0x%02x\n",
 			 info.vendor_id, info.mode, info.operation);
 		break;
+	case GF_IOC_GET_FW_INFO: {
+		/* Stock ABI: _IOR('g', 11, u8), returns one zero byte. */
+		u8 fw_info = 0;
+
+		if (copy_to_user(uarg, &fw_info, sizeof(fw_info)))
+			ret = -EFAULT;
+		break;
+	}
 	case GF_IOC_EXIT:
 	case GF_IOC_ENABLE_SPI_CLK:	/* the secure world owns the SPI clock */
 	case GF_IOC_DISABLE_SPI_CLK:
 	case GF_IOC_ENABLE_POWER:	/* power follows open/close */
 	case GF_IOC_DISABLE_POWER:
 	case GF_IOC_ENTER_SLEEP_MODE:
-	case GF_IOC_GET_FW_INFO:
 	case GF_IOC_REMOVE:
 	case GF_IOC_NAV_EVENT:		/* no navigation gestures on UDFPS */
 		break;

@@ -55,10 +55,14 @@ properties:
   interrupts:
     description:
       Key press and release interrupts for PMICs that expose them on the
-      keys node rather than on the key subnodes, as MT6363 does.
+      keys node rather than on the key subnodes, as MT6363 does (3-cell
+      specifiers from the parent PMIC interrupt controller).
+    minItems: 1
     maxItems: 4
 
   interrupt-names:
+    minItems: 1
+    maxItems: 4
     items:
       enum: [powerkey, homekey, powerkey_r, homekey_r]
 
@@ -71,20 +75,6 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     default: 0
     maximum: 2
-
-  interrupts:
-    description:
-      On SPMI PMICs (e.g. MT6363) the key press and release interrupts are
-      described on the key controller node itself, using the 3-cell
-      interrupt specifier of the parent PMIC interrupt controller.
-    minItems: 1
-    maxItems: 4
-
-  interrupt-names:
-    minItems: 1
-    maxItems: 4
-    items:
-      enum: [powerkey, powerkey_r, homekey, homekey_r]
 
 patternProperties:
   "^((power|home)|(key-[a-z0-9-]+|[a-z0-9-]+-key))$":

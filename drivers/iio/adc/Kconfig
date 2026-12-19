@@ -1200,7 +1200,7 @@ config MEDIATEK_MT6323_AUXADC
 
 config MEDIATEK_MT6359_AUXADC
 	tristate "MediaTek MT6359 PMIC AUXADC driver"
-	depends on MFD_MT6397
+	depends on MFD_MT6397 || MFD_MTK_SPMI_PMIC || COMPILE_TEST
 	help
 	  Say yes here to enable support for MediaTek MT6357, MT6358 and
 	  MT6359 PMICs Auxiliary ADC.

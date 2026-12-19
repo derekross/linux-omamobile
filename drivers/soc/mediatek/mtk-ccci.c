@@ -37,6 +37,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/byteorder/generic.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
@@ -57,6 +58,7 @@
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/random.h>
+#include <linux/regulator/consumer.h>
 #include <linux/skbuff.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
@@ -75,9 +77,13 @@
 #define  MD_CHECK_FLAG			2
 #define  MD_CHECK_DONE			3
 #define  MD_BOOT_STATUS			4
+#define MD_CLOCK_REQUEST		5
+#define  CLK_WAKEUP_AP_SRC		3
+#define  CLK_GET_SLEEP_MODE		4
 #define MD_FLIGHT_MODE_SET		7
 #define CCIF_CLK_REQUEST		14
 #define CCIF_CLK_RELEASE		15
+#define MD_BOOT_STATUS_OK		0x544300f1
 
 /*
  * DVFSRC: the modem's vcore/DDR requests go through it; the stock kernel
@@ -104,14 +110,19 @@
 
 #define CCIF_CH_SRAM			15
 /* exception handshake */
+#define CCIF_CH_CCB_WAKEUP		7
 #define CCIF_D2H_EX_INIT		16
 #define CCIF_D2H_EX_INIT_DONE		17
 #define CCIF_D2H_EX_CLEARQ_DONE		18
 #define CCIF_D2H_EX_ALLQ_RESET		19
-#define CCIF_H2D_EX_ACK			16
-#define CCIF_H2D_EX_CLEARQ_ACK		17
+#define CCIF_D2H_PEER_WAKEUP		20
+#define CCIF_D2H_SEQ_ERROR		21
+/* MediaTek downstream exception handshake replies (H2D channels) */
+#define CCIF_H2D_EX_ACK			17
+#define CCIF_H2D_EX_CLEARQ_ACK		18
 #define CCIF_H2D_FORCE_ASSERT		21
 #define CCIF_NUM_QUEUES			16
+#define CCIF_MAX_CH			24
 
 /* MD power domain (SPM), bus protection and clock mode */
 #define SPM_MD_PWR_CON			0xe00
@@ -260,7 +271,10 @@ static const struct ccci_bus_prot md_bus_prot[] = {
 #define MD_EX				4
 #define MD_EX_REC_OK			6
 #define MD_EX_PASS			8
+#define MD_DRV_VER_ERROR		5
 #define CCCI_CTRL_MAGIC			0xffffffff
+#define MD_EX_CHK_ID			0x45584350	/* "EXCP" */
+#define MD_EX_REC_OK_CHK_ID		0x45524543	/* "EREC" */
 
 /* Shared memory users */
 #define SMEM_RAW_CCB_CTRL		4
@@ -530,6 +544,8 @@ enum md_state {
 	MD_STATE_WAIT_HS2,
 	MD_STATE_READY,
 	MD_STATE_EXCEPTION,
+	MD_STATE_STOPPED,
+	MD_STATE_FAILED,
 };
 
 static const char * const md_state_names[] = {
@@ -538,6 +554,8 @@ static const char * const md_state_names[] = {
 	[MD_STATE_WAIT_HS2] = "wait_hs2",
 	[MD_STATE_READY] = "ready",
 	[MD_STATE_EXCEPTION] = "exception",
+	[MD_STATE_STOPPED] = "stopped",
+	[MD_STATE_FAILED] = "failed",
 };
 
 struct mtk_ccci;
@@ -655,14 +673,31 @@ struct mtk_ccci {
 	u32 ccism_size;
 	u32 ccism_exp_size;
 
+	struct regulator *supply[3];
+	struct clk_bulk_data *clks;
+	int num_clks;
+	bool clks_on;
+
 	int irq;
 	int irq_exp;
+	int irq_wdt;
 	bool irqs_on;
+	bool wdt_on;
 	bool dvfsrc_started;
 	struct work_struct rx_work;
+	struct work_struct recovery_work;
 	unsigned long pending_ch;
+	bool wdt_fired;
+	bool exception;
+	bool ee_pass;
+	bool ee_rec_ok;
+	bool ccif_clk_held;
+	bool modem_powered;
+	bool lk_modem_gone;
+	u32 boot_status[2];
+	u32 last_rx_size;
 
-	struct mutex lock;		/* held during a start */
+	struct mutex lock;		/* held during a start/stop */
 	enum md_state state;
 	wait_queue_head_t state_wq;
 	u32 last_rx_len;
@@ -671,6 +706,9 @@ struct mtk_ccci {
 
 	struct ccci_port ports[ARRAY_SIZE(ccci_port_cfg)];
 };
+
+static void ccci_dpmaif_stop(struct mtk_ccci *ccci);
+static void ccci_recovery_work(struct work_struct *work);
 
 static void ccci_set_state(struct mtk_ccci *ccci, enum md_state state)
 {
@@ -1706,6 +1744,18 @@ static void ccci_handle_hs1(struct mtk_ccci *ccci)
 	ccci_send_runtime_data(ccci);
 }
 
+static void ccci_send_control_msg(struct mtk_ccci *ccci, u32 msg, u32 reserved)
+{
+	struct ccci_header hdr = {
+		.data = { cpu_to_le32(CCCI_CTRL_MAGIC), cpu_to_le32(msg) },
+		.channel = cpu_to_le16(CCCI_CONTROL_TX),
+		.reserved = cpu_to_le32(reserved),
+	};
+
+	if (ccci_send(ccci, 0, &hdr, NULL, 0, false))
+		dev_warn(ccci->dev, "control reply %#x send failed\n", msg);
+}
+
 static void ccci_handle_control(struct mtk_ccci *ccci, struct ccci_header *hdr)
 {
 	u32 msg = le32_to_cpu(hdr->data[1]);
@@ -1723,15 +1773,37 @@ static void ccci_handle_control(struct mtk_ccci *ccci, struct ccci_header *hdr)
 		}
 		return;
 	case MD_EX:
-	case MD_EX_REC_OK:
-	case MD_EX_PASS:
-		dev_err(ccci->dev, "modem exception (%u, %#x)\n", msg,
-			le32_to_cpu(hdr->reserved));
-		if (msg == MD_EX_REC_OK)
-			print_hex_dump(KERN_ERR, "md ex: ", DUMP_PREFIX_OFFSET, 16, 1,
-				       hdr + 1, min_t(u32, ccci->last_rx_len -
-						      sizeof(*hdr), 1024), true);
+		if (le32_to_cpu(hdr->reserved) != MD_EX_CHK_ID)
+			goto unknown;
+		dev_err(ccci->dev, "modem exception request\n");
+		ccci->exception = true;
 		ccci_set_state(ccci, MD_STATE_EXCEPTION);
+		/* acknowledge the exception handshake with MD_EX */
+		ccci_send_control_msg(ccci, MD_EX, MD_EX_CHK_ID);
+		schedule_work(&ccci->recovery_work);
+		return;
+	case MD_EX_REC_OK:
+		if (le32_to_cpu(hdr->reserved) != MD_EX_REC_OK_CHK_ID)
+			goto unknown;
+		dev_err(ccci->dev, "modem exception record (%u bytes)\n",
+			ccci->last_rx_len);
+		if (ccci->last_rx_len > sizeof(*hdr))
+			print_hex_dump(KERN_ERR, "md ex: ", DUMP_PREFIX_OFFSET,
+				       16, 1, hdr + 1,
+				       min_t(u32, ccci->last_rx_len -
+					     sizeof(*hdr), 1024), true);
+		ccci->ee_rec_ok = true;
+		return;
+	case MD_EX_PASS:
+		dev_err(ccci->dev, "modem exception pass\n");
+		ccci->ee_pass = true;
+		wake_up_all(&ccci->state_wq);
+		return;
+	case MD_DRV_VER_ERROR:
+		dev_err(ccci->dev, "AP/MD driver version mismatch\n");
+		ccci->exception = true;
+		ccci_set_state(ccci, MD_STATE_EXCEPTION);
+		schedule_work(&ccci->recovery_work);
 		return;
 	}
 
@@ -1804,6 +1876,8 @@ static void ccci_rx_queue(struct mtk_ccci *ccci, int qno)
 	struct sk_buff *skb;
 	int len, budget = 64;
 
+	if (!ring->ctl || !readl(&ring->ctl->rx_length))
+		return;
 	while (budget--) {
 		len = ccci_ring_peek(ring);
 		if (len == -EAGAIN)
@@ -1831,11 +1905,16 @@ static void ccci_rx_work(struct work_struct *work)
 
 	if (test_and_clear_bit(CCIF_D2H_EX_INIT, &ccci->pending_ch)) {
 		dev_err(ccci->dev, "modem exception, handshaking\n");
+		ccci->exception = true;
 		ccci_set_state(ccci, MD_STATE_EXCEPTION);
 		ccci_ccif_kick(ccci, CCIF_H2D_EX_ACK);
+		schedule_work(&ccci->recovery_work);
 	}
 	if (test_and_clear_bit(CCIF_D2H_EX_CLEARQ_DONE, &ccci->pending_ch)) {
+		dev_info(ccci->dev, "exception queues cleared\n");
 		for (i = 0; i < CCIF_NUM_QUEUES; i++) {
+			if (!ccci->exp_ring[i].ctl)
+				continue;
 			writel(0, &ccci->exp_ring[i].ctl->rx_read);
 			writel(0, &ccci->exp_ring[i].ctl->rx_write);
 			writel(0, &ccci->exp_ring[i].ctl->tx_read);
@@ -1844,14 +1923,21 @@ static void ccci_rx_work(struct work_struct *work)
 		ccci->rings = ccci->exp_ring;
 		ccci_ccif_kick(ccci, CCIF_H2D_EX_CLEARQ_ACK);
 	}
-	clear_bit(CCIF_D2H_EX_INIT_DONE, &ccci->pending_ch);
-	clear_bit(CCIF_D2H_EX_ALLQ_RESET, &ccci->pending_ch);
+	if (test_and_clear_bit(CCIF_D2H_EX_INIT_DONE, &ccci->pending_ch))
+		dev_info(ccci->dev, "exception init done\n");
+	if (test_and_clear_bit(CCIF_D2H_EX_ALLQ_RESET, &ccci->pending_ch))
+		dev_info(ccci->dev, "exception all queues reset\n");
+	if (test_and_clear_bit(CCIF_D2H_PEER_WAKEUP, &ccci->pending_ch))
+		dev_info(ccci->dev, "modem peer wakeup\n");
+	if (test_and_clear_bit(CCIF_D2H_SEQ_ERROR, &ccci->pending_ch))
+		dev_warn(ccci->dev, "modem reported a sequence error\n");
 
 	if (test_and_clear_bit(CCIF_CH_SRAM, &ccci->pending_ch))
 		ccci_handle_hs1(ccci);
 
 	for (i = 0; i < CCIF_NUM_QUEUES; i++)
-		if (i != CCIF_CH_SRAM && test_and_clear_bit(i, &ccci->pending_ch))
+		if (i != CCIF_CH_SRAM && i != CCIF_CH_CCB_WAKEUP &&
+		    test_and_clear_bit(i, &ccci->pending_ch))
 			ccci_rx_queue(ccci, i);
 }
 
@@ -1883,6 +1969,19 @@ static irqreturn_t ccci_ccif_exp_irq(int irq, void *data)
 		set_bit(i, &ccci->pending_ch);
 	queue_work(system_highpri_wq, &ccci->rx_work);
 
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t ccci_wdt_irq(int irq, void *data)
+{
+	struct mtk_ccci *ccci = data;
+
+	if (READ_ONCE(ccci->wdt_fired))
+		return IRQ_HANDLED;
+	ccci->wdt_fired = true;
+	ccci->exception = true;
+	dev_err(ccci->dev, "modem watchdog interrupt\n");
+	schedule_work(&ccci->recovery_work);
 	return IRQ_HANDLED;
 }
 
@@ -2678,7 +2777,56 @@ static void ccci_dpmaif_start(struct mtk_ccci *ccci)
 		napi_enable(&ccci->napi);
 		enable_irq(ccci->irq_dpmaif);
 		ccci->dpmaif_up = true;
+		for (i = 0; i < CCMNI_NUM; i++)
+			if (ccci->ccmni[i])
+				netif_carrier_on(ccci->ccmni[i]);
 	}
+}
+
+static void ccci_dpmaif_stop(struct mtk_ccci *ccci)
+{
+	unsigned long flags;
+	u32 val;
+	int i;
+
+	if (!ccci->dpmaif_up)
+		return;
+
+	disable_irq(ccci->irq_dpmaif);
+	napi_disable(&ccci->napi);
+	spin_lock_irqsave(&ccci->tx_lock, flags);
+	ccci->dpmaif_up = false;
+	for (i = 0; i < DPMAIF_DRB_CNT; i++) {
+		if (!ccci->drb_skb[i].skb)
+			continue;
+		dma_unmap_single(ccci->dev, ccci->drb_skb[i].dma,
+				 ccci->drb_skb[i].len, DMA_TO_DEVICE);
+		dev_kfree_skb_any(ccci->drb_skb[i].skb);
+		ccci->drb_skb[i].skb = NULL;
+	}
+	ccci->drb_wr = ccci->drb_rel = 0;
+	spin_unlock_irqrestore(&ccci->tx_lock, flags);
+	dev_kfree_skb_any(ccci->rx_skb);
+	ccci->rx_skb = NULL;
+	ccci->rx_channel = CCMNI_NUM;
+	ccci->rx_drop = false;
+
+	for (i = 0; i < CCMNI_NUM; i++) {
+		if (!ccci->ccmni[i])
+			continue;
+		netif_stop_queue(ccci->ccmni[i]);
+		netif_carrier_off(ccci->ccmni[i]);
+	}
+
+	/* quiesce and reset the block while the modem is being stopped */
+	val = readl(ccci->dpmaif_ao + INFRA_AO_DPMAIF_CTRL);
+	writel(val & ~DPMAIF_IP_BUSY_EN, ccci->dpmaif_ao + INFRA_AO_DPMAIF_CTRL);
+	writel(INFRACFG_DPMAIF_PD_RST, ccci->infracfg + INFRACFG_RST_SET);
+	writel(DPMAIF_AO_RST, ccci->dpmaif_ao + INFRA_AO_DPMAIF_RST_SET);
+	udelay(100);
+	writel(DPMAIF_AO_RST, ccci->dpmaif_ao + INFRA_AO_DPMAIF_RST_CLR);
+	writel(INFRACFG_DPMAIF_PD_RST, ccci->infracfg + INFRACFG_RST_CLR);
+	dev_info(ccci->dev, "DPMAIF down\n");
 }
 
 static int ccci_net_init(struct mtk_ccci *ccci)
@@ -2756,6 +2904,60 @@ static void ccci_net_exit(struct mtk_ccci *ccci)
 		}
 }
 
+static const char * const ccci_supply_names[] = {
+	"md-vmodem", "md-vsram", "md-vdigrf",
+};
+
+/* same rails/voltages the downstream power-on sets before releasing MD */
+static const int ccci_supply_uv[] = { 800000, 800000, 700000 };
+
+static void ccci_supplies_set(struct mtk_ccci *ccci)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ccci->supply); i++) {
+		struct regulator *reg = ccci->supply[i];
+		int uv, ret;
+
+		if (!reg)
+			continue;
+		uv = regulator_get_voltage(reg);
+		if (uv == ccci_supply_uv[i])
+			continue;
+		ret = regulator_set_voltage(reg, ccci_supply_uv[i],
+					    ccci_supply_uv[i]);
+		if (!ret)
+			ret = regulator_sync_voltage(reg);
+		if (ret)
+			dev_warn(ccci->dev,
+				 "%s: setting %d uV failed: %d (was %d)\n",
+				 ccci_supply_names[i], ccci_supply_uv[i], ret,
+				 uv);
+		else
+			dev_info(ccci->dev, "%s: %d -> %d uV\n",
+				 ccci_supply_names[i], uv,
+				 ccci_supply_uv[i]);
+	}
+}
+
+static void ccci_clocks(struct mtk_ccci *ccci, bool on)
+{
+	int ret;
+
+	if (!ccci->num_clks || ccci->clks_on == on)
+		return;
+	if (on) {
+		ret = clk_bulk_prepare_enable(ccci->num_clks, ccci->clks);
+		if (ret) {
+			dev_err(ccci->dev, "clocks on failed: %d\n", ret);
+			return;
+		}
+	} else {
+		clk_bulk_disable_unprepare(ccci->num_clks, ccci->clks);
+	}
+	ccci->clks_on = on;
+}
+
 static int ccci_md_power_off(struct mtk_ccci *ccci)
 {
 	struct arm_smccc_res res;
@@ -2792,6 +2994,8 @@ static int ccci_md_power_off(struct mtk_ccci *ccci)
 	val = readl(ccci->topckgen + TOPCKGEN_MD_CLK_MODE);
 	writel(val | MD_CLK_MODE_OFF, ccci->topckgen + TOPCKGEN_MD_CLK_MODE);
 
+	ccci->modem_powered = false;
+	ccci->lk_modem_gone = true;
 	return 0;
 }
 
@@ -2800,6 +3004,8 @@ static int ccci_md_power_on(struct mtk_ccci *ccci)
 	struct arm_smccc_res res;
 	u32 val;
 	int i, ret;
+
+	ccci_supplies_set(ccci);
 
 	val = readl(ccci->topckgen + TOPCKGEN_MD_CLK_MODE);
 	writel(val & ~MD_CLK_MODE_OFF, ccci->topckgen + TOPCKGEN_MD_CLK_MODE);
@@ -2830,6 +3036,7 @@ static int ccci_md_power_on(struct mtk_ccci *ccci)
 		}
 	}
 
+	ccci->modem_powered = true;
 	return 0;
 }
 
@@ -2847,23 +3054,94 @@ static void ccci_irqs(struct mtk_ccci *ccci, bool on)
 	ccci->irqs_on = on;
 }
 
+static void ccci_wdt_irq_enable(struct mtk_ccci *ccci, bool on)
+{
+	if (ccci->irq_wdt <= 0 || ccci->wdt_on == on)
+		return;
+	if (on) {
+		ccci->wdt_fired = false;
+		enable_irq(ccci->irq_wdt);
+	} else {
+		disable_irq(ccci->irq_wdt);
+	}
+	ccci->wdt_on = on;
+}
+
+static int ccci_stop_locked(struct mtk_ccci *ccci)
+{
+	struct arm_smccc_res res;
+	int ret = 0;
+
+	ccci_irqs(ccci, false);
+	ccci_wdt_irq_enable(ccci, false);
+	cancel_work_sync(&ccci->rx_work);
+	ccci_dpmaif_stop(ccci);
+	if (ccci->modem_powered)
+		ret = ccci_md_power_off(ccci);
+	ccci_clocks(ccci, false);
+	if (ccci->ccif_clk_held) {
+		ccci_smc(CCIF_CLK_RELEASE, 0, &res);
+		ccci->ccif_clk_held = false;
+	}
+	ccci_set_state(ccci, ret ? MD_STATE_FAILED : MD_STATE_STOPPED);
+	return ret;
+}
+
+static void ccci_recovery_work(struct work_struct *work)
+{
+	struct mtk_ccci *ccci = container_of(work, struct mtk_ccci,
+					     recovery_work);
+	int ret;
+
+	mutex_lock(&ccci->lock);
+	if (ccci->state == MD_STATE_OFF || ccci->state == MD_STATE_STOPPED ||
+	    ccci->state == MD_STATE_FAILED)
+		goto out;
+	ccci_set_state(ccci, MD_STATE_EXCEPTION);
+	dev_err(ccci->dev, "recovering from modem %s\n",
+		ccci->wdt_fired ? "watchdog" : "exception");
+	if (!ccci->wdt_fired)
+		wait_event_timeout(ccci->state_wq,
+				   READ_ONCE(ccci->ee_pass) ||
+				   READ_ONCE(ccci->wdt_fired),
+				   msecs_to_jiffies(3000));
+	ret = ccci_stop_locked(ccci);
+	dev_err(ccci->dev, "modem stopped after exception%s\n",
+		ret ? " with power-off errors" : "");
+out:
+	mutex_unlock(&ccci->lock);
+}
+
 static int ccci_start(struct mtk_ccci *ccci)
 {
 	struct arm_smccc_res res;
-	unsigned long rom;
+	unsigned long rom = ~0UL;
+	bool first;
 	int i, ret;
 
-	/* one start at a time; a running modem gets power cycled */
 	if (!mutex_trylock(&ccci->lock))
 		return -EBUSY;
 	ccci_irqs(ccci, false);
-	flush_work(&ccci->rx_work);
+	ccci_wdt_irq_enable(ccci, false);
+	cancel_work_sync(&ccci->rx_work);
+	ccci_dpmaif_stop(ccci);
+	if (ccci->modem_powered) {
+		ret = ccci_md_power_off(ccci);
+		if (ret)
+			goto fail;
+	}
+	first = !ccci->lk_modem_gone;
+	ccci->wdt_fired = false;
+	ccci->exception = false;
+	ccci->ee_pass = false;
+	ccci->ee_rec_ok = false;
+	ccci->last_rx_size = 0;
 
+	ccci_clocks(ccci, true);
 	ret = ccci_rings_setup(ccci);
 	if (ret) {
 		dev_err(ccci->dev, "ring setup failed: %d\n", ret);
-		ret = -EINVAL;
-		goto out;
+		goto fail;
 	}
 
 	if (!ccci->dvfsrc_started) {
@@ -2877,33 +3155,53 @@ static int ccci_start(struct mtk_ccci *ccci)
 	}
 
 	ccci_smc(CCIF_CLK_REQUEST, 0, &res);
+	ccci->ccif_clk_held = true;
 	ccci_clear_smem(ccci);
 	ccci_ccif_reset(ccci);
 	ccci_set_state(ccci, MD_STATE_WAIT_HS1);
 	ccci_irqs(ccci, true);
+	ccci_wdt_irq_enable(ccci, true);
 
-	/* the bootloader has powered the modem; wait for its boot ROM */
-	for (i = 0; i < 100; i++) {
-		rom = ccci_smc(MD_POWER_CONFIG, MD_CHECK_DONE, &res);
-		if (!rom)
-			break;
-		msleep(20);
+	/* the bootloader powered the modem; wait for its boot ROM */
+	if (first) {
+		for (i = 0; i < 100; i++) {
+			rom = ccci_smc(MD_POWER_CONFIG, MD_CHECK_DONE, &res);
+			if (!rom)
+				break;
+			msleep(20);
+		}
+		ccci_smc(MD_POWER_CONFIG, MD_CHECK_FLAG, &res);
+		dev_info(ccci->dev, "boot ROM %s, flags %lx %lx %lx %lx\n",
+			 rom ? "failed" : "passed", res.a0, res.a1, res.a2, res.a3);
+		ccci_smc(MD_POWER_CONFIG, MD_BOOT_STATUS, &res);
+		dev_info(ccci->dev, "boot status %lx %lx %lx\n", res.a0, res.a1,
+			res.a2);
+		if (rom)
+			dev_warn(ccci->dev, "boot ROM check timed out\n");
+		ccci->modem_powered = true;
 	}
-	ccci_smc(MD_POWER_CONFIG, MD_CHECK_FLAG, &res);
-	dev_info(ccci->dev, "boot ROM %s, flags %lx %lx %lx %lx\n",
-		 rom ? "failed" : "passed", res.a0, res.a1, res.a2, res.a3);
-	ccci_smc(MD_POWER_CONFIG, MD_BOOT_STATUS, &res);
-	dev_info(ccci->dev, "boot status %lx %lx %lx\n", res.a0, res.a1, res.a2);
 
 	/* power cycle it as the downstream driver does on the first start */
-	if (ccci_md_power_off(ccci) || ccci_md_power_on(ccci)) {
+	if (first) {
+		if (ccci_md_power_off(ccci) || ccci_md_power_on(ccci)) {
+			ccci_set_state(ccci, MD_STATE_EXCEPTION);
+			ret = -EIO;
+			goto fail;
+		}
+	} else if (ccci_md_power_on(ccci)) {
 		ccci_set_state(ccci, MD_STATE_EXCEPTION);
 		ret = -EIO;
-		goto out;
+		goto fail;
 	}
 	ccci_smc(MD_POWER_CONFIG, MD_KERNEL_BOOT_UP, &res);
 	dev_info(ccci->dev, "released the modem: %lx %lx %lx %lx\n",
 		 res.a0, res.a1, res.a2, res.a3);
+	ccci_smc(MD_POWER_CONFIG, MD_BOOT_STATUS, &res);
+	ccci->boot_status[0] = res.a0;
+	ccci->boot_status[1] = res.a1;
+	if (res.a0 && res.a0 != MD_BOOT_STATUS_OK)
+		dev_warn(ccci->dev, "unexpected boot status %#x (expected %#x)\n",
+			 ccci->boot_status[0], MD_BOOT_STATUS_OK);
 
 	/* the data path, set up as downstream does once the modem runs */
 	if (ccci_dpmaif_init(ccci))
@@ -2911,23 +3209,43 @@ static int ccci_start(struct mtk_ccci *ccci)
 	else
 		ccci_dpmaif_start(ccci);
 
-	if (!wait_event_timeout(ccci->state_wq, ccci->state != MD_STATE_WAIT_HS1,
+	if (!wait_event_timeout(ccci->state_wq,
+				ccci->state != MD_STATE_WAIT_HS1,
 				30 * HZ)) {
 		dev_err(ccci->dev, "no handshake from the modem\n");
 		ccci_smc(MD_POWER_CONFIG, MD_BOOT_STATUS, &res);
 		dev_err(ccci->dev, "boot status %lx %lx %lx\n", res.a0, res.a1,
 			res.a2);
-		ccci_irqs(ccci, false);
-		ccci_set_state(ccci, MD_STATE_OFF);
 		ret = -ETIMEDOUT;
-		goto out;
+		goto fail;
 	}
 	/* the modem loads its NVRAM through the FS channel before HS2 */
-	wait_event_timeout(ccci->state_wq, ccci->state != MD_STATE_WAIT_HS2,
-			   120 * HZ);
+	wait_event_timeout(ccci->state_wq,
+			   ccci->state != MD_STATE_WAIT_HS2,
+			   ccci->exception ? 0 : 120 * HZ);
 	ret = ccci->state == MD_STATE_READY ? 0 : -EIO;
-out:
+	if (ret)
+		goto fail;
 	ccci_smc(CCIF_CLK_RELEASE, 0, &res);
+	ccci->ccif_clk_held = false;
+	goto out;
+
+fail:
+	ccci_irqs(ccci, false);
+	ccci_wdt_irq_enable(ccci, false);
+	ccci_dpmaif_stop(ccci);
+	if (ccci->modem_powered)
+		ccci_md_power_off(ccci);
+	ccci_clocks(ccci, false);
+	if (ccci->ccif_clk_held) {
+		ccci_smc(CCIF_CLK_RELEASE, 0, &res);
+		ccci->ccif_clk_held = false;
+	}
+	if (ccci->state != MD_STATE_EXCEPTION)
+		ccci_set_state(ccci, ret == -EIO &&
+			       ccci->state == MD_STATE_EXCEPTION ?
+			       MD_STATE_EXCEPTION : MD_STATE_FAILED);
+out:
 	mutex_unlock(&ccci->lock);
 	return ret;
 }
@@ -2949,6 +3267,13 @@ static ssize_t state_store(struct device *dev, struct device_attribute *attr,
 	if (sysfs_streq(buf, "assert")) {
 		ccci_ccif_kick(ccci, CCIF_H2D_FORCE_ASSERT);
 		return count;
+	}
+	if (sysfs_streq(buf, "stop")) {
+		if (!mutex_trylock(&ccci->lock))
+			return -EBUSY;
+		ret = ccci_stop_locked(ccci);
+		mutex_unlock(&ccci->lock);
+		return ret ? ret : count;
 	}
 	if (!sysfs_streq(buf, "start"))
 		return -EINVAL;
@@ -3276,7 +3601,27 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	mutex_init(&ccci->lock);
 	init_waitqueue_head(&ccci->state_wq);
 	INIT_WORK(&ccci->rx_work, ccci_rx_work);
+	INIT_WORK(&ccci->recovery_work, ccci_recovery_work);
 	platform_set_drvdata(pdev, ccci);
+
+	for (i = 0; i < ARRAY_SIZE(ccci->supply); i++) {
+		struct regulator *reg;
+
+		reg = devm_regulator_get_optional(dev, ccci_supply_names[i]);
+		if (IS_ERR(reg)) {
+			if (PTR_ERR(reg) != -ENODEV)
+				return dev_err_probe(dev, PTR_ERR(reg),
+						     "%s supply\n",
+						     ccci_supply_names[i]);
+			reg = NULL;
+		}
+		ccci->supply[i] = reg;
+	}
+
+	ret = devm_clk_bulk_get_all(dev, &ccci->clks);
+	if (ret < 0 && ret != -ENODEV && ret != -ENOENT)
+		return dev_err_probe(dev, ret, "failed to get clocks\n");
+	ccci->num_clks = ret > 0 ? ret : 0;
 
 	ccci->ap_ccif = devm_platform_ioremap_resource_byname(pdev, "ap-ccif");
 	if (IS_ERR(ccci->ap_ccif))
@@ -3358,6 +3703,18 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 			       IRQF_NO_AUTOEN, "dpmaif", ccci);
 	if (ret)
 		return ret;
+
+	ccci->irq_wdt = platform_get_irq_byname_optional(pdev, "wdt");
+	if (ccci->irq_wdt == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (ccci->irq_wdt > 0) {
+		ret = devm_request_irq(dev, ccci->irq_wdt, ccci_wdt_irq,
+				       IRQF_NO_AUTOEN, "ccci-md-wdt", ccci);
+		if (ret)
+			return ret;
+	} else {
+		ccci->irq_wdt = 0;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(ccci->ports); i++) {
 		struct ccci_port *port = &ccci->ports[i];

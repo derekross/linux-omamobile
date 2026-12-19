@@ -60,6 +60,10 @@ properties:
     type: object
     $ref: /schemas/input/mediatek,pmic-keys.yaml#
 
+  regulators:
+    type: object
+    $ref: /schemas/regulator/mediatek,mt6369-regulator.yaml#
+
 patternProperties:
   "^adc@[0-9a-f]+$":
     type: object
@@ -68,10 +72,6 @@ patternProperties:
   "^regulators@[0-9a-f]+$":
     type: object
     $ref: /schemas/regulator/mediatek,mt6363-regulator.yaml#
-
-  "^regulators$":
-    type: object
-    $ref: /schemas/regulator/mediatek,mt6369-regulator.yaml#
 
 allOf:
   - if:

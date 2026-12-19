@@ -38,6 +38,10 @@
 #define MT6878_TOP_AXI_PROT_EN_PERISYS_0_AUDIO		BIT(6)
 #define MT6878_TOP_AXI_PROT_EN_PERISYS_0_SSUSB		BIT(7)
 #define MT6878_TOP_AXI_PROT_EN_MMSYS_0_DISP		(BIT(18) | GENMASK(1, 0))
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_0_VDE0		BIT(20)
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_1_VDE0		BIT(13)
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_0_VEN0		BIT(12)
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_1_VEN0		BIT(12)
 #define MT6878_TOP_AXI_PROT_EN_MMSYS_0_CAM_MAIN		BIT(29)
 #define MT6878_TOP_AXI_PROT_EN_MMSYS_0_CAM_MAIN_2ND	BIT(30)
 #define MT6878_TOP_AXI_PROT_EN_MMSYS_0_CAM_VCORE	BIT(31)
@@ -104,6 +108,52 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
 		.ctl_offs = 0xe9c,
 		.pwr_sta_offs = 0xe9c,
 		.pwr_sta2nd_offs = 0xe9c,
+	},
+	/*
+	 * VDE0 and VEN0 sit below MM_INFRA (the hardware-voted parent). The
+	 * SPM control registers are taken from Motorola's GPL
+	 * mtk-scpsys-mt6878.c: VDE0 at 0xe38, VEN0 at 0xe40, with SRAM power
+	 * down/ack on bits 8/12 and the MMSYS bus-protection bits below.
+	 */
+	[MT6878_POWER_DOMAIN_VEN0] = {
+		.name = "ven0",
+		.sta_mask = MT6878_PWR_ACK,
+		.sta2nd_mask = MT6878_PWR_ACK_2ND,
+		.ctl_offs = 0xe40,
+		.pwr_sta_offs = 0xe40,
+		.pwr_sta2nd_offs = 0xe40,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, MT6878_TOP_AXI_PROT_EN_MMSYS_0_VEN0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_SET_0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_CLR_0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0),
+			BUS_PROT_WR_IGN(INFRA, MT6878_TOP_AXI_PROT_EN_MMSYS_1_VEN0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_SET_1,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_CLR_1,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_1),
+		},
+	},
+	[MT6878_POWER_DOMAIN_VDE0] = {
+		.name = "vde0",
+		.sta_mask = MT6878_PWR_ACK,
+		.sta2nd_mask = MT6878_PWR_ACK_2ND,
+		.ctl_offs = 0xe38,
+		.pwr_sta_offs = 0xe38,
+		.pwr_sta2nd_offs = 0xe38,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, MT6878_TOP_AXI_PROT_EN_MMSYS_0_VDE0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_SET_0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_CLR_0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0),
+			BUS_PROT_WR_IGN(INFRA, MT6878_TOP_AXI_PROT_EN_MMSYS_1_VDE0,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_SET_1,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_CLR_1,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_1),
+		},
 	},
 	/*
 	 * DISP and MM_PROC sit below MM_INFRA, which is switched by the hardware

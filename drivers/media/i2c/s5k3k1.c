@@ -253,13 +253,14 @@ static const char * const s5k3k1_test_pattern_menu[] = {
 static int s5k3k1_init_controls(struct s5k3k1 *s)
 {
 	struct v4l2_ctrl_handler *hdl = &s->ctrls;
+	struct v4l2_fwnode_device_properties props;
 	s64 link_freq = S5K3K1_LINK_FREQ;
 	u32 hblank = S5K3K1_HTS - S5K3K1_WIDTH;
 	u32 vblank = S5K3K1_VTS - S5K3K1_HEIGHT;
 	u32 exp_max = S5K3K1_VTS - S5K3K1_EXPOSURE_MARGIN;
 	int ret;
 
-	v4l2_ctrl_handler_init(hdl, 8);
+	v4l2_ctrl_handler_init(hdl, 10);
 
 	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &s5k3k1_ctrl_ops,
 					      V4L2_CID_LINK_FREQ, 0, 0,
@@ -289,6 +290,11 @@ static int s5k3k1_init_controls(struct s5k3k1 *s)
 				     V4L2_CID_TEST_PATTERN,
 				     ARRAY_SIZE(s5k3k1_test_pattern_menu) - 1,
 				     0, 0, s5k3k1_test_pattern_menu);
+
+	ret = v4l2_fwnode_device_parse(s->dev, &props);
+	if (!ret)
+		v4l2_ctrl_new_fwnode_properties(hdl, &s5k3k1_ctrl_ops, &props);
+
 	if (hdl->error) {
 		ret = hdl->error;
 		v4l2_ctrl_handler_free(hdl);

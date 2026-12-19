@@ -244,13 +244,14 @@ static int s5kjns_init_controls(struct s5kjns *s)
 {
 	const struct s5kjns_variant *v = s->var;
 	struct v4l2_ctrl_handler *hdl = &s->ctrls;
+	struct v4l2_fwnode_device_properties props;
 	s64 link_freq = v->link_freq;
 	u32 hblank = v->hts - v->width;
 	u32 vblank = v->vts - v->height;
 	u32 exp_max = v->vts - S5KJNS_EXPOSURE_MARGIN;
 	int ret;
 
-	v4l2_ctrl_handler_init(hdl, 8);
+	v4l2_ctrl_handler_init(hdl, 10);
 
 	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &s5kjns_ctrl_ops,
 					      V4L2_CID_LINK_FREQ, 0, 0,
@@ -280,6 +281,11 @@ static int s5kjns_init_controls(struct s5kjns *s)
 				     V4L2_CID_TEST_PATTERN,
 				     ARRAY_SIZE(s5kjns_test_pattern_menu) - 1,
 				     0, 0, s5kjns_test_pattern_menu);
+
+	ret = v4l2_fwnode_device_parse(s->dev, &props);
+	if (!ret)
+		v4l2_ctrl_new_fwnode_properties(hdl, &s5kjns_ctrl_ops, &props);
+
 	if (hdl->error) {
 		ret = hdl->error;
 		v4l2_ctrl_handler_free(hdl);

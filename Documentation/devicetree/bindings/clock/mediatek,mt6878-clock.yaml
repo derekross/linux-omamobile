@@ -43,6 +43,12 @@ properties:
               - mediatek,mt6878-ufscfg-ao
               - mediatek,mt6878-ufscfg-pdn
           - const: syscon
+      - items:
+          - enum:
+              - mediatek,mt6878-ufscfg-ao
+              - mediatek,mt6878-ufscfg-pdn
+          - const: syscon
+          - const: simple-mfd
       - enum:
           - mediatek,mt6878-vdecsys
           - mediatek,mt6878-vencsys
@@ -55,6 +61,10 @@ properties:
 
   '#clock-cells':
     const: 1
+
+patternProperties:
+  "^reset-controller$":
+    type: object
 
 required:
   - compatible

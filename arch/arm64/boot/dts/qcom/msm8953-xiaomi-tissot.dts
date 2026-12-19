@@ -306,6 +306,12 @@
 	};
 };
 
+&q6afedai {
+	dai@127 {
+		qcom,sd-lines = <0 1>;
+	};
+};
+
 &sdhc_1 {
 	vmmc-supply = <&pm8953_l8>;
 	vqmmc-supply = <&pm8953_l5>;
@@ -326,8 +332,123 @@
 	status = "okay";
 };
 
+&soc {
+	sound@c051000 {
+		compatible = "qcom,msm8953-sndcard";
+		model = "Xiaomi Mi A1";
+		reg = <0x0c051000 0x4>, <0x0c052000 0x4>;
+		reg-names = "mic-iomux", "quin-iomux";
+		speaker-enable-gpios = <&tlmm 141 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pri_mi2s_active &speaker_pa_default
+			&cdc_pdm_lines_act &cdc_pdm_lines_2_act
+			&cdc_pdm_comp_lines_act>;
+		audio-routing =
+			"AMIC1", "MIC BIAS External1",
+			"AMIC2", "MIC BIAS Internal2",
+			"AMIC3", "MIC BIAS External1",
+			"MM_DL1", "MultiMedia1 Playback",
+			"MM_DL3", "MultiMedia3 Playback",
+			"MultiMedia2 Capture", "MM_UL2";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Quinary MI2S Playback";
+			cpu {
+				sound-dai = <&q6afedai QUINARY_MI2S_RX>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-num = <2>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&max98927_codec>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-num = <2>;
+			};
+		};
+
+		primary-mi2s-dai-link {
+			link-name = "Primary MI2S";
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&lpass_codec 0>, <&wcd_codec 0>;
+			};
+		};
+
+		tertiary-mi2s-dai-link {
+			link-name = "Tertiary MI2S";
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&lpass_codec 1>, <&wcd_codec 1>;
+			};
+		};
+	};
+};
+
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <16 4>, <135 4>;
+
+	pri_mi2s_active: pri-mi2s-active-state {
+		clk-pins {
+			pins = "gpio88", "gpio91", "gpio93", "gpio94", "gpio95";
+			function = "pri_mi2s";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		ws-pins {
+			pins = "gpio92";
+			function = "pri_mi2s_ws";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	speaker_pa_default: speaker-pa-default-state {
+		pins = "gpio141";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
 
 	gpio_hall_sensor_default: gpio-hall-sensor-state {
 		pins = "gpio44";
@@ -412,6 +533,15 @@
 	qcom,soft-start-us = <800>;
 };
 
+&lpass {
+	firmware-name = "qcom/msm8953/xiaomi/tissot/adsp.mdt";
+	status = "okay";
+};
+
+&lpass_codec {
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
@@ -456,6 +586,21 @@
 &wcnss {
 	vddpx-supply = <&pm8953_l5>;
 	firmware-name = "qcom/msm8953/xiaomi/tissot/wcnss.mdt";
+	status = "okay";
+};
+
+&wcd_codec {
+	qcom,gnd-jack-type-normally-open;
+	qcom,hphl-jack-type-normally-open;
+	qcom,mbhc-vthreshold-high = <91 259 488 488 488>;
+	qcom,mbhc-vthreshold-low = <91 259 488 488 488>;
+	qcom,micbias1-ext-cap;
+	qcom,micbias-lvl = <2800>;
+
+	vdd-cdc-io-supply = <&pm8953_l5>;
+	vdd-cdc-tx-rx-cx-supply = <&pm8953_s4>;
+	vdd-micbias-supply = <&pm8953_l13>;
+
 	status = "okay";
 };
 

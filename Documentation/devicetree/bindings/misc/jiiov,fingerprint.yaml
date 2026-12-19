@@ -38,9 +38,25 @@ properties:
   vdd-supply:
     description: Sensor supply (MT6369 VFP at 3.3 V on oulu).
 
+  netlink-event:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 31
+    description: Netlink protocol the vendor HAL listens on (30 on oulu).
+
   jiiov,enable-on-boot:
     type: boolean
     description: Power the sensor and enable its interrupt at probe time.
+
+  pinctrl-names:
+    items:
+      - const: anc_reset_low
+      - const: anc_reset_high
+      - const: anc_irq_default
+
+  pinctrl-0: true
+  pinctrl-1: true
+  pinctrl-2: true
 
 required:
   - compatible

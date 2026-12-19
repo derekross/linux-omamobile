@@ -92,7 +92,9 @@ required:
   - '#address-cells'
   - '#size-cells'
 
-additionalProperties: false
+# Future sub-blocks (codec, accdet, efuse, pinctrl, consys) are described
+# by their own drivers/bindings; allow them as child nodes.
+additionalProperties: true
 
 examples:
   - |

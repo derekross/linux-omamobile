@@ -21,12 +21,13 @@
  * use labels that other fragments can reference:
  *   MT6363: mt6363_vemc, mt6363_vufs12, mt6363_vufs18, mt6363_vio18,
  *           mt6363_vcn13, mt6363_vrfio18, mt6363_vbuck1/2/4/5/6,
- *           mt6363_vsram_modem, mt6363_auxadc, mt6363keys;
+ *           mt6363_vsram_modem, pmic_adc, mt6363keys;
  *   MT6369: mt6369_vcn33_1, mt6369_vcn33_2, mt6369_vant18, mt6369_vmc,
- *           mt6369_vtp, mt6369_vfp, mt6369_auxadc, plus fixed placeholders
+ *           mt6369_vtp, mt6369_vfp, mt6369_adc, mt6369_efuse, plus fixed placeholders
  *           mt6369_vusb, mt6369_vaud28, mt6369_vio28, mt6369_vaux18;
  *   MT6319: mt6319_6_vbuck1/2/4;
- *   MT6685: mt6685_rtc, mt6685_clkbuf, mt6685_audclk, mt6685_consys.
+ *   MT6685: mt6685_mfd, mt6685_rtc, mt6685_clkbuf, mt6685_audclk,
+ *           mt6685_consys.
  */
 
 #include <dt-bindings/spmi/spmi.h>
@@ -86,7 +87,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		mt6363_auxadc: adc@1000 {
+		pmic_adc: adc@1000 {
 			compatible = "mediatek,mt6363-auxadc";
 			reg = <0x1000>;
 			#io-channel-cells = <1>;
@@ -414,10 +415,21 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		mt6369_auxadc: adc@1000 {
+		mt6369_adc: adc@1000 {
 			compatible = "mediatek,mt6368-auxadc";
 			reg = <0x1000>;
 			#io-channel-cells = <1>;
+		};
+
+		/* Thermal/codec efuse; driven by the audio/thermal branch */
+		mt6369_efuse: efuse {
+			compatible = "mediatek,mt6373-efuse";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			mt6369_thermal_efuse: e-data@4a {
+				reg = <0x4a 10>;
+			};
 		};
 
 		regulators {
@@ -496,7 +508,7 @@
 		};
 	};
 
-	mt6685: pmic@9 {
+	mt6685_mfd: pmic@9 {
 		compatible = "mediatek,mt6685";
 		reg = <0x9 SPMI_USID>;
 		interrupts = <9 0 IRQ_TYPE_LEVEL_HIGH>;

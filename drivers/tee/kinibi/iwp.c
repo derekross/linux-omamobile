@@ -293,7 +293,12 @@ static int iwp_cmd(struct iwp_session *iwp_session, u32 id,
 	 * though.
 	 */
 	if (killable) {
-		ret = wait_for_completion_killable(&iwp_session->completion);
+		/*
+		 * Freezable too: a TA can wait long (the fingerprint TA waits
+		 * for a finger), and system sleep must not wait for it.
+		 */
+		ret = wait_for_completion_state(&iwp_session->completion,
+						TASK_KILLABLE | TASK_FREEZABLE);
 		if (ret) {
 			iwp_request_cancellation(iwp_session->slot);
 			/* Make sure the SWd did not die in the meantime */

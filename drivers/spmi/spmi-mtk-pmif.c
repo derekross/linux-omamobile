@@ -15,7 +15,6 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/spmi.h>
-#include <linux/irqchip/chained_irq.h>
 
 #define SWINF_IDLE	0x00
 #define SWINF_WFVLDCLR	0x06
@@ -62,8 +61,6 @@ struct pmif_bus {
 	int irq;
 	struct clk_bulk_data clks[PMIF_MAX_CLKS];
 	size_t nclks;
-	u8 irq_min_sid;
-	u8 irq_max_sid;
 	u16 irq_en;
 	raw_spinlock_t	lock;
 };
@@ -471,60 +468,50 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	return 0;
 }
 
-static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
+static irqreturn_t mtk_spmi_irq_thread(int irq, void *data)
 {
-	struct pmif_bus *pbus = irq_desc_get_handler_data(desc);
-	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct pmif_bus *pbus = data;
 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
-	u8 regidx_min, regidx_max;
 	bool irq_handled = false;
 	unsigned int i;
 
-	regidx_min = pbus->irq_min_sid / 4;
-	regidx_min += SPMI_SLV_3_0_EINT;
-
-	regidx_max = pbus->irq_max_sid / 4;
-	regidx_max += SPMI_SLV_3_0_EINT;
-
-	chained_irq_enter(chip, desc);
-
-	for (i = regidx_min; i <= regidx_max; i++) {
+	for (i = SPMI_SLV_3_0_EINT; i <= SPMI_SLV_F_C_EINT; i++) {
 		u32 val = mtk_spmi_readl(arb, pbus, i);
 
 		while (val) {
+			unsigned int virq;
 			u8 bit = __ffs(val);
 			u8 bank = bit / 8;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
+			u32 bank_mask = PMIF_RCS_IRQ_MASK << (8 * bank);
 
-			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+			val &= ~bank_mask;
 
-			/* Check if IRQs for this SID are enabled */
-			if (!(pbus->irq_en & BIT(sid)))
+			virq = irq_find_mapping(pbus->dom, sid);
+
+			/*
+			 * Check if IRQs for this SID are enabled and mapped; if not,
+			 * mask the unhandled SIDs to avoid interrupt storms.
+			 */
+			if (!virq || !(pbus->irq_en & BIT(sid))) {
+				mtk_spmi_writel(arb, pbus, bank_mask, i);
 				continue;
+			}
 
-			generic_handle_domain_irq_safe(pbus->dom, sid);
+			/*
+			 * Acknowledge the bank before the nested handler: an RCS
+			 * request the slave sends while it is handled is then
+			 * latched again, instead of being cleared with this one.
+			 * The interrupt is oneshot, so it stays masked until the
+			 * thread returns.
+			 */
+			mtk_spmi_writel(arb, pbus, bank_mask, i);
+			handle_nested_irq(virq);
 			irq_handled = true;
 		}
 	}
 
-	if (!irq_handled)
-		handle_bad_irq(desc);
-
-	chained_irq_exit(chip, desc);
-}
-
-static void mtk_spmi_rcs_irq_eoi(struct irq_data *d)
-{
-	struct pmif_bus *pbus = irq_data_get_irq_chip_data(d);
-	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
-	irq_hw_number_t irq = irqd_to_hwirq(d);
-	unsigned int reg, shift;
-
-	/* There are four interrupts (8 bits each) per register */
-	reg = SPMI_SLV_3_0_EINT + d->hwirq / 4;
-	shift = (irq % 4) * 8;
-
-	mtk_spmi_writel(arb, pbus, PMIF_RCS_IRQ_MASK << shift, reg);
+	return irq_handled ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static void mtk_spmi_rcs_irq_enable(struct irq_data *d)
@@ -552,7 +539,6 @@ static int mtk_spmi_rcs_irq_set_wake(struct irq_data *d, unsigned int on)
 
 static const struct irq_chip mtk_spmi_rcs_irq_chip = {
 	.name			= "spmi_rcs",
-	.irq_eoi		= mtk_spmi_rcs_irq_eoi,
 	.irq_enable		= mtk_spmi_rcs_irq_enable,
 	.irq_disable		= mtk_spmi_rcs_irq_disable,
 	.irq_set_wake		= mtk_spmi_rcs_irq_set_wake,
@@ -577,12 +563,6 @@ static int mtk_spmi_rcs_irq_translate(struct irq_domain *d, struct irq_fwspec *f
 	 */
 	*out_hwirq = intspec[0];
 	*out_type = intspec[2] & IRQ_TYPE_SENSE_MASK;
-
-	if (pbus->irq_min_sid > intspec[0])
-		pbus->irq_min_sid = intspec[0];
-
-	if (pbus->irq_max_sid < intspec[0])
-		pbus->irq_max_sid = intspec[0];
 
 	dev_dbg(dev, "Found SPMI IRQ %u (map: 0x%lx)\n", intspec[0], *out_hwirq);
 
@@ -612,7 +592,9 @@ static int mtk_spmi_rcs_irq_alloc(struct irq_domain *d, unsigned int virq,
 		irq_set_lockdep_class(virq, &mtk_spmi_rcs_irqlock_class,
 				      &mtk_spmi_rcs_irqreq_class);
 		irq_domain_set_info(d, virq, hwirq, &mtk_spmi_rcs_irq_chip,
-				    pbus, handle_level_irq, NULL, NULL);
+				    pbus, handle_simple_irq, NULL, NULL);
+		irq_set_parent(virq, pbus->irq);
+		irq_set_nested_thread(virq, true);
 	}
 
 	return 0;
@@ -695,8 +677,8 @@ static void mtk_spmi_irq_remove(struct pmif_bus *pbus)
 	if (!pbus->dom)
 		return;
 
-	irq_set_chained_handler_and_data(pbus->irq, NULL, NULL);
 	irq_domain_remove(pbus->dom);
+	irq_dispose_mapping(pbus->irq);
 }
 
 static int mtk_spmi_bus_probe(struct platform_device *pdev,
@@ -777,12 +759,20 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
 
 	raw_spin_lock_init(&pbus->lock);
 
-	err = spmi_controller_add(ctrl);
-	if (err)
-		goto err_remove_irq;
+	if (pbus->dom) {
+		err = devm_request_threaded_irq(&pdev->dev, pbus->irq,
+						NULL, mtk_spmi_irq_thread,
+						IRQF_ONESHOT, dev_name(&ctrl->dev), pbus);
+		if (err)
+			goto err_remove_irq;
+	}
 
-	if (pbus->dom)
-		irq_set_chained_handler_and_data(pbus->irq, mtk_spmi_handle_chained_irq, pbus);
+	err = spmi_controller_add(ctrl);
+	if (err) {
+		if (pbus->dom)
+			devm_free_irq(&pdev->dev, pbus->irq, pbus);
+		goto err_remove_irq;
+	}
 
 	*bus = pbus;
 	return 0;
@@ -798,7 +788,7 @@ err_put_clks:
 	return err;
 }
 
-static void mtk_spmi_remove_buses(struct pmif *arb)
+static void mtk_spmi_remove_buses(struct platform_device *pdev, struct pmif *arb)
 {
 	int i;
 
@@ -809,10 +799,10 @@ static void mtk_spmi_remove_buses(struct pmif *arb)
 			continue;
 
 		if (pbus->dom)
-			irq_set_chained_handler_and_data(pbus->irq, NULL, NULL);
+			devm_free_irq(&pdev->dev, pbus->irq, pbus);
 		spmi_controller_remove(pbus->ctrl);
 		if (pbus->dom)
-			irq_domain_remove(pbus->dom);
+			mtk_spmi_irq_remove(pbus);
 		if (pbus->nclks) {
 			clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);
 			clk_bulk_put(pbus->nclks, pbus->clks);
@@ -878,7 +868,7 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 	return 0;
 
 err_remove_buses:
-	mtk_spmi_remove_buses(arb);
+	mtk_spmi_remove_buses(pdev, arb);
 	return ret;
 }
 
@@ -886,7 +876,7 @@ static void mtk_spmi_remove(struct platform_device *pdev)
 {
 	struct pmif *arb = platform_get_drvdata(pdev);
 
-	mtk_spmi_remove_buses(arb);
+	mtk_spmi_remove_buses(pdev, arb);
 }
 
 static const struct of_device_id mtk_spmi_match_table[] = {

@@ -385,6 +385,24 @@ config COMMON_CLK_MT6878
 	  IMP_IIC_WRAP and UFSCFG_AO/PDN clock gates. It provides the
 	  clocks needed by UART, I2C, UFS and other peripherals.
 
+config COMMON_CLK_MT6685_CLKBUF
+	tristate "MediaTek MT6685 clock buffer outputs"
+	depends on OF
+	depends on MFD_MT6685 || COMPILE_TEST
+	help
+	  Register the 13 buffered 26 MHz XO clock outputs of the MediaTek
+	  MT6685 companion PMIC (BBCK1-5, RFCK1A-2C, CONCK1-2). The current
+	  driver relies on the bootloader-programmed buffer configuration and
+	  exposes the outputs as fixed 26 MHz clocks.
+
+config COMMON_CLK_MT6685_AUDCLK
+	tristate "MediaTek MT6685 audio clock buffer (BBCK5)"
+	depends on OF
+	depends on MFD_MT6685 || COMPILE_TEST
+	help
+	  Support the software-controlled 26 MHz audio DCXO buffer (BBCK5)
+	  of the MediaTek MT6685 companion PMIC used by the MT6369 codec.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

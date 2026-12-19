@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6685-audclk.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6685 audio clock buffer (BBCK5)
+
+maintainers:
+  - serlk <22211586+Serlk@users.noreply.github.com>
+
+description: |
+  The MT6685 provides a software-controlled 26 MHz DCXO external buffer
+  (BBCK5) used as the reference clock of the MT6369 codec. The register
+  map is owned by the parent MT6685 MFD.
+
+properties:
+  compatible:
+    const: mediatek,mt6685-audclk
+
+  '#clock-cells':
+    const: 0
+
+  clock-output-names:
+    maxItems: 1
+
+required:
+  - compatible
+  - '#clock-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    audclk {
+        compatible = "mediatek,mt6685-audclk";
+        #clock-cells = <0>;
+        clock-output-names = "xo_bbck5";
+    };
+...

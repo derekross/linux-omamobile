@@ -44,13 +44,25 @@
 			    "infracfg-ao", "nemicfg", "dpmaif-ao", "dpmaif-pd";
 		interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,
 			     <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH 0>,
-			     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>;
-		interrupt-names = "ccif", "ccif-ex", "dpmaif";
+			     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 491 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "ccif", "ccif-ex", "dpmaif", "wdt";
 		/*
-		 * Note: the stock DT also has the MD watchdog (GIC_SPI 491)
-		 * and the second DPMAIF queue (GIC_SPI 259); the foundation
-		 * driver does not use them yet.
+		 * Regulator supplies from the MT6363 PMIC: modem core and SRAM
+		 * at 0.8 V, digital RF at 0.7 V. The driver sets their
+		 * voltages around a modem power-on; it never enables a rail.
 		 */
+		md-vmodem-supply = <&mt6363_vbuck2>;
+		md-vsram-supply = <&mt6363_vsram_modem>;
+		md-vdigrf-supply = <&mt6363_vbuck1>;
+		/*
+		 * Note: the stock DT also has the second DPMAIF queue
+		 * (GIC_SPI 259); the data path currently sets up RX queue 0
+		 * only (dpmaif-capability 4, no receive offload). The
+		 * bootloader appends the mblock-* carveouts and the
+		 * ccci,modem_info_v2 property to this node at boot.
+		 */
+		wakeup-source;
 		status = "disabled";
 	};
 };

@@ -37,7 +37,7 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused pd_ignore_unused panic=10";
+		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=10";
 		stdout-path = "serial0:115200n8";
 	};
 

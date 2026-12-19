@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/idt,p9412.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: IDT/Renesas P9412 Qi wireless power receiver
+
+maintainers:
+  - H0R1Z0N <5923207+H0R1Z0N@users.noreply.github.com>
+
+description: |
+  The P9412 receives power from a Qi pad (WPC Basic and Extended Power
+  Profiles) and delivers it from its rectifier output, which on the
+  Pixel 7 Pro feeds the MAX77759 charger's wireless input (WCIN). The IC
+  is powered from the rectifier, so it answers on I2C only while a pad
+  is present.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: idt,p9412
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+    description:
+      The receiver enable (QI_EN_L on the Pixel 7 Pro). Asserted, the
+      receiver detects a pad and starts a power transfer.
+
+  dc-switch-gpios:
+    maxItems: 1
+    description:
+      The switch of the high-power wireless direct-charge path
+      (WLC_RX_SW_EN). The driver does not run that path and holds the
+      switch open.
+
+  wcin-inlim-gpios:
+    maxItems: 1
+    description:
+      Enable of the charger's wireless input current limit, on boards
+      that wire one; asserted while a pad is present.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        wireless-charger@3c {
+            compatible = "idt,p9412";
+            reg = <0x3c>;
+            interrupt-parent = <&gpa9>;
+            interrupts = <5 IRQ_TYPE_LEVEL_LOW>;
+            enable-gpios = <&gpp0 0 GPIO_ACTIVE_LOW>;
+            dc-switch-gpios = <&pmic_gpio 0 GPIO_ACTIVE_HIGH>;
+        };
+    };

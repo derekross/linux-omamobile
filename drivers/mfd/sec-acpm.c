@@ -482,6 +482,40 @@ static const struct regmap_config s2mpg12_regmap_config_meter = {
 };
 
 /*
+ * S2MPG12 (gs201 main PMIC) GPIOs: like the sub-PMIC's, only the per-pin
+ * control registers are writable and the interrupt status registers (clear on
+ * read) are never read. On the Pixel 7 Pro these switch the wireless charger's
+ * RX/boost path. No caching.
+ */
+static const struct regmap_range s2mpg12_gpio_rd_registers[] = {
+	regmap_reg_range(S2MPG12_GPIO_INT1M, S2MPG12_GPIO_7_MONSEL),
+};
+
+static const struct regmap_range s2mpg12_gpio_wr_registers[] = {
+	regmap_reg_range(S2MPG12_GPIO_0_SET, S2MPG12_GPIO_7_SET),
+};
+
+static const struct regmap_access_table s2mpg12_gpio_rd_table = {
+	.yes_ranges = s2mpg12_gpio_rd_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg12_gpio_rd_registers),
+};
+
+static const struct regmap_access_table s2mpg12_gpio_wr_table = {
+	.yes_ranges = s2mpg12_gpio_wr_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg12_gpio_wr_registers),
+};
+
+static const struct regmap_config s2mpg12_regmap_config_gpio = {
+	.name = "gpio",
+	.reg_bits = ACPM_ADDR_BITS,
+	.val_bits = 8,
+	.max_register = S2MPG12_GPIO_7_MONSEL,
+	.wr_table = &s2mpg12_gpio_wr_table,
+	.rd_table = &s2mpg12_gpio_rd_table,
+	.cache_type = REGCACHE_NONE,
+};
+
+/*
  * S2MPG13 (gs201 sub-PMIC): only its LDOs and GPIOs so far. The common block
  * is read only. In the PM block only the LDO control registers can be
  * written, and in the GPIO block only the per-pin control registers. The
@@ -951,6 +985,7 @@ static const struct sec_pmic_acpm_platform_data s2mpg12_data = {
 	.regmap_cfg_pmic = &s2mpg12_regmap_config_pmic,
 	.regmap_cfg_rtc = &s2mpg12_regmap_config_rtc,
 	.regmap_cfg_meter = &s2mpg12_regmap_config_meter,
+	.regmap_cfg_gpio = &s2mpg12_regmap_config_gpio,
 };
 
 static const struct sec_pmic_acpm_platform_data s2mpg13_data = {

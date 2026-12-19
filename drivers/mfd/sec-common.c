@@ -67,6 +67,7 @@ static const struct resource s2mpg12_rtc_resources[] = {
 static const struct mfd_cell s2mpg12_devs[] = {
 	MFD_CELL_RES("s2mpg12-rtc", s2mpg12_rtc_resources),
 	MFD_CELL_NAME("s2mpg12-regulator"),
+	MFD_CELL_OF("s2mpg12-gpio", NULL, NULL, 0, 0, "samsung,s2mpg12-gpio"),
 };
 
 /* Only the LDOs and GPIOs so far: no interrupt, no RTC on this PMIC yet. */

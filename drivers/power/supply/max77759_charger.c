@@ -166,6 +166,7 @@ struct max77759_charger {
 	struct delayed_work psy_work;
 	struct mutex retry_lock; /* Protects psy_work_retry_cnt */
 	u32 psy_work_retry_cnt;
+	bool psy_work_ready;	/* psy_work set up: a supplier may queue it */
 	int irqs[NUM_IRQS];
 	struct mutex lock; /* protects the state below */
 	enum max77759_chgr_mode mode;
@@ -501,6 +502,26 @@ static int get_input_current_limit(struct max77759_charger *chg)
 	return ret ? ret : val;
 }
 
+/*
+ * WCIN (wireless) input current limit, CHG_CNFG_10[5:0]: code 1 is 125 mA,
+ * codes 3-63 are 125 mA + (code - 3) x 31.25 mA. The power-on value is
+ * 0x0f (500 mA). The cap is Google's EPP limit (P9221_DC_ICL_EPP_UA).
+ */
+#define WCIN_ILIM_MASK		GENMASK(5, 0)
+#define WCIN_ILIM_DEFAULT_UA	500000
+#define WCIN_ILIM_MAX_UA	1100000
+
+static int set_wcin_current_limit(struct max77759_charger *chg, int ilim_ua)
+{
+	unsigned int regval;
+
+	ilim_ua = clamp(ilim_ua, 125000, WCIN_ILIM_MAX_UA);
+	regval = 0x3 + (ilim_ua - 125000) / 31250;
+
+	return regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_10,
+				  WCIN_ILIM_MASK, regval);
+}
+
 static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua)
 {
 	u32 regval;
@@ -710,6 +731,22 @@ static int max77759_charger_property_is_writeable(struct power_supply *psy,
 	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
+/* A supplier (the wireless receiver on WCIN) changed: re-run the input setup. */
+static void max77759_charger_external_power_changed(struct power_supply *psy)
+{
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+
+	if (READ_ONCE(chg->psy_work_ready))
+		mod_delayed_work(system_wq, &chg->psy_work, 0);
+}
+
+static void psy_work_stop_queueing(void *data)
+{
+	struct max77759_charger *chg = data;
+
+	WRITE_ONCE(chg->psy_work_ready, false);
+}
+
 static const struct power_supply_desc max77759_charger_desc = {
 	.name = "max77759-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -718,6 +755,7 @@ static const struct power_supply_desc max77759_charger_desc = {
 	.get_property = max77759_charger_get_property,
 	.set_property = max77759_charger_set_property,
 	.property_is_writeable = max77759_charger_property_is_writeable,
+	.external_power_changed = max77759_charger_external_power_changed,
 };
 
 /* The mode the hardware gets: buck only while either inhibit holds */
@@ -891,9 +929,15 @@ static int max77759_charger_init(struct max77759_charger *chg)
 	if (ret)
 		return ret;
 
-	/* Disable wireless charging input */
+	/*
+	 * Select the WCIN (wireless) input as a valid charging source, as
+	 * stock does. CHGIN (USB) keeps its own select bit and its priority.
+	 * The wireless receiver feeds WCIN directly, so this bit does nothing
+	 * off a pad; its input limit is set from the receiver (wlc_update()).
+	 */
 	ret = regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_12,
-				 MAX77759_CHGR_REG_CHG_CNFG_12_WCINSEL, 0);
+				 MAX77759_CHGR_REG_CHG_CNFG_12_WCINSEL,
+				 MAX77759_CHGR_REG_CHG_CNFG_12_WCINSEL);
 	if (ret)
 		goto relock;
 
@@ -919,12 +963,61 @@ relock:
 	return ret;
 }
 
+/*
+ * Set the WCIN limit from the wireless receiver, the supply that names this
+ * charger in its supplied_to, and return whether it is online. The receiver
+ * reports the current it may deliver in CURRENT_MAX.
+ */
+static bool wlc_update(struct max77759_charger *chg)
+{
+	union power_supply_propval online = {}, ilim = {};
+	int ret;
+
+	ret = power_supply_get_property_from_supplier(chg->psy,
+						      POWER_SUPPLY_PROP_ONLINE,
+						      &online);
+	if (ret || !online.intval) {
+		online.intval = 0;
+		ilim.intval = WCIN_ILIM_DEFAULT_UA;
+	} else if (power_supply_get_property_from_supplier(chg->psy,
+						POWER_SUPPLY_PROP_CURRENT_MAX,
+						&ilim) || ilim.intval <= 0) {
+		ilim.intval = WCIN_ILIM_DEFAULT_UA;
+	}
+
+	ret = set_wcin_current_limit(chg, ilim.intval);
+	if (ret)
+		dev_warn(chg->dev, "Unable to set WCIN limit, ret=%d\n", ret);
+
+	return online.intval;
+}
+
 static void psy_work_item(struct work_struct *work)
 {
 	struct max77759_charger *chg =
 		container_of(work, struct max77759_charger, psy_work.work);
 	union power_supply_propval current_limit, online;
+	bool wlc_online;
 	int ret;
+
+	/*
+	 * The wireless receiver feeds WCIN and names this charger as the one
+	 * it supplies; it is the only supplier that does. Off the pad, or
+	 * with no receiver driver, WCIN goes back to its power-on limit.
+	 */
+	wlc_online = wlc_update(chg);
+
+	/* USB-OTG boost owns the mode; its regulator turns it off itself. */
+	scoped_guard(mutex, &chg->lock)
+		if (chg->mode == MAX77759_CHGR_MODE_OTG_BOOST_ON)
+			return;
+
+	/* No Type-C report yet: leave CHGIN as the default start set it. */
+	if (!chg->tcpm_psy) {
+		if (wlc_online)
+			charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
+		return;
+	}
 
 	ret = power_supply_get_property(chg->tcpm_psy,
 					POWER_SUPPLY_PROP_CURRENT_MAX,
@@ -962,7 +1055,8 @@ static void psy_work_item(struct work_struct *work)
 
 		charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
 	} else {
-		charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
+		charger_set_mode(chg, wlc_online ? MAX77759_CHGR_MODE_CHG_BUCK_ON
+						 : MAX77759_CHGR_MODE_OFF);
 	}
 
 	scoped_guard(mutex, &chg->retry_lock) {
@@ -976,7 +1070,8 @@ static void psy_work_item(struct work_struct *work)
 	return;
 
 err:
-	charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
+	charger_set_mode(chg, wlc_online ? MAX77759_CHGR_MODE_CHG_BUCK_ON
+					 : MAX77759_CHGR_MODE_OFF);
 	scoped_guard(mutex, &chg->retry_lock) {
 		if (chg->psy_work_retry_cnt >= MAX_NUM_RETRIES) {
 			dev_err(chg->dev, "chg psy work failed, giving up\n");
@@ -1498,6 +1593,21 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	ret = devm_delayed_work_autocancel(dev, &chg->psy_work, psy_work_item);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to initialize psy work\n");
+
+	/*
+	 * The wireless receiver may queue psy_work from now on. devm undoes
+	 * this first on unbind, so nothing queues the work after its cancel.
+	 */
+	WRITE_ONCE(chg->psy_work_ready, true);
+	ret = devm_add_action_or_reset(dev, psy_work_stop_queueing, chg);
+	if (ret)
+		return ret;
+
+	/*
+	 * A receiver that registered before this charger announced itself
+	 * to nobody: look at the suppliers once now.
+	 */
+	schedule_delayed_work(&chg->psy_work, 0);
 
 	/*
 	 * Before the notifier, which can kick the guard work: devm then

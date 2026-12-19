@@ -251,6 +251,18 @@
 		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
 		wakeup-source;
 		status = "disabled";
+
+		/*
+		 * Main-PMIC GPIOs. On cheetah GPIO0 is WLC_RX_SW_EN, the switch
+		 * of the wireless charger's direct-charge path, and GPIO2/3 are
+		 * wireless transmit enables. Nothing here switches a pin; the
+		 * wireless-charger overlay's receiver holds GPIO0 low.
+		 */
+		pmic_1_gpio: gpio {
+			compatible = "samsung,s2mpg12-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
 	};
 
 	/*

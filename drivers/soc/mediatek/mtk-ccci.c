@@ -44,6 +44,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ioport.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -57,6 +58,7 @@
 #include <linux/poll.h>
 #include <linux/random.h>
 #include <linux/skbuff.h>
+#include <linux/sizes.h>
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
@@ -431,31 +433,59 @@ struct ccci_runtime_feature {
 /* Bootloader tags */
 struct ccci_tag {
 	char name[64];
-	u32 data_offset;
-	u32 data_size;
-	u32 next_tag_offset;
+	__le32 data_offset;
+	__le32 data_size;
+	__le32 next_tag_offset;
+} __packed;
+
+/* ccci,modem_info_v2 property LK writes into the modem node at boot */
+struct ccci_lk_info {
+	__le64 tags_base;
+	__le32 tags_size;
+	__le32 err_no;
+	__le32 version;
+	__le32 tag_num;
+	__le32 ld_flag;
+	__le32 ld_md_errno;
+} __packed;
+
+#define CCCI_LK_LD_MD		BIT(0)
+#define CCCI_LK_TAGS_MAX_SIZE	SZ_64K
+
+/* "md_mem_layout" tag: modem memory blocks as LK set them up */
+struct ccci_md_mem_blk {
+	__le32 md_offset;
+	__le32 size;
+	__le32 inf_flag;
+	__le32 attr_flag;
+	__le64 ap_phys;
 } __packed;
 
 struct ccci_tag_hdr_tbl {
-	u64 base_addr;
-	u32 size;
+	__le64 base_addr;
+	__le32 size;
 	s8 md_id;
 	s8 errno;
 	s8 md_type;
 	s8 ver;
-	u32 reserved[2];
+	__le32 reserved[2];
 } __packed;
 
 struct ccci_tag_smem_region {
-	u64 ap_phy;
-	u64 ap_vir;
-	s32 id;
-	u32 ap_offset;
-	u32 size;
-	u32 align;
-	u32 flags;
-	u32 md_offset;
+	__le64 ap_phy;
+	__le64 ap_vir;
+	__le32 id;
+	__le32 ap_offset;
+	__le32 size;
+	__le32 align;
+	__le32 flags;
+	__le32 md_offset;
 } __packed;
+
+static_assert(sizeof(struct ccci_tag) == 76);
+static_assert(sizeof(struct ccci_lk_info) == 32);
+static_assert(sizeof(struct ccci_md_mem_blk) == 24);
+static_assert(sizeof(struct ccci_tag_smem_region) == 40);
 
 /* Ring buffers in the shared memory */
 #define RBF_HEADER			0xee0000ee
@@ -575,8 +605,28 @@ struct mtk_ccci {
 		dma_addr_t dma;
 		u32 len;
 	} *drb_skb;
-	void *tag_mem;
+	struct ccci_lk_info lk_info;
+	bool lk_info_valid;
+	void *tag_mem;			/* private read-only copy of the LK tag area */
 	size_t tag_size;
+	u32 tag_num;
+	phys_addr_t tag_phys;
+	size_t tag_carveout_size;
+	struct {
+		phys_addr_t base;
+		size_t size;
+	} resv[3];
+	bool resv_found[3];
+	struct {
+		phys_addr_t base;
+		size_t size;
+	} md_mem[8];
+	int md_mem_num;
+	struct {
+		u32 md_offset, size, inf_flag, attr_flag;
+		phys_addr_t ap_phys;
+	} md_blk[8];
+	int md_blk_num;
 	void __iomem *nc_smem;
 	phys_addr_t nc_smem_phys;
 	size_t nc_smem_size;
@@ -646,28 +696,201 @@ static void __iomem *ccci_smem_vaddr(struct mtk_ccci *ccci, int id)
 
 /* Bootloader tags */
 
+static bool ccci_range_contains(u64 rbase, u64 rsize, u64 base, u64 size)
+{
+	u64 rend, end;
+
+	if (!rsize || !size || check_add_overflow(rbase, rsize, &rend) ||
+	    check_add_overflow(base, size, &end))
+		return false;
+	return base >= rbase && end <= rend;
+}
+
+static bool ccci_md_mem_contains(struct mtk_ccci *ccci, phys_addr_t base,
+				 u64 size)
+{
+	int i;
+
+	for (i = 0; i < ccci->md_mem_num; i++)
+		if (ccci_range_contains(ccci->md_mem[i].base,
+					ccci->md_mem[i].size, base, size))
+			return true;
+	for (i = 0; i < ccci->md_blk_num; i++)
+		if (ccci_range_contains(ccci->md_blk[i].ap_phys,
+					ccci->md_blk[i].size, base, size))
+			return true;
+	return false;
+}
+
+static int ccci_walk_tags(struct mtk_ccci *ccci, u32 *found)
+{
+	u32 off = 0, count = 0;
+
+	while (count < 64) {
+		const struct ccci_tag *tag;
+		u32 data_off, data_size, next, end;
+
+		if (off > ccci->tag_size ||
+		    ccci->tag_size - off < sizeof(*tag)) {
+			dev_err(ccci->dev, "LK tag %u header out of bounds\n",
+				count);
+			return -EINVAL;
+		}
+		tag = ccci->tag_mem + off;
+		if (!memchr(tag->name, '\0', sizeof(tag->name))) {
+			dev_err(ccci->dev, "LK tag %u has no name terminator\n",
+				count);
+			return -EINVAL;
+		}
+		data_off = le32_to_cpu(tag->data_offset);
+		data_size = le32_to_cpu(tag->data_size);
+		if (check_add_overflow(data_off, data_size, &end) ||
+		    end > ccci->tag_size) {
+			dev_err(ccci->dev, "LK tag %.*s: data out of bounds\n",
+				(int)sizeof(tag->name), tag->name);
+			return -EINVAL;
+		}
+		count++;
+		next = le32_to_cpu(tag->next_tag_offset);
+		if (!next)
+			break;
+		if (next <= off || next > ccci->tag_size - sizeof(*tag)) {
+			dev_err(ccci->dev, "LK tag %.*s: bad next offset %#x\n",
+				(int)sizeof(tag->name), tag->name, next);
+			return -EINVAL;
+		}
+		off = next;
+	}
+	*found = count;
+	return 0;
+}
+
 static const void *ccci_find_tag(struct mtk_ccci *ccci, const char *name,
 				 u32 *size)
 {
-	u32 off = 0;
-	int i;
+	u32 off = 0, i;
 
-	for (i = 0; i < 64 && off + sizeof(struct ccci_tag) <= ccci->tag_size; i++) {
-		const struct ccci_tag *tag = ccci->tag_mem + off;
+	for (i = 0; i < ccci->tag_num; i++) {
+		const struct ccci_tag *tag;
+		u32 data_off, data_size, end;
 
-		if (!strncmp(tag->name, name, sizeof(tag->name))) {
-			if (tag->data_offset > ccci->tag_size ||
-			    tag->data_size > ccci->tag_size - tag->data_offset)
-				return NULL;
-			*size = tag->data_size;
-			return ccci->tag_mem + tag->data_offset;
+		if (off > ccci->tag_size ||
+		    ccci->tag_size - off < sizeof(*tag))
+			return NULL;
+		tag = ccci->tag_mem + off;
+		data_off = le32_to_cpu(tag->data_offset);
+		data_size = le32_to_cpu(tag->data_size);
+		if (check_add_overflow(data_off, data_size, &end) ||
+		    end > ccci->tag_size)
+			return NULL;
+		if (!strcmp(tag->name, name)) {
+			*size = data_size;
+			return ccci->tag_mem + data_off;
 		}
-		if (!tag->next_tag_offset || tag->next_tag_offset <= off)
+		off = le32_to_cpu(tag->next_tag_offset);
+		if (!off)
 			break;
-		off = tag->next_tag_offset;
+	}
+	return NULL;
+}
+
+static int ccci_load_tags(struct mtk_ccci *ccci)
+{
+	struct device *dev = ccci->dev;
+	const void *prop;
+	void __iomem *map;
+	phys_addr_t base, map_base;
+	size_t size, map_off, map_size;
+	u32 count;
+	int len, ret;
+
+	if (!ccci->resv_found[0] || !ccci->resv[0].size) {
+		dev_err(dev, "no bootloader tag carveout\n");
+		return -ENODEV;
 	}
 
-	return NULL;
+	prop = of_get_property(dev->of_node, "ccci,modem_info_v2", &len);
+	if (prop && len < sizeof(ccci->lk_info)) {
+		dev_err(dev, "short ccci,modem_info_v2 property (%d bytes)\n",
+			len);
+		return -EINVAL;
+	}
+	if (prop) {
+		memcpy(&ccci->lk_info, prop, sizeof(ccci->lk_info));
+		ccci->lk_info_valid = true;
+		dev_info(dev,
+			 "LK: tags %#llx+%#x v%u n=%u ld_flag=%#x err=%d md_err=%d\n",
+			 (u64)le64_to_cpu(ccci->lk_info.tags_base),
+			 le32_to_cpu(ccci->lk_info.tags_size),
+			 le32_to_cpu(ccci->lk_info.version),
+			 le32_to_cpu(ccci->lk_info.tag_num),
+			 le32_to_cpu(ccci->lk_info.ld_flag),
+			 (s32)le32_to_cpu(ccci->lk_info.err_no),
+			 (s32)le32_to_cpu(ccci->lk_info.ld_md_errno));
+		if (le32_to_cpu(ccci->lk_info.version) < 2) {
+			dev_err(dev, "LK tag format %u not supported\n",
+				le32_to_cpu(ccci->lk_info.version));
+			return -EINVAL;
+		}
+		if (!(le32_to_cpu(ccci->lk_info.ld_flag) & CCCI_LK_LD_MD) ||
+		    le32_to_cpu(ccci->lk_info.err_no) ||
+		    le32_to_cpu(ccci->lk_info.ld_md_errno)) {
+			dev_err(dev, "LK did not load the modem (ld_flag=%#x err=%d md_err=%d)\n",
+				le32_to_cpu(ccci->lk_info.ld_flag),
+				(s32)le32_to_cpu(ccci->lk_info.err_no),
+				(s32)le32_to_cpu(ccci->lk_info.ld_md_errno));
+			return -ENODEV;
+		}
+		base = le64_to_cpu(ccci->lk_info.tags_base);
+		size = le32_to_cpu(ccci->lk_info.tags_size);
+		if (!base || !size || size > CCCI_LK_TAGS_MAX_SIZE ||
+		    !ccci_range_contains(ccci->resv[0].base,
+					 ccci->resv[0].size, base, size)) {
+			dev_err(dev, "LK tag area %#llx+%#zx outside the tag carveout\n",
+				(u64)base, size);
+			return -EINVAL;
+		}
+	} else {
+		/* Older/static DT: the tag table starts at the carveout base. */
+		base = ccci->resv[0].base;
+		size = min_t(size_t, ccci->resv[0].size,
+			     CCCI_LK_TAGS_MAX_SIZE);
+		dev_info(dev, "no ccci,modem_info_v2; using the tag carveout %pa+%#zx\n",
+			 &base, size);
+	}
+
+	map_off = offset_in_page(base);
+	if (check_add_overflow(map_off, size, &map_size) ||
+	    map_size > CCCI_LK_TAGS_MAX_SIZE + PAGE_SIZE)
+		return -EINVAL;
+	map_size = PAGE_ALIGN(map_size);
+	map_base = base - map_off;
+	map = ioremap_wc(map_base, map_size);
+	if (!map)
+		return -ENOMEM;
+
+	ccci->tag_mem = devm_kzalloc(dev, size, GFP_KERNEL);
+	if (!ccci->tag_mem) {
+		iounmap(map);
+		return -ENOMEM;
+	}
+	memcpy_fromio(ccci->tag_mem, (u8 __iomem *)map + map_off, size);
+	iounmap(map);
+	ccci->tag_size = size;
+
+	ret = ccci_walk_tags(ccci, &count);
+	if (ret)
+		return ret;
+	if (ccci->lk_info_valid && le32_to_cpu(ccci->lk_info.tag_num) &&
+	    le32_to_cpu(ccci->lk_info.tag_num) != count) {
+		dev_err(dev, "LK says %u tags but the table holds %u\n",
+			le32_to_cpu(ccci->lk_info.tag_num), count);
+		return -EINVAL;
+	}
+	ccci->tag_num = count;
+	dev_info(dev, "LK: %u tags, %u modem blocks, tag area %#llx+%#zx\n",
+		 ccci->tag_num, ccci->md_mem_num, (u64)base, size);
+	return 0;
 }
 
 static int ccci_parse_smem_layout(struct mtk_ccci *ccci, const char *tag,
@@ -675,45 +898,108 @@ static int ccci_parse_smem_layout(struct mtk_ccci *ccci, const char *tag,
 {
 	const struct ccci_tag_smem_region *r;
 	const u32 *num;
-	u32 size, n, i;
+	u32 size, n, i, id, flags, ap_offset, rsize, md_offset;
 	phys_addr_t base = cached ? ccci->c_smem_phys : ccci->nc_smem_phys;
 	size_t total = cached ? ccci->c_smem_size : ccci->nc_smem_size;
+	u64 ap_phy, end;
 
 	num = ccci_find_tag(ccci, num_tag, &size);
 	r = ccci_find_tag(ccci, tag, &size);
 	if (!num || !r)
 		return -ENOENT;
+	if (size < sizeof(*num) || size < sizeof(*r))
+		return -EINVAL;
+	n = le32_to_cpu(*num);
+	if (!n || n > size / sizeof(*r)) {
+		dev_err(ccci->dev, "%s: bad region count %u (tag %u bytes)\n",
+			tag, n, size);
+		return -EINVAL;
+	}
 
-	n = min_t(u32, *num, size / sizeof(*r));
 	for (i = 0; i < n; i++, r++) {
-		if (r->flags & SMEM_ATTR_PADDING || r->id < 0 || r->id >= SMEM_MAX)
+		id = le32_to_cpu(r->id);
+		flags = le32_to_cpu(r->flags);
+		ap_offset = le32_to_cpu(r->ap_offset);
+		rsize = le32_to_cpu(r->size);
+		md_offset = le32_to_cpu(r->md_offset);
+		ap_phy = le64_to_cpu(r->ap_phy);
+		if (flags & SMEM_ATTR_PADDING)
 			continue;
-		if (r->ap_phy != base + r->ap_offset ||
-		    r->ap_offset + r->size > total) {
-			dev_err(ccci->dev, "smem region %d out of range\n", r->id);
+		if ((s32)id < 0 || id >= SMEM_MAX)
+			continue;
+		if (!rsize)
+			continue;
+		if (check_add_overflow(ap_offset, rsize, &end) ||
+		    end > total) {
+			dev_err(ccci->dev, "smem region %u out of range\n", id);
 			return -EINVAL;
 		}
-		ccci->smem[r->id].ap_offset = r->ap_offset;
-		ccci->smem[r->id].md_addr = MD_BANK4_MD_VIEW + r->md_offset;
-		ccci->smem[r->id].size = r->size;
-		ccci->smem[r->id].cached = cached;
-		ccci->smem[r->id].valid = true;
+		if (check_add_overflow((u64)base, (u64)ap_offset, &end) ||
+		    ap_phy != end) {
+			dev_err(ccci->dev, "smem region %u address %#llx != %pa+%#x\n",
+				id, ap_phy, &base, ap_offset);
+			return -EINVAL;
+		}
+		ccci->smem[id].ap_offset = ap_offset;
+		ccci->smem[id].md_addr = MD_BANK4_MD_VIEW + md_offset;
+		ccci->smem[id].size = rsize;
+		ccci->smem[id].cached = cached;
+		ccci->smem[id].valid = true;
 		if (!cached)
 			ccci->nc_smem_used = max(ccci->nc_smem_used,
-						 r->ap_offset + r->size);
+						 ap_offset + rsize);
 	}
 
 	return 0;
 }
 
-static bool ccci_md_mem_contains(phys_addr_t base, u64 size);
+static int ccci_parse_md_mem_layout(struct mtk_ccci *ccci)
+{
+	const struct ccci_md_mem_blk *blk;
+	u32 size, n, i;
+	u64 ap, end;
+
+	blk = ccci_find_tag(ccci, "md_mem_layout", &size);
+	if (!blk)
+		return 0;
+	n = size / sizeof(*blk);
+	if (!n)
+		return 0;
+	if (n > ARRAY_SIZE(ccci->md_blk))
+		n = ARRAY_SIZE(ccci->md_blk);
+	for (i = 0; i < n; i++, blk++) {
+		ap = le64_to_cpu(blk->ap_phys);
+		if (!ap || !le32_to_cpu(blk->size) ||
+		    check_add_overflow(ap, (u64)le32_to_cpu(blk->size), &end)) {
+			dev_err(ccci->dev, "md_mem_layout entry %u invalid\n",
+				i);
+			return -EINVAL;
+		}
+		ccci->md_blk[i].ap_phys = ap;
+		ccci->md_blk[i].size = le32_to_cpu(blk->size);
+		ccci->md_blk[i].md_offset = le32_to_cpu(blk->md_offset);
+		ccci->md_blk[i].inf_flag = le32_to_cpu(blk->inf_flag);
+		ccci->md_blk[i].attr_flag = le32_to_cpu(blk->attr_flag);
+		if (ccci->md_mem_num &&
+		    !ccci_md_mem_contains(ccci, ap, ccci->md_blk[i].size))
+			dev_warn(ccci->dev,
+				 "md_mem_layout entry %u %pa+%#x outside an md_mem_usage carveout\n",
+				 i, &ccci->md_blk[i].ap_phys,
+				 ccci->md_blk[i].size);
+	}
+	ccci->md_blk_num = n;
+	dev_info(ccci->dev, "LK: md_mem_layout describes %u blocks\n", n);
+	return 0;
+}
 
 static int ccci_parse_tags(struct mtk_ccci *ccci)
 {
 	const struct ccci_tag_hdr_tbl *hdr;
 	const u32 *val;
 	const char *s;
-	u32 size;
+	phys_addr_t base;
+	u32 size, hdr_size, md_img_size;
+	u64 end;
 	int ret;
 
 	hdr = ccci_find_tag(ccci, "hdr_tbl_inf", &size);
@@ -726,19 +1012,44 @@ static int ccci_parse_tags(struct mtk_ccci *ccci)
 			hdr->errno);
 		return -ENODEV;
 	}
-	ccci->md_mem_base = hdr->base_addr;
-	ccci->md_mem_size = hdr->size;
-	if (!ccci_md_mem_contains(ccci->md_mem_base, ccci->md_mem_size))
+	base = le64_to_cpu(hdr->base_addr);
+	hdr_size = le32_to_cpu(hdr->size);
+	if (!base || !hdr_size || check_add_overflow(base, (u64)hdr_size, &end)) {
+		dev_err(ccci->dev, "bootloader modem image range %pa+%#x invalid\n",
+			&base, hdr_size);
+		return -EINVAL;
+	}
+	ccci->md_mem_base = base;
+	ccci->md_mem_size = hdr_size;
+	dev_info(ccci->dev, "LK modem image: %pa+%#x md_id=%d ver=%d md_type=%d\n",
+		 &base, hdr_size, hdr->md_id, hdr->ver, hdr->md_type);
+
+	ret = ccci_parse_md_mem_layout(ccci);
+	if (ret)
+		return ret;
+	if (!ccci_md_mem_contains(ccci, ccci->md_mem_base, ccci->md_mem_size))
 		dev_warn(ccci->dev,
-			 "modem image %pa+%#x is not inside an LK md_mem_usage carveout\n",
+			 "modem image %pa+%#x is not inside an LK md_mem carveout\n",
 			 &ccci->md_mem_base, ccci->md_mem_size);
 
 	val = ccci_find_tag(ccci, "md_capability", &size);
-	ccci->md_cap = val ? *val : 0;
+	if (val && size >= sizeof(*val))
+		ccci->md_cap = le32_to_cpu(*val);
 	val = ccci_find_tag(ccci, "md1img", &size);
-	ccci->md_img_size = val ? *val : 0;
+	if (val && size >= sizeof(*val)) {
+		md_img_size = le32_to_cpu(*val);
+		if (md_img_size && !ccci_md_mem_contains(ccci, ccci->md_mem_base,
+							 md_img_size))
+			dev_warn(ccci->dev,
+				 "md1img size %#x exceeds the modem carveout\n",
+				 md_img_size);
+		ccci->md_img_size = md_img_size;
+	}
 	val = ccci_find_tag(ccci, "md1_smem_cahce_offset", &size);
-	ccci->c_smem_md_offset = val ? *val : 0x8000000;
+	if (val && size >= sizeof(*val))
+		ccci->c_smem_md_offset = le32_to_cpu(*val);
+	else
+		ccci->c_smem_md_offset = 0x8000000;
 
 	ret = ccci_parse_smem_layout(ccci, "nc_smem_layout", "nc_smem_layout_num", false);
 	if (ret)
@@ -790,6 +1101,77 @@ static int ccci_ring_init(struct mtk_ccci *ccci, struct ccci_ring *rings,
 	}
 	*total = off;
 
+	return 0;
+}
+
+static int ccci_rings_size(const u32 *rx_size, const u32 *tx_size, u32 *total)
+{
+	u32 off = 0;
+	int i;
+
+	for (i = 0; i < CCIF_NUM_QUEUES; i++) {
+		u32 len;
+
+		if (check_add_overflow(RBF_CTL_LEN, rx_size[i], &len) ||
+		    check_add_overflow(len, tx_size[i], &len) ||
+		    check_add_overflow(off, len, &off))
+			return -E2BIG;
+	}
+	*total = off;
+	return 0;
+}
+
+/* Probe-time validation: the LK layout must hold both CCISM ring sets. */
+static int ccci_check_rings(struct mtk_ccci *ccci)
+{
+	u32 need, exp_need;
+	int ret;
+
+	if (!ccci_smem_vaddr(ccci, SMEM_CCISM_MCU) ||
+	    !ccci_smem_vaddr(ccci, SMEM_CCISM_MCU_EXP) ||
+	    !ccci_smem_vaddr(ccci, SMEM_RAW_RUNTIME_DATA)) {
+		dev_err(ccci->dev, "LK did not describe the CCIF/runtime shared memory\n");
+		return -EINVAL;
+	}
+	ret = ccci_rings_size(rx_queue_size, tx_queue_size, &need);
+	if (ret)
+		return ret;
+	if (need > ccci->smem[SMEM_CCISM_MCU].size) {
+		dev_err(ccci->dev, "CCISM_MCU %#x bytes < rings %#x\n",
+			ccci->smem[SMEM_CCISM_MCU].size, need);
+		return -ENOSPC;
+	}
+	ret = ccci_rings_size(exp_queue_size, exp_queue_size, &exp_need);
+	if (ret)
+		return ret;
+	if (exp_need > ccci->smem[SMEM_CCISM_MCU_EXP].size) {
+		dev_err(ccci->dev, "CCISM_MCU_EXP %#x bytes < rings %#x\n",
+			ccci->smem[SMEM_CCISM_MCU_EXP].size, exp_need);
+		return -ENOSPC;
+	}
+	if (ccci->smem[SMEM_RAW_RUNTIME_DATA].size < RUNTIME_AP_SIZE +
+	    RUNTIME_MD_SIZE) {
+		dev_err(ccci->dev, "RUNTIME_DATA too small (%#x)\n",
+			ccci->smem[SMEM_RAW_RUNTIME_DATA].size);
+		return -ENOSPC;
+	}
+	return 0;
+}
+
+static int ccci_rings_setup(struct mtk_ccci *ccci)
+{
+	int ret;
+
+	ret = ccci_ring_init(ccci, ccci->ring, SMEM_CCISM_MCU, rx_queue_size,
+			     tx_queue_size, &ccci->ccism_size);
+	if (ret)
+		return ret;
+	ret = ccci_ring_init(ccci, ccci->exp_ring, SMEM_CCISM_MCU_EXP,
+			     exp_queue_size, exp_queue_size,
+			     &ccci->ccism_exp_size);
+	if (ret)
+		return ret;
+	ccci->rings = ccci->ring;
 	return 0;
 }
 
@@ -2477,6 +2859,13 @@ static int ccci_start(struct mtk_ccci *ccci)
 	ccci_irqs(ccci, false);
 	flush_work(&ccci->rx_work);
 
+	ret = ccci_rings_setup(ccci);
+	if (ret) {
+		dev_err(ccci->dev, "ring setup failed: %d\n", ret);
+		ret = -EINVAL;
+		goto out;
+	}
+
 	if (!ccci->dvfsrc_started) {
 		arm_smccc_smc(MTK_SIP_DVFSRC_CONTROL, DVFSRC_INIT, 0, 0, 0, 0, 0,
 			      0, &res);
@@ -2583,6 +2972,45 @@ static ssize_t smem_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(smem);
 
+static ssize_t lk_tags_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+	u32 off = 0, i;
+	int n = 0;
+
+	for (i = 0; i < ccci->tag_num && off < ccci->tag_size; i++) {
+		const struct ccci_tag *tag = ccci->tag_mem + off;
+
+		n += sysfs_emit_at(buf, n, "%2u %-28s %u\n", i, tag->name,
+				   le32_to_cpu(tag->data_size));
+		off = le32_to_cpu(tag->next_tag_offset);
+		if (!off)
+			break;
+	}
+	return n;
+}
+static DEVICE_ATTR_RO(lk_tags);
+
+static ssize_t md_mem_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+	int i, n = 0;
+
+	for (i = 0; i < ccci->md_mem_num; i++)
+		n += sysfs_emit_at(buf, n, "resv%2d %pa+%#zx\n", i,
+				   &ccci->md_mem[i].base,
+				   ccci->md_mem[i].size);
+	for (i = 0; i < ccci->md_blk_num; i++)
+		n += sysfs_emit_at(buf, n, "blk%2d  %pa+%#x md +%#x\n", i,
+				   &ccci->md_blk[i].ap_phys,
+				   ccci->md_blk[i].size,
+				   ccci->md_blk[i].md_offset);
+	return n;
+}
+static DEVICE_ATTR_RO(md_mem);
+
 /*
  * Dump MD debug registers to the kernel log, like the downstream
  * internal_md_dump_debug_register(): enable the debug bus timeout and freeze
@@ -2645,6 +3073,8 @@ static DEVICE_ATTR_WO(pcmon);
 static struct attribute *ccci_attrs[] = {
 	&dev_attr_state.attr,
 	&dev_attr_smem.attr,
+	&dev_attr_lk_tags.attr,
+	&dev_attr_md_mem.attr,
 	&dev_attr_pcmon.attr,
 	NULL
 };
@@ -2657,77 +3087,111 @@ static const char * const ccci_resv_compat[] = {
 };
 
 /*
- * Find one of the three bootloader carveouts. Boards that describe them in
- * their DT use memory-region; the MT6878 bootloader instead appends mblock
- * nodes to /reserved-memory with only a compatible and no phandle.
+ * Find the LK carveouts once: the bootloader appends mblock-* nodes to
+ * /reserved-memory with only a compatible and no-map, no phandle. Collect
+ * every mediatek,md_mem_usage block so the modem image can be checked
+ * against all of them, and reject mapped or duplicate CCCI carveouts.
  */
-static int ccci_resv_lookup(struct mtk_ccci *ccci, int idx, phys_addr_t *phys,
-			    size_t *size)
+static int ccci_scan_reserved(struct mtk_ccci *ccci)
 {
-	struct device_node *parent, *rnp;
-	struct resource r;
-	int ret = -ENODEV;
-
-	rnp = of_parse_phandle(ccci->dev->of_node, "memory-region", idx);
-	if (rnp) {
-		if (!of_address_to_resource(rnp, 0, &r)) {
-			*phys = r.start;
-			*size = resource_size(&r);
-			ret = 0;
-		}
-		of_node_put(rnp);
-		if (!ret)
-			return 0;
-	}
+	struct device_node *parent;
+	int ret = 0;
 
 	parent = of_find_node_by_path("/reserved-memory");
 	if (!parent)
 		return -ENODEV;
 
 	for_each_available_child_of_node_scoped(parent, np) {
-		if (!of_device_is_compatible(np, ccci_resv_compat[idx]))
-			continue;
-		if (!of_address_to_resource(np, 0, &r)) {
-			*phys = r.start;
-			*size = resource_size(&r);
-			ret = 0;
-		}
-		break;
-	}
-	of_node_put(parent);
-
-	return ret;
-}
-
-static bool ccci_md_mem_contains(phys_addr_t base, u64 size)
-{
-	struct device_node *parent;
-	u64 end, r_end;
-	bool found = false;
-
-	if (!size || check_add_overflow(base, size, &end))
-		return false;
-
-	parent = of_find_node_by_path("/reserved-memory");
-	if (!parent)
-		return false;
-
-	for_each_available_child_of_node_scoped(parent, np) {
 		struct resource r;
+		int i;
 
-		if (!of_device_is_compatible(np, "mediatek,md_mem_usage"))
-			continue;
 		if (of_address_to_resource(np, 0, &r))
 			continue;
-		r_end = r.end + 1;
-		if (base >= r.start && end <= r_end) {
-			found = true;
-			break;
+
+		if (of_device_is_compatible(np, "mediatek,md_mem_usage")) {
+			if (ccci->md_mem_num < ARRAY_SIZE(ccci->md_mem)) {
+				ccci->md_mem[ccci->md_mem_num].base = r.start;
+				ccci->md_mem[ccci->md_mem_num].size =
+					resource_size(&r);
+				ccci->md_mem_num++;
+			}
+			if (!of_property_read_bool(np, "no-map"))
+				dev_warn(ccci->dev, "%pOF is mapped\n", np);
+			continue;
+		}
+
+		for (i = 0; i < ARRAY_SIZE(ccci_resv_compat); i++) {
+			if (!of_device_is_compatible(np, ccci_resv_compat[i]))
+				continue;
+			if (ccci->resv_found[i]) {
+				dev_err(ccci->dev, "duplicate %s carveout\n",
+					ccci_resv_compat[i]);
+				ret = -EINVAL;
+				continue;
+			}
+			if (!of_property_read_bool(np, "no-map")) {
+				dev_err(ccci->dev, "%pOF is mapped\n", np);
+				ret = -EINVAL;
+				continue;
+			}
+			ccci->resv[i].base = r.start;
+			ccci->resv[i].size = resource_size(&r);
+			ccci->resv_found[i] = true;
 		}
 	}
 	of_node_put(parent);
 
-	return found;
+	if (ret)
+		return ret;
+	for (int i = 0; i < ARRAY_SIZE(ccci_resv_compat); i++) {
+		if (!ccci->resv_found[i]) {
+			dev_info(ccci->dev, "no %s carveout\n",
+				 ccci_resv_compat[i]);
+			return -ENODEV;
+		}
+	}
+	if (!ccci->md_mem_num)
+		dev_warn(ccci->dev, "no mediatek,md_mem_usage carveout from LK\n");
+	return 0;
+}
+
+/*
+ * Locate one carveout: a memory-region phandle from the board DT wins; on
+ * MT6878 the bootloader instead appends mblock nodes with the compatible
+ * strings, collected by ccci_scan_reserved().
+ */
+static int ccci_resv_lookup(struct mtk_ccci *ccci, int idx, phys_addr_t *phys,
+			    size_t *size)
+{
+	struct device_node *rnp;
+	struct resource r;
+
+	rnp = of_parse_phandle(ccci->dev->of_node, "memory-region", idx);
+	if (rnp) {
+		u64 b, sz;
+
+		if (of_address_to_resource(rnp, 0, &r)) {
+			of_node_put(rnp);
+			return -EINVAL;
+		}
+		if (!of_property_read_bool(rnp, "no-map")) {
+			dev_err(ccci->dev, "%pOF is mapped\n", rnp);
+			of_node_put(rnp);
+			return -EINVAL;
+		}
+		b = r.start;
+		sz = resource_size(&r);
+		of_node_put(rnp);
+		*phys = b;
+		*size = sz;
+		return 0;
+	}
+
+	if (!ccci->resv_found[idx])
+		return -ENODEV;
+	*phys = ccci->resv[idx].base;
+	*size = ccci->resv[idx].size;
+	return 0;
 }
 
 /*
@@ -2774,7 +3238,7 @@ static void ccci_check_firmware(struct mtk_ccci *ccci)
 }
 
 static void *ccci_map_region(struct mtk_ccci *ccci, int idx, phys_addr_t *phys,
-			     size_t *size, bool io)
+			     size_t *size)
 {
 	int ret;
 
@@ -2783,9 +3247,7 @@ static void *ccci_map_region(struct mtk_ccci *ccci, int idx, phys_addr_t *phys,
 		return ERR_PTR(ret);
 	if (!*size)
 		return ERR_PTR(-EINVAL);
-	if (io)
-		return devm_ioremap_wc(ccci->dev, *phys, *size);
-	return devm_memremap(ccci->dev, *phys, *size, MEMREMAP_WB);
+	return devm_ioremap_wc(ccci->dev, *phys, *size);
 }
 
 /* Registers owned by the clock and power domain drivers */
@@ -2836,18 +3298,28 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	    !ccci->bus_prot_base[1] || !ccci->dpmaif_ao || !ccci->dpmaif_pd)
 		return dev_err_probe(dev, -ENOMEM, "failed to map the power registers\n");
 
-	ccci->tag_mem = ccci_map_region(ccci, 0, &phys, &ccci->tag_size, false);
-	if (IS_ERR_OR_NULL(ccci->tag_mem))
-		return dev_err_probe(dev, -ENOMEM, "no tag memory\n");
-	ccci->nc_smem = ccci_map_region(ccci, 1, &ccci->nc_smem_phys,
-					&ccci->nc_smem_size, true);
-	if (IS_ERR_OR_NULL(ccci->nc_smem))
-		return dev_err_probe(dev, -ENOMEM, "no shared memory\n");
-	ccci->c_smem = ccci_map_region(ccci, 2, &ccci->c_smem_phys,
-				       &ccci->c_smem_size, true);
-	if (IS_ERR_OR_NULL(ccci->c_smem))
-		return dev_err_probe(dev, -ENOMEM, "no cached shared memory\n");
+	ret = ccci_scan_reserved(ccci);
+	if (ret)
+		return dev_err_probe(dev, ret, "modem reserved memory not found\n");
+	ret = ccci_resv_lookup(ccci, 0, &phys, &ccci->tag_carveout_size);
+	if (ret)
+		return dev_err_probe(dev, ret, "no tag carveout\n");
+	ccci->tag_phys = phys;
 
+	ccci->nc_smem = ccci_map_region(ccci, 1, &ccci->nc_smem_phys,
+				       &ccci->nc_smem_size);
+	if (IS_ERR(ccci->nc_smem))
+		return dev_err_probe(dev, PTR_ERR(ccci->nc_smem),
+				     "no non-cached shared memory\n");
+	ccci->c_smem = ccci_map_region(ccci, 2, &ccci->c_smem_phys,
+				      &ccci->c_smem_size);
+	if (IS_ERR(ccci->c_smem))
+		return dev_err_probe(dev, PTR_ERR(ccci->c_smem),
+				     "no cached shared memory\n");
+
+	ret = ccci_load_tags(ccci);
+	if (ret)
+		return dev_err_probe(dev, ret, "unusable LK modem tags\n");
 	ret = ccci_parse_tags(ccci);
 	if (ret)
 		return ret;
@@ -2861,14 +3333,9 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "no memory for the data path\n");
 
-	ret = ccci_ring_init(ccci, ccci->ring, SMEM_CCISM_MCU, rx_queue_size,
-			     tx_queue_size, &ccci->ccism_size);
+	ret = ccci_check_rings(ccci);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to set up the rings\n");
-	ret = ccci_ring_init(ccci, ccci->exp_ring, SMEM_CCISM_MCU_EXP,
-			     exp_queue_size, exp_queue_size, &ccci->ccism_exp_size);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to set up the exception rings\n");
+		return dev_err_probe(dev, ret, "LK shared memory cannot hold the rings\n");
 
 	ccci->irq = platform_get_irq(pdev, 0);
 	if (ccci->irq < 0)

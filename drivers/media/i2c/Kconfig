@@ -885,6 +885,15 @@ config VIDEO_S5K3K1
 	  To compile this driver as a module, choose M here: the module
 	  will be called s5k3k1.
 
+config VIDEO_DW9784
+	tristate "Dongwoon DW9784 OIS support (probe stub)"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Probe-only driver for the Dongwoon DW9784 OIS controller on the
+	  telephoto camera of the Motorola Edge 2025 (oulu). The firmware
+	  download and OIS controls are not implemented yet.
+
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
 	select V4L2_CCI_I2C

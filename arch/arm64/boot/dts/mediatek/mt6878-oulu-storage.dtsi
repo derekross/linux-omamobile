@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) UFS storage fragment
+ *
+ * Include from the oulu board DTS after mt6878.dtsi (which defines topckgen,
+ * ufscfg_ao, ufscfg_pdn and clk26m) and after the PMIC fragment (which defines
+ * mt6363_vemc and mt6363_vufs12).
+ *
+ * The nodes stay disabled until UFS has passed the on-device bring-up gates.
+ * The ufscfg_ao/ufscfg_pdn compatible overrides add "simple-mfd" so their
+ * ti,syscon-reset children are populated as platform devices; the base
+ * mt6878-clock binding must allow that fallback compatible for these nodes.
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/reset/ti-syscon.h>
+
+&ufscfg_ao {
+	compatible = "mediatek,mt6878-ufscfg-ao", "syscon", "simple-mfd";
+
+	ufscfgao_rst: reset-controller {
+		compatible = "ti,syscon-reset";
+		#reset-cells = <1>;
+
+		ti,reset-bits = <
+			/* UFS M-PHY reset: bit 8 */
+			0x48 8 0x4c 8 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+		>;
+	};
+};
+
+&ufscfg_pdn {
+	compatible = "mediatek,mt6878-ufscfg-pdn", "syscon", "simple-mfd";
+
+	ufscfgpdn_rst: reset-controller {
+		compatible = "ti,syscon-reset";
+		#reset-cells = <1>;
+
+		ti,reset-bits = <
+			/* UFS UniPro reset: bit 0 */
+			0x48 0 0x4c 0 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+			/* UFS crypto reset: bit 1 */
+			0x48 1 0x4c 1 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+			/* UFSHCI reset: bit 2 */
+			0x48 2 0x4c 2 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+		>;
+	};
+};
+
+/ {
+	soc {
+		ufsphy: ufs-phy@112a0000 {
+			compatible = "mediatek,mt6878-ufsphy",
+				     "mediatek,mt8183-ufsphy";
+			reg = <0 0x112a0000 0 0x10000>;
+			#phy-cells = <0>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "unipro", "mp";
+			status = "disabled";
+		};
+
+		ufshci: ufshci@112b0000 {
+			compatible = "mediatek,mt6878-ufshci";
+			reg = <0 0x112b0000 0 0x2300>;
+			phys = <&ufsphy>;
+			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH 0>;
+
+			clocks =
+				<&topckgen CLK_TOP_UFS_SEL>,
+				<&topckgen CLK_TOP_AES_UFSFDE_SEL>,
+				<&topckgen CLK_TOP_UFS_MBIST_SEL>,
+				<&ufscfg_ao CLK_UFSAO_UNIPRO_TX_SYM>,
+				<&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM0>,
+				<&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM1>,
+				<&ufscfg_ao CLK_UFSAO_UNIPRO_SYS>,
+				<&ufscfg_ao CLK_UFSAO_UNIPRO_SAP_CFG>,
+				<&ufscfg_ao CLK_UFSAO_PHY_TOP_AHB_S_BUS>,
+				<&ufscfg_pdn CLK_UFSPDN_UFSHCI>,
+				<&ufscfg_pdn CLK_UFSPDN_UFSHCI_AES>,
+				<&ufscfg_pdn CLK_UFSPDN_UFSHCI_AHB>,
+				<&ufscfg_pdn CLK_UFSPDN_UFSHCI_AXI>;
+
+			clock-names =
+				"ufs_sel",
+				"ufs_fde",
+				"ufs_mbist",
+				"unipro_tx_sym",
+				"unipro_rx_sym0",
+				"unipro_rx_sym1",
+				"unipro_sys",
+				"unipro_phy_sap",
+				"phy_top_ahb_s_bus",
+				"ufshci_ufs",
+				"ufshci_aes",
+				"ufshci_ufs_ahb",
+				"ufshci_aes_axi";
+
+			freq-table-hz =
+				<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
+				<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
+				<0 0>;
+
+			/*
+			 * The DA/preloader UFS init log reports 1 lane; confirm
+			 * on the first probe (a "lane mismatch" error means the
+			 * host reports 2 connected lanes and this is wrong).
+			 */
+			lanes-per-direction = <1>;
+
+			resets = <&ufscfgpdn_rst 0>,
+				 <&ufscfgpdn_rst 1>,
+				 <&ufscfgpdn_rst 2>;
+			reset-names = "unipro_rst",
+				      "crypto_rst",
+				      "hci_rst";
+
+			/*
+			 * The UFS device reports UFS 2.20 (wSpecVersion 0x0220):
+			 * for wspecversion < 0x0300 ufs_mtk_vreg_fix_vccqx()
+			 * keeps vccq2 always-on and disables vccq, so the 1.2 V
+			 * rail (stock DT's vccq-supply, mt6363_vufs12) is
+			 * modelled as vccq2-supply. The stock DT describes no
+			 * separate 1.8 V UFS rail; mt6363_vufs18 is kept
+			 * always-on for DVDD18_IORB (GPIO).
+			 */
+			vcc-supply = <&mt6363_vemc>;
+			vccq2-supply = <&mt6363_vufs12>;
+
+			mediatek,ufs-disable-mcq;
+			mediatek,ufs-rtff-mtcmos;
+			status = "disabled";
+		};
+	};
+};

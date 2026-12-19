@@ -31,15 +31,15 @@
 &soc {
 	modem@10209000 {
 		compatible = "mediatek,mt6878-ccci";
-		reg = <0x0 0x10209000 0x1000>,	/* AP CCIF0 */
-		      <0x0 0x1020a000 0x1000>,	/* MD CCIF0 */
-		      <0x0 0x1020e000 0x1000>,	/* INFRACFG */
-		      <0x0 0x1c001000 0x1000>,	/* SPM MD power controls */
-		      <0x0 0x10000000 0x1000>,	/* TOPCKGEN MD clock mode */
-		      <0x0 0x10001000 0x1000>,	/* INFRACFG AO bus protection */
-		      <0x0 0x10270000 0x1000>,	/* NEMICFG bus protection */
-		      <0x0 0x10014000 0x1000>,	/* DPMAIF AO */
-		      <0x0 0x1022d000 0x1000>;	/* DPMAIF PD */
+		reg = <0x0 0x10209000 0x0 0x1000>,	/* AP CCIF0 */
+		      <0x0 0x1020a000 0x0 0x1000>,	/* MD CCIF0 */
+		      <0x0 0x1020e000 0x0 0x1000>,	/* INFRACFG */
+		      <0x0 0x1c001000 0x0 0x1000>,	/* SPM MD power controls */
+		      <0x0 0x10000000 0x0 0x1000>,	/* TOPCKGEN MD clock mode */
+		      <0x0 0x10001000 0x0 0x1000>,	/* INFRACFG AO bus protection */
+		      <0x0 0x10270000 0x0 0x1000>,	/* NEMICFG bus protection */
+		      <0x0 0x10014000 0x0 0x1000>,	/* DPMAIF AO */
+		      <0x0 0x1022d000 0x0 0x1000>;	/* DPMAIF PD */
 		reg-names = "ap-ccif", "md-ccif", "infracfg", "spm", "topckgen",
 			    "infracfg-ao", "nemicfg", "dpmaif-ao", "dpmaif-pd";
 		interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,

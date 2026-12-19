@@ -21,6 +21,7 @@
  *
  * Based on drivers/media/i2c/imx896.c (GPL-2.0-only, Omarchy Mobile).
  */
+#include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
@@ -45,6 +46,9 @@
 
 #define IMX896_REG_CHIP_ID		CCI_REG16(0x0016)
 #define IMX896_CHIP_ID			0x0896
+#define IMX896_REG_HW_REVISION		CCI_REG8(0x0018)
+#define IMX896_HW_REVISION_MP		BIT(4)
+#define IMX896_NUM_DATA_LANES		3
 #define IMX896_REG_FRAME_COUNT		CCI_REG16(0x0005)
 #define IMX896_REG_MODE_SELECT		CCI_REG8(0x0100)
 #define IMX896_MODE_STANDBY		0x00
@@ -481,9 +485,14 @@ static int imx896_load_builtin(struct imx896 *s)
 				      4096, 3072, 14032, 3225);
 	if (ret)
 		return ret;
+	ret = imx896_set_builtin_mode(s, imx896_full_res_regs,
+				      ARRAY_SIZE(imx896_full_res_regs),
+				      8192, 6144, 14032, 6451);
+	if (ret)
+		return ret;
 
-	s->native.width = 4096;
-	s->native.height = 3072;
+	s->native.width = 8192;
+	s->native.height = 6144;
 	dev_info(s->dev, "using built-in GPL IMX896 register tables\n");
 	return 0;
 }
@@ -597,6 +606,15 @@ static int imx896_check_link_freqs(struct imx896 *s)
 	    bus.bus_type != V4L2_MBUS_CSI2_DPHY) {
 		v4l2_fwnode_endpoint_free(&bus);
 		return dev_err_probe(s->dev, -EINVAL, "not a CSI-2 endpoint\n");
+	}
+
+	if (bus.bus.mipi_csi2.num_data_lanes != IMX896_NUM_DATA_LANES) {
+		ret = dev_err_probe(s->dev, -EINVAL,
+				    "only %u data lanes are supported, got %u\n",
+				    IMX896_NUM_DATA_LANES,
+				    bus.bus.mipi_csi2.num_data_lanes);
+		v4l2_fwnode_endpoint_free(&bus);
+		return ret;
 	}
 
 	/* Only modes whose link frequency the board allows are offered. */
@@ -1218,7 +1236,7 @@ static const struct v4l2_subdev_internal_ops imx896_internal_ops = {
 
 static int imx896_identify(struct imx896 *s)
 {
-	u64 id;
+	u64 id, rev;
 	int ret;
 
 	ret = cci_read(s->regmap, IMX896_REG_CHIP_ID, &id, NULL);
@@ -1232,6 +1250,16 @@ static int imx896_identify(struct imx896 *s)
 
 	dev_info(s->dev, "%s, model 0x%04llx%s\n", s->var->name, id,
 		 s->vflip ? ", vertical flip" : "");
+
+	ret = cci_read(s->regmap, IMX896_REG_HW_REVISION, &rev, NULL);
+	if (ret)
+		return dev_err_probe(s->dev, ret,
+				     "hardware revision read failed\n");
+
+	if (!(rev & IMX896_HW_REVISION_MP))
+		dev_warn(s->dev,
+			 "pre-production silicon (revision 0x%02llx), the initialisation table may not match\n",
+			 rev);
 
 	return 0;
 }
@@ -1301,8 +1329,8 @@ static int imx896_probe(struct i2c_client *client)
 	if (ret)
 		goto err_fw;
 
-	/* Default to the largest mode the board allows */
-	s->mode = imx896_find_mode(s, U16_MAX, U16_MAX);
+	/* Default to the binned 4096x3072 preview; larger modes stay selectable */
+	s->mode = imx896_find_mode(s, 4096, 3072);
 
 	ret = imx896_power_on(dev);
 	if (ret)

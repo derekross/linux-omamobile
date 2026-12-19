@@ -56,6 +56,8 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/overflow.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/poll.h>
 #include <linux/random.h>
 #include <linux/regulator/consumer.h>
@@ -66,6 +68,7 @@
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
+#include <uapi/linux/ccci.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <asm/arch_timer.h>
@@ -230,6 +233,8 @@ static const struct ccci_bus_prot md_bus_prot[] = {
 #define PIT_FRAG			BIT(2)
 #define PIT_BID				GENMASK(15, 3)
 #define PIT_LEN				GENMASK(31, 16)
+#define PIT_MSG_CSUM			GENMASK(3, 2)
+#define PIT_MSG_ERROR			BIT(4)
 #define PIT_MSG_CHANNEL			GENMASK(23, 16)
 #define PIT_MSG_DROP			BIT(31)
 #define PIT_SEQ				GENMASK(7, 0)
@@ -572,9 +577,16 @@ struct ccci_port {
 	struct sk_buff_head rx_list;
 	wait_queue_head_t rx_wq;
 	struct mutex tx_mutex;
+	atomic_t open;
+	u64 rx_pkts;
+	u64 tx_pkts;
 };
 
 #define CCCI_PORT_RX_MAX		256
+
+#define CCCI_MIPC_PORT(n)						\
+	{ .name = "ccci_mipc" #n, .rx_ch = 214 + 2 * (n),		\
+	  .tx_ch = 215 + 2 * (n), .txq = 5 }
 
 static const struct ccci_port ccci_port_cfg[] = {
 	{ .name = "ccci_fs",     .rx_ch = 14,  .tx_ch = 15,  .txq = 4, .user_header = true },
@@ -582,8 +594,11 @@ static const struct ccci_port ccci_port_cfg[] = {
 	{ .name = "ccci_ipc",    .rx_ch = 34,  .tx_ch = 36,  .txq = 1, .user_header = true },
 	{ .name = "ccci_at",     .rx_ch = 10,  .tx_ch = 12,  .txq = 5 },
 	{ .name = "ccci_at2",    .rx_ch = 38,  .tx_ch = 40,  .txq = 1 },
-	{ .name = "ccci_mipc0",  .rx_ch = 214, .tx_ch = 215, .txq = 5 },
-	{ .name = "ccci_mipc1",  .rx_ch = 216, .tx_ch = 217, .txq = 5 },
+	CCCI_MIPC_PORT(0), CCCI_MIPC_PORT(1), CCCI_MIPC_PORT(2),
+	CCCI_MIPC_PORT(3), CCCI_MIPC_PORT(4), CCCI_MIPC_PORT(5),
+	CCCI_MIPC_PORT(6), CCCI_MIPC_PORT(7), CCCI_MIPC_PORT(8),
+	CCCI_MIPC_PORT(9),
+	{ .name = "ccci_aud",    .rx_ch = 4,   .tx_ch = 5,   .txq = 0 },
 };
 
 struct mtk_ccci {
@@ -616,6 +631,8 @@ struct mtk_ccci {
 	struct sk_buff *rx_skb;		/* packet being assembled */
 	int rx_channel;
 	bool rx_drop;
+	bool rx_msg;
+	bool rx_csum_ok;
 	spinlock_t tx_lock;
 	u32 drb_wr, drb_rel;
 	struct {
@@ -698,6 +715,8 @@ struct mtk_ccci {
 	u32 last_rx_size;
 
 	struct mutex lock;		/* held during a start/stop */
+	unsigned long wake_irqs;
+	u32 last_wake_ch;
 	enum md_state state;
 	wait_queue_head_t state_wq;
 	u32 last_rx_len;
@@ -1987,13 +2006,36 @@ static irqreturn_t ccci_wdt_irq(int irq, void *data)
 
 /* Character devices */
 
+static bool ccci_port_tx_allowed(const struct ccci_port *port)
+{
+	const struct mtk_ccci *ccci = port->ccci;
+
+	if (READ_ONCE(ccci->state) == MD_STATE_READY)
+		return true;
+	if (port->user_header &&
+	    (READ_ONCE(ccci->state) == MD_STATE_WAIT_HS1 ||
+	     READ_ONCE(ccci->state) == MD_STATE_WAIT_HS2))
+		return true;
+	return false;
+}
+
 static int ccci_port_open(struct inode *inode, struct file *file)
 {
 	struct ccci_port *port = container_of(file->private_data,
 					      struct ccci_port, misc);
 
+	if (atomic_cmpxchg(&port->open, 0, 1))
+		return -EBUSY;
 	file->private_data = port;
-	return nonseekable_open(inode, file);
+	return stream_open(inode, file);
+}
+
+static int ccci_port_release(struct inode *inode, struct file *file)
+{
+	struct ccci_port *port = file->private_data;
+
+	atomic_set(&port->open, 0);
+	return 0;
 }
 
 static ssize_t ccci_port_read(struct file *file, char __user *buf,
@@ -2032,6 +2074,7 @@ static ssize_t ccci_port_read(struct file *file, char __user *buf,
 	} else {
 		kfree_skb(skb);
 	}
+	port->rx_pkts++;
 
 	return len;
 }
@@ -2046,9 +2089,7 @@ static ssize_t ccci_port_write(struct file *file, const char __user *buf,
 	void *data;
 	int ret;
 
-	if (ccci->state != MD_STATE_READY &&
-	    !(port->user_header && (ccci->state == MD_STATE_WAIT_HS1 ||
-				    ccci->state == MD_STATE_WAIT_HS2)))
+	if (!ccci_port_tx_allowed(port))
 		return -ENODEV;
 
 	if (port->user_header) {
@@ -2080,6 +2121,8 @@ static ssize_t ccci_port_write(struct file *file, const char __user *buf,
 			!(file->f_flags & O_NONBLOCK));
 	mutex_unlock(&port->tx_mutex);
 	kfree(data);
+	if (!ret)
+		port->tx_pkts++;
 
 	return ret ? ret : off + len;
 }
@@ -2092,9 +2135,67 @@ static __poll_t ccci_port_poll(struct file *file, poll_table *wait)
 	poll_wait(file, &port->rx_wq, wait);
 	if (!skb_queue_empty(&port->rx_list))
 		mask |= EPOLLIN | EPOLLRDNORM;
-	if (port->ccci->state == MD_STATE_READY)
+	if (ccci_port_tx_allowed(port))
 		mask |= EPOLLOUT | EPOLLWRNORM;
 	return mask;
+}
+
+static long ccci_port_ioctl(struct file *file, unsigned int cmd,
+			    unsigned long arg)
+{
+	struct ccci_port *port = file->private_data;
+	struct mtk_ccci *ccci = port->ccci;
+	void __user *uarg = (void __user *)arg;
+
+	switch (cmd) {
+	case CCCI_IOC_GET_MD_STATE: {
+		__u32 state = READ_ONCE(ccci->state);
+
+		return copy_to_user(uarg, &state, sizeof(state)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_GET_BOOT_STATUS: {
+		struct ccci_ioc_boot_status st = {
+			.status = { READ_ONCE(ccci->boot_status[0]),
+				    READ_ONCE(ccci->boot_status[1]) },
+			.state = READ_ONCE(ccci->state),
+		};
+
+		return copy_to_user(uarg, &st, sizeof(st)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_GET_MD_INFO: {
+		struct ccci_ioc_md_info info = {
+			.version = 1,
+			.state = READ_ONCE(ccci->state),
+			.md_cap = ccci->md_cap,
+			.md_img_size = ccci->md_img_size,
+			.md_mem_base = ccci->md_mem_base,
+			.md_mem_size = ccci->md_mem_size,
+			.smem_count = 0,
+			.tag_count = ccci->tag_num,
+		};
+		int i;
+
+		for (i = 0; i < SMEM_MAX; i++)
+			if (ccci->smem[i].valid)
+				info.smem_count++;
+		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_GET_CHANNEL: {
+		struct ccci_ioc_channel_info info = {
+			.rx_ch = port->rx_ch,
+			.tx_ch = port->tx_ch,
+			.txq = port->txq,
+			.flags = (port->user_header ?
+				  CCCI_CHANNEL_F_USER_HEADER : 0) |
+				 (ccci_port_tx_allowed(port) ?
+				  CCCI_CHANNEL_F_READY : 0),
+		};
+
+		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
+	}
+	default:
+		return -ENOTTY;
+	}
 }
 
 /*
@@ -2122,9 +2223,12 @@ static int ccci_port_mmap(struct file *file, struct vm_area_struct *vma)
 static const struct file_operations ccci_port_fops = {
 	.owner = THIS_MODULE,
 	.open = ccci_port_open,
+	.release = ccci_port_release,
 	.read = ccci_port_read,
 	.write = ccci_port_write,
 	.poll = ccci_port_poll,
+	.unlocked_ioctl = ccci_port_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 	.mmap = ccci_port_mmap,
 };
 
@@ -2501,13 +2605,21 @@ static void dpmaif_rx_deliver(struct mtk_ccci *ccci)
 {
 	struct sk_buff *skb = ccci->rx_skb;
 	struct net_device *ndev;
+	int ch = ccci->rx_channel;
+	bool drop = ccci->rx_drop, csum = ccci->rx_csum_ok;
 
 	ccci->rx_skb = NULL;
-	if (ccci->rx_channel >= CCMNI_NUM || ccci->rx_drop) {
-		dev_kfree_skb_any(skb);
+	ccci->rx_msg = false;
+	ccci->rx_drop = false;
+	ccci->rx_csum_ok = false;
+	ccci->rx_channel = CCMNI_NUM;
+	if (!skb)
 		return;
-	}
-	ndev = ccci->ccmni[ccci->rx_channel];
+	if (drop || ch < 0 || ch >= CCMNI_NUM || !skb->len)
+		goto drop;
+	ndev = ccci->ccmni[ch];
+	if (!ndev || !netif_running(ndev))
+		goto drop;
 	switch (skb->data[0] & 0xf0) {
 	case 0x40:
 		skb->protocol = htons(ETH_P_IP);
@@ -2516,16 +2628,21 @@ static void dpmaif_rx_deliver(struct mtk_ccci *ccci)
 		skb->protocol = htons(ETH_P_IPV6);
 		break;
 	default:
-		ndev->stats.rx_errors++;
-		dev_kfree_skb_any(skb);
-		return;
+		goto drop_dev;
 	}
 	skb->dev = ndev;
+	if (csum)
+		skb->ip_summed = CHECKSUM_UNNECESSARY;
 	skb_reset_mac_header(skb);
 	skb_reset_network_header(skb);
 	ndev->stats.rx_packets++;
 	ndev->stats.rx_bytes += skb->len;
 	napi_gro_receive(&ccci->napi, skb);
+	return;
+drop_dev:
+	ndev->stats.rx_errors++;
+drop:
+	dev_kfree_skb_any(skb);
 }
 
 /* One data PIT entry: copy its buffer into the packet being assembled */
@@ -2538,23 +2655,37 @@ static int dpmaif_rx_data(struct mtk_ccci *ccci, const u32 *pit)
 	dma_addr_t a = pit[1] | (dma_addr_t)(pit[2] & 0xff) << 32;
 	typeof(ccci->dpmaif_bat_buf) *buf = frg ? &ccci->dpmaif_frg_buf :
 						   &ccci->dpmaif_bat_buf;
-	struct sk_buff *skb = ccci->rx_skb;
+	struct sk_buff *skb;
 
 	if (entry >= DPMAIF_BAT_CNT || a < buf->dma ||
-	    a - buf->dma + len > buf->size)
+	    a - buf->dma > buf->size || len > buf->size - (a - buf->dma))
 		return -EINVAL;
 
-	if (!frg) {
-		dev_kfree_skb_any(skb);
-		skb = napi_alloc_skb(&ccci->napi, len);
-		ccci->rx_skb = skb;
-	} else if (skb && skb_tailroom(skb) < len &&
-		   pskb_expand_head(skb, 0, len - skb_tailroom(skb), GFP_ATOMIC)) {
-		dev_kfree_skb_any(skb);
-		skb = ccci->rx_skb = NULL;
+	if (len && !ccci->rx_drop && ccci->rx_msg) {
+		if (!frg) {
+			dev_kfree_skb_any(ccci->rx_skb);
+			skb = napi_alloc_skb(&ccci->napi, len);
+			ccci->rx_skb = skb;
+			if (!skb)
+				ccci->rx_drop = true;
+			else
+				skb_put_data(skb, buf->cpu + (a - buf->dma), len);
+		} else {
+			skb = ccci->rx_skb;
+			if (!skb) {
+				ccci->rx_drop = true;
+			} else if (skb_tailroom(skb) < len &&
+				   pskb_expand_head(skb, 0,
+						    len - skb_tailroom(skb),
+						    GFP_ATOMIC)) {
+				dev_kfree_skb_any(skb);
+				ccci->rx_skb = NULL;
+				ccci->rx_drop = true;
+			} else {
+				skb_put_data(skb, buf->cpu + (a - buf->dma), len);
+			}
+		}
 	}
-	if (skb)
-		skb_put_data(skb, buf->cpu + (a - buf->dma), len);
 
 	dpmaif_bat_return(ccci, frg, entry);
 	return 0;
@@ -2611,13 +2742,25 @@ static int dpmaif_poll(struct napi_struct *napi, int budget)
 		ccci->pit_seq = ccci->pit_seq == PIT_SEQ_MAX ? 0 : ccci->pit_seq + 1;
 
 		if (pit[0] & PIT_MSG) {
+			if (ccci->rx_skb) {
+				dev_kfree_skb_any(ccci->rx_skb);
+				ccci->rx_skb = NULL;
+			}
+			ccci->rx_msg = true;
 			ccci->rx_channel = FIELD_GET(PIT_MSG_CHANNEL, pit[0]);
-			ccci->rx_drop = pit[0] & PIT_MSG_DROP;
+			ccci->rx_drop = pit[0] & (PIT_MSG_DROP | PIT_MSG_ERROR);
+			ccci->rx_csum_ok = FIELD_GET(PIT_MSG_CSUM, pit[0]) == 0;
+		} else if (!ccci->rx_msg) {
+			/* data before any message PIT: drop and return the buffer */
+			ccci->rx_drop = true;
+			if (dpmaif_rx_data(ccci, pit))
+				dev_err_ratelimited(ccci->dev, "PIT %u: bad buffer %08x %08x %08x\n",
+						    ccci->pit_rd, pit[0], pit[1], pit[2]);
 		} else {
 			if (dpmaif_rx_data(ccci, pit))
 				dev_err_ratelimited(ccci->dev, "PIT %u: bad buffer %08x %08x %08x\n",
 						    ccci->pit_rd, pit[0], pit[1], pit[2]);
-			if (!(pit[0] & PIT_CONT) && ccci->rx_skb) {
+			if (!(pit[0] & PIT_CONT)) {
 				dpmaif_rx_deliver(ccci);
 				done++;
 			}
@@ -2699,8 +2842,13 @@ static netdev_tx_t ccmni_xmit(struct sk_buff *skb, struct net_device *ndev)
 	if (!ccci->dpmaif_up || skb_linearize(skb))
 		goto drop;
 
+	if (len > FIELD_MAX(DRB_LEN))
+		goto drop;
+
 	spin_lock_bh(&ccci->tx_lock);
-	if ((ccci->drb_rel - ccci->drb_wr - 1) % DPMAIF_DRB_CNT < 2) {
+	if (!ccci->dpmaif_up ||
+	    ((ccci->drb_wr + DPMAIF_DRB_CNT - ccci->drb_rel) %
+	     DPMAIF_DRB_CNT) + 2 > DPMAIF_DRB_CNT) {
 		netif_stop_queue(ndev);
 		spin_unlock_bh(&ccci->tx_lock);
 		return NETDEV_TX_BUSY;
@@ -2740,7 +2888,26 @@ drop:
 	return NETDEV_TX_OK;
 }
 
+static int ccmni_open(struct net_device *ndev)
+{
+	struct ccmni *priv = netdev_priv(ndev);
+
+	if (priv->ccci->dpmaif_up)
+		netif_carrier_on(ndev);
+	netif_start_queue(ndev);
+	return 0;
+}
+
+static int ccmni_stop(struct net_device *ndev)
+{
+	netif_stop_queue(ndev);
+	netif_carrier_off(ndev);
+	return 0;
+}
+
 static const struct net_device_ops ccmni_ops = {
+	.ndo_open = ccmni_open,
+	.ndo_stop = ccmni_stop,
 	.ndo_start_xmit = ccmni_xmit,
 };
 
@@ -3724,6 +3891,7 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 		skb_queue_head_init(&port->rx_list);
 		init_waitqueue_head(&port->rx_wq);
 		mutex_init(&port->tx_mutex);
+		atomic_set(&port->open, 0);
 		port->misc.minor = MISC_DYNAMIC_MINOR;
 		port->misc.name = port->name;
 		port->misc.fops = &ccci_port_fops;
@@ -3743,6 +3911,11 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to set up the network interfaces\n");
 	}
 
+	/* the modem can wake an s2idle AP through CCIF/DPMAIF/WDT */
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		dev_warn(dev, "modem wakeup init failed: %d\n", ret);
+
 	return 0;
 }
 
@@ -3751,6 +3924,12 @@ static void mtk_ccci_remove(struct platform_device *pdev)
 	struct mtk_ccci *ccci = platform_get_drvdata(pdev);
 	int i;
 
+	mutex_lock(&ccci->lock);
+	if (ccci->irqs_on || ccci->modem_powered || ccci->dpmaif_up)
+		ccci_stop_locked(ccci);
+	mutex_unlock(&ccci->lock);
+	cancel_work_sync(&ccci->recovery_work);
+
 	for (i = 0; i < ARRAY_SIZE(ccci->ports); i++) {
 		misc_deregister(&ccci->ports[i].misc);
 		skb_queue_purge(&ccci->ports[i].rx_list);
@@ -3758,6 +3937,78 @@ static void mtk_ccci_remove(struct platform_device *pdev)
 	cancel_work_sync(&ccci->rx_work);
 	ccci_net_exit(ccci);
 }
+
+static int ccci_suspend_noirq(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	if (!ccci->irqs_on)
+		return 0;
+	ccci->last_wake_ch = readl(ccci->ap_ccif + CCIF_RCHNUM);
+	dev_info(dev, "suspend: CCIF pending %#x busy %#x\n",
+		 ccci->last_wake_ch, readl(ccci->ap_ccif + CCIF_BUSY));
+	return 0;
+}
+
+static int ccci_resume_noirq(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+	struct arm_smccc_res res;
+	u32 rch = 0;
+
+	if (ccci->irqs_on)
+		rch = readl(ccci->ap_ccif + CCIF_RCHNUM);
+	if (ccci->modem_powered) {
+		/* TF-A reports whether CCIF0 woke the AP */
+		ccci_smc(MD_CLOCK_REQUEST, CLK_WAKEUP_AP_SRC, &res);
+		if (res.a1 || rch)
+			pm_wakeup_event(dev, 0);
+		dev_info(dev, "resume: CCIF pending %#x, TF-A %lx %lx %lx %lx\n",
+			 rch, res.a0, res.a1, res.a2, res.a3);
+	}
+	return 0;
+}
+
+static int ccci_suspend_late(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	ccci->wake_irqs = 0;
+	if (ccci->irqs_on &&
+	    !enable_irq_wake(ccci->irq))
+		ccci->wake_irqs |= BIT(0);
+	if (ccci->irqs_on &&
+	    !enable_irq_wake(ccci->irq_exp))
+		ccci->wake_irqs |= BIT(1);
+	if (ccci->wdt_on && !enable_irq_wake(ccci->irq_wdt))
+		ccci->wake_irqs |= BIT(2);
+	if (ccci->dpmaif_up && !enable_irq_wake(ccci->irq_dpmaif))
+		ccci->wake_irqs |= BIT(3);
+	return 0;
+}
+
+static int ccci_resume_early(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	if (ccci->wake_irqs & BIT(0))
+		disable_irq_wake(ccci->irq);
+	if (ccci->wake_irqs & BIT(1))
+		disable_irq_wake(ccci->irq_exp);
+	if (ccci->wake_irqs & BIT(2))
+		disable_irq_wake(ccci->irq_wdt);
+	if (ccci->wake_irqs & BIT(3))
+		disable_irq_wake(ccci->irq_dpmaif);
+	ccci->wake_irqs = 0;
+	return 0;
+}
+
+static const struct dev_pm_ops ccci_pm_ops = {
+	.suspend_late = ccci_suspend_late,
+	.suspend_noirq = ccci_suspend_noirq,
+	.resume_noirq = ccci_resume_noirq,
+	.resume_early = ccci_resume_early,
+};
 
 static const struct of_device_id mtk_ccci_of_match[] = {
 	{ .compatible = "mediatek,mt6878-ccci" },
@@ -3772,6 +4023,7 @@ static struct platform_driver mtk_ccci_driver = {
 		.name = "mtk-ccci",
 		.of_match_table = mtk_ccci_of_match,
 		.dev_groups = ccci_groups,
+		.pm = &ccci_pm_ops,
 	},
 };
 module_platform_driver(mtk_ccci_driver);

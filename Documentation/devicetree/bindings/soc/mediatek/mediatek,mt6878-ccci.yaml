@@ -49,16 +49,24 @@ properties:
       - const: dpmaif-pd
 
   interrupts:
+    minItems: 3
+    maxItems: 5
     items:
       - description: CCIF0 interrupt
       - description: CCIF0 exception interrupt
       - description: DPMAIF receive interrupt
+      - description: modem watchdog interrupt
+      - description: second DPMAIF receive interrupt
 
   interrupt-names:
+    minItems: 3
+    maxItems: 5
     items:
       - const: ccif
       - const: ccif-ex
       - const: dpmaif
+      - const: wdt
+      - const: dpmaif2
 
   memory-region:
     description: |
@@ -67,10 +75,20 @@ properties:
       omitted, the driver finds the carveouts by their compatible strings in
       the nodes the bootloader appends to /reserved-memory
       (mediatek,ccci_tag_mem, mediatek,ap_md_nc_smem, mediatek,ap_md_c_smem).
+      The bootloader also fills the 32-byte ccci,modem_info_v2 property with
+      the tag area address, size, flags and version at boot.
     items:
       - description: bootloader CCCI tag area
       - description: non-cacheable AP/MD shared memory
       - description: cached AP/MD shared memory
+
+  ccci,modem_info_v2:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 8
+    maxItems: 8
+    description:
+      Bootloader-written modem load information (tag area address and size,
+      error codes, format version, tag count and load flags).
 
   firmware-name:
     description: |
@@ -78,6 +96,24 @@ properties:
       own device (for example "mediatek/mt6878/modem.img"). The driver only
       validates the mtk md1rom header and never loads it into the modem or
       writes it anywhere.
+
+  md-vmodem-supply:
+    description: Modem core supply (0.8 V on MT6878)
+
+  md-vsram-supply:
+    description: Modem SRAM supply (0.8 V on MT6878)
+
+  md-vdigrf-supply:
+    description: Modem digital RF supply (0.7 V on MT6878)
+
+  clocks:
+    maxItems: 8
+
+  clock-names:
+    maxItems: 8
+
+  wakeup-source:
+    type: boolean
 
 required:
   - compatible

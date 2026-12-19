@@ -839,18 +839,6 @@ static int mtk_mfg_set_performance(struct generic_pm_domain *pd,
 	return ret;
 }
 
-static int mtk_mfg_power_on(struct generic_pm_domain *pd)
-{
-	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
-	int ret;
-
-	mtk_mfg_block_mcusys_off(mfg, true);
-	ret = __mtk_mfg_power_on(pd);
-	mtk_mfg_block_mcusys_off(mfg, false);
-
-	return ret;
-}
-
 static int __mtk_mfg_power_on(struct generic_pm_domain *pd)
 {
 	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
@@ -897,6 +885,18 @@ err_disable_eb_clk:
 	clk_disable_unprepare(mfg->clk_eb);
 err_disable_regulators:
 	regulator_bulk_disable(mfg->variant->num_regulators, mfg->gpu_regs);
+
+	return ret;
+}
+
+static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+{
+	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
+	int ret;
+
+	mtk_mfg_block_mcusys_off(mfg, true);
+	ret = __mtk_mfg_power_on(pd);
+	mtk_mfg_block_mcusys_off(mfg, false);
 
 	return ret;
 }

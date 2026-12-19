@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/spmi.h>
 #include <linux/mfd/mt6685.h>
@@ -157,8 +158,8 @@ static int mt6685_irq_init(struct mt6685 *mt)
 	if (mt->irq < 0)
 		return dev_err_probe(dev, mt->irq, "failed to get SPMI IRQ\n");
 
-	mt->domain = irq_domain_add_linear(dev->of_node, MT6685_NR_INT,
-					   &mt6685_irq_domain_ops, mt);
+	mt->domain = irq_domain_create_linear(dev_fwnode(dev), MT6685_NR_INT,
+					      &mt6685_irq_domain_ops, mt);
 	if (!mt->domain)
 		return dev_err_probe(dev, -ENOMEM, "failed to add IRQ domain\n");
 

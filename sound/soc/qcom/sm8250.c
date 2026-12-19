@@ -2,6 +2,8 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/gpio/consumer.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <sound/soc.h>
@@ -17,11 +19,18 @@
 #include "usb_offload_utils.h"
 #include "sdw.h"
 
+#define MSM8953_MIC_TER_WS_SLAVE_SEL	BIT(21)
+#define MSM8953_MIC_TLMM_SCLK_EN	BIT(1)
+#define MSM8953_QUIN_TLMM_EN		BIT(0)
+
 #define MI2S_BCLK_RATE		1536000
 
 struct sm8250_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
+	void __iomem *mic_iomux;
+	void __iomem *quin_iomux;
+	struct gpio_desc *speaker_pa_gpio;
 	struct snd_soc_jack jack;
 	struct snd_soc_jack usb_offload_jack;
 	bool usb_offload_jack_setup;
@@ -33,6 +42,8 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	int i, rval;
 
 	switch (cpu_dai->id) {
 	case DISPLAY_PORT_RX:
@@ -41,7 +52,31 @@ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
 		return qcom_snd_usb_offload_jack_setup(rtd, &data->usb_offload_jack,
 						       &data->usb_offload_jack_setup);
 	default:
-		return qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
+		rval = qcom_snd_wcd_jack_setup(rtd, &data->jack, &data->jack_setup);
+		if (rval)
+			return rval;
+
+		if (data->mic_iomux && (cpu_dai->id == PRIMARY_MI2S_RX ||
+					cpu_dai->id == TERTIARY_MI2S_TX)) {
+			for_each_rtd_codec_dais(rtd, i, codec_dai) {
+				rval = snd_soc_component_set_jack(codec_dai->component,
+								  &data->jack, NULL);
+				if (rval && rval != -ENOTSUPP) {
+					dev_warn(rtd->card->dev,
+						 "Failed to set jack: %d\n", rval);
+					return rval;
+				}
+				rval = snd_soc_component_set_sysclk(codec_dai->component,
+								    0, 0, 9600000,
+								    SND_SOC_CLOCK_IN);
+				if (rval && rval != -ENOTSUPP) {
+					dev_warn(rtd->card->dev,
+						 "Failed to set mclk: %d\n", rval);
+					return rval;
+				}
+			}
+		}
+		return 0;
 	}
 }
 
@@ -64,12 +99,18 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct qcom_snd_tdm_slot_cfg cpu_cfg;
 	struct qcom_snd_tdm_slot_cfg codec_cfg;
 	int ret;
 
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
+
+	if (data->mic_iomux && snd_soc_rtd_to_cpu(rtd, 0)->id == TERTIARY_MI2S_TX) {
+		params_set_format(params, SNDRV_PCM_FORMAT_S16_LE);
+		return 0;
+	}
 
 	ret = qcom_snd_get_dai_tdm_slots(rtd, &cpu_cfg, &codec_cfg);
 	if (!ret && cpu_cfg.slot_width == 32)
@@ -87,6 +128,7 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
 	switch (cpu_dai->id) {
 	case PRIMARY_MI2S_RX:
@@ -113,8 +155,24 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(cpu_dai, fmt);
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
+	case TERTIARY_MI2S_TX:
+		if (!data->mic_iomux)
+			break;
+		writel(readl(data->mic_iomux) | MSM8953_MIC_TER_WS_SLAVE_SEL |
+		       MSM8953_MIC_TLMM_SCLK_EN, data->mic_iomux);
+		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		snd_soc_dai_set_sysclk(cpu_dai,
+			Q6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,
+			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_CAPTURE);
+		snd_soc_dai_set_fmt(cpu_dai, fmt);
+		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		break;
 	case QUINARY_MI2S_RX:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+		if (data->quin_iomux)
+			writel(readl(data->quin_iomux) | MSM8953_QUIN_TLMM_EN, data->quin_iomux);
+		if (data->speaker_pa_gpio)
+			gpiod_set_value_cansleep(data->speaker_pa_gpio, 1);
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
 			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
@@ -142,6 +200,18 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	}
 
 	return qcom_snd_sdw_startup(substream);
+}
+
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+	if (cpu_dai->id == QUINARY_MI2S_RX && data->speaker_pa_gpio)
+		gpiod_set_value_cansleep(data->speaker_pa_gpio, 0);
+
+	qcom_snd_sdw_shutdown(substream);
 }
 
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
@@ -304,7 +374,7 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_params = sm8250_snd_hw_params,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
@@ -349,6 +419,21 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	if (of_device_is_compatible(dev->of_node, "qcom,msm8953-sndcard")) {
+		data->mic_iomux = devm_platform_ioremap_resource_byname(pdev, "mic-iomux");
+		if (IS_ERR(data->mic_iomux))
+			return PTR_ERR(data->mic_iomux);
+
+		data->quin_iomux = devm_platform_ioremap_resource_byname(pdev, "quin-iomux");
+		if (IS_ERR(data->quin_iomux))
+			return PTR_ERR(data->quin_iomux);
+
+		data->speaker_pa_gpio = devm_gpiod_get_optional(dev, "speaker-enable",
+								GPIOD_OUT_LOW);
+		if (IS_ERR(data->speaker_pa_gpio))
+			return PTR_ERR(data->speaker_pa_gpio);
+	}
+
 	card->driver_name = of_device_get_match_data(dev);
 	sm8250_add_be_ops(card);
 	return devm_snd_soc_register_card(dev, card);
@@ -357,6 +442,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 static const struct of_device_id snd_sm8250_dt_match[] = {
 	{ .compatible = "fairphone,fp4-sndcard", .data = "sm7225" },
 	{ .compatible = "fairphone,fp5-sndcard", .data = "qcm6490" },
+	{ .compatible = "qcom,msm8953-sndcard", .data = "msm8953" },
 	{ .compatible = "qcom,qrb2210-sndcard", .data = "qcm2290" },
 	{ .compatible = "qcom,qrb4210-rb2-sndcard", .data = "sm4250" },
 	{ .compatible = "qcom,qrb5165-rb5-sndcard", .data = "sm8250" },

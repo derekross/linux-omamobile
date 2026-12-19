@@ -34,6 +34,7 @@
 #include <linux/mutex.h>
 #include <linux/netlink.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -46,6 +47,7 @@
 
 #define JIIOV_FP_DEV_NAME	"jiiov_fp"
 #define JIIOV_FP_NETLINK_PROTO	30
+#define JIIOV_FP_NETLINK_MAX	31
 #define JIIOV_FP_NET_EVENT_IRQ	1
 #define JIIOV_FP_NETLINK_MSG_SIZE 32
 #define JIIOV_FP_MAX_XFER	4096
@@ -57,8 +59,13 @@ struct jiiov_fp {
 	struct miscdevice misc;
 	struct regulator *vdd;
 	struct gpio_desc *reset;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *state_reset_low;
+	struct pinctrl_state *state_reset_high;
+	struct pinctrl_state *state_irq_default;
 	struct sock *nl_sk;
 	u32 nl_portid;
+	u32 netlink_proto;
 	int irq;
 
 	struct mutex lock;	/* protects power, users, irq state, counters */
@@ -128,11 +135,20 @@ static irqreturn_t jiiov_fp_irq_thread(int irq, void *data)
 {
 	struct jiiov_fp *fp = data;
 
-	fp->irq_count++;
+	WRITE_ONCE(fp->irq_count, READ_ONCE(fp->irq_count) + 1);
 	wake_up_interruptible(&fp->readq);
 	jiiov_fp_nl_send(fp, JIIOV_FP_NET_EVENT_IRQ);
 
 	return IRQ_HANDLED;
+}
+
+static void jiiov_fp_select_state(struct jiiov_fp *fp,
+				  struct pinctrl_state *state,
+				  const char *name)
+{
+	if (state && pinctrl_select_state(fp->pinctrl, state))
+		dev_warn(fp->dev, "failed to select pinctrl state %s\n",
+			 name);
 }
 
 static int jiiov_fp_power_on_locked(struct jiiov_fp *fp)
@@ -148,7 +164,9 @@ static int jiiov_fp_power_on_locked(struct jiiov_fp *fp)
 			return ret;
 		usleep_range(10000, 11000);
 	}
+	jiiov_fp_select_state(fp, fp->state_reset_high, "anc_reset_high");
 	gpiod_set_value_cansleep(fp->reset, 0);
+	usleep_range(5000, 6000);
 	fp->powered = true;
 	dev_dbg(fp->dev, "sensor powered\n");
 
@@ -160,6 +178,7 @@ static void jiiov_fp_power_off_locked(struct jiiov_fp *fp)
 	if (!fp->powered)
 		return;
 
+	jiiov_fp_select_state(fp, fp->state_reset_low, "anc_reset_low");
 	gpiod_set_value_cansleep(fp->reset, 1);
 	usleep_range(1000, 1100);
 	if (fp->vdd)
@@ -170,8 +189,10 @@ static void jiiov_fp_power_off_locked(struct jiiov_fp *fp)
 
 static void jiiov_fp_reset_locked(struct jiiov_fp *fp)
 {
+	jiiov_fp_select_state(fp, fp->state_reset_low, "anc_reset_low");
 	gpiod_set_value_cansleep(fp->reset, 1);
 	msleep(JIIOV_FP_RESET_SETTLE_MS);
+	jiiov_fp_select_state(fp, fp->state_reset_high, "anc_reset_high");
 	gpiod_set_value_cansleep(fp->reset, 0);
 	usleep_range(5000, 6000);
 	fp->reset_count++;
@@ -195,7 +216,7 @@ static void jiiov_fp_fill_status(struct jiiov_fp *fp,
 	memset(st, 0, sizeof(*st));
 	st->powered = fp->powered;
 	st->users = fp->users;
-	st->irq_count = fp->irq_count;
+	st->irq_count = READ_ONCE(fp->irq_count);
 	st->reset_count = fp->reset_count;
 }
 
@@ -313,17 +334,18 @@ static ssize_t jiiov_fp_read(struct file *file, char __user *buf,
 		return -EINVAL;
 
 	mutex_lock(&fp->lock);
-	if (fp->irq_count == fp->last_read) {
+	if (READ_ONCE(fp->irq_count) == fp->last_read) {
 		mutex_unlock(&fp->lock);
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 		ret = wait_event_interruptible(fp->readq,
-					       fp->irq_count != fp->last_read);
+					       READ_ONCE(fp->irq_count) !=
+					       fp->last_read);
 		if (ret)
 			return ret;
 		mutex_lock(&fp->lock);
 	}
-	fp->last_read = fp->irq_count;
+	fp->last_read = READ_ONCE(fp->irq_count);
 	jiiov_fp_fill_status(fp, &st);
 	mutex_unlock(&fp->lock);
 
@@ -342,7 +364,7 @@ static __poll_t jiiov_fp_poll(struct file *file, poll_table *wait)
 
 	poll_wait(file, &fp->readq, wait);
 	mutex_lock(&fp->lock);
-	if (fp->irq_count != fp->last_read)
+	if (READ_ONCE(fp->irq_count) != fp->last_read)
 		mask |= EPOLLIN | EPOLLRDNORM;
 	mutex_unlock(&fp->lock);
 
@@ -375,7 +397,7 @@ static int jiiov_fp_release(struct inode *inode, struct file *file)
 					    misc);
 
 	mutex_lock(&fp->lock);
-	if (!--fp->users) {
+	if (fp->users && !--fp->users) {
 		jiiov_fp_irq_enable(fp, false);
 		jiiov_fp_power_off_locked(fp);
 	}
@@ -398,10 +420,18 @@ static void jiiov_fp_nl_release(void *data)
 {
 	struct jiiov_fp *fp = data;
 
+	/* Stop the threaded handler before tearing its netlink target down. */
+	mutex_lock(&fp->lock);
+	if (fp->irq_enabled) {
+		disable_irq(fp->irq);
+		fp->irq_enabled = false;
+	}
+	mutex_unlock(&fp->lock);
 	spin_lock_bh(&jiiov_fp_nl_lock);
 	jiiov_fp_dev = NULL;
 	spin_unlock_bh(&jiiov_fp_nl_lock);
 	netlink_kernel_release(fp->nl_sk);
+	fp->nl_sk = NULL;
 }
 
 static void jiiov_fp_misc_deregister(void *data)
@@ -414,17 +444,26 @@ static int jiiov_fp_probe(struct spi_device *spi)
 	struct netlink_kernel_cfg nl_cfg = { .input = jiiov_fp_nl_input };
 	struct device *dev = &spi->dev;
 	struct jiiov_fp *fp;
+	struct pinctrl_state *s;
+	u32 netlink_proto = JIIOV_FP_NETLINK_PROTO;
 	int ret;
 
 	if (jiiov_fp_dev)
 		return dev_err_probe(dev, -EBUSY,
 				     "only one JIIOV sensor is supported\n");
 
+	device_property_read_u32(dev, "netlink-event", &netlink_proto);
+	if (netlink_proto == 0 || netlink_proto > JIIOV_FP_NETLINK_MAX)
+		return dev_err_probe(dev, -EINVAL,
+				     "invalid netlink-event %u\n",
+				     netlink_proto);
+
 	fp = devm_kzalloc(dev, sizeof(*fp), GFP_KERNEL);
 	if (!fp)
 		return -ENOMEM;
 	fp->dev = dev;
 	fp->spi = spi;
+	fp->netlink_proto = netlink_proto;
 	spi_set_drvdata(spi, fp);
 	mutex_init(&fp->lock);
 	init_waitqueue_head(&fp->readq);
@@ -444,6 +483,34 @@ static int jiiov_fp_probe(struct spi_device *spi)
 		dev_warn(dev, "no vdd supply\n");
 	}
 
+	fp->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(fp->pinctrl)) {
+		ret = PTR_ERR(fp->pinctrl);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		fp->pinctrl = NULL;
+	} else {
+		fp->state_reset_low =
+			pinctrl_lookup_state(fp->pinctrl, "anc_reset_low");
+		if (IS_ERR(fp->state_reset_low))
+			fp->state_reset_low = NULL;
+		fp->state_reset_high =
+			pinctrl_lookup_state(fp->pinctrl, "anc_reset_high");
+		if (IS_ERR(fp->state_reset_high))
+			fp->state_reset_high = NULL;
+		fp->state_irq_default =
+			pinctrl_lookup_state(fp->pinctrl, "anc_irq_default");
+		if (IS_ERR(fp->state_irq_default))
+			fp->state_irq_default = NULL;
+		/* Start from the stock reset-asserted pin state. */
+		s = fp->state_reset_low;
+		if (s)
+			jiiov_fp_select_state(fp, s, "anc_reset_low");
+		s = fp->state_irq_default;
+		if (s)
+			jiiov_fp_select_state(fp, s, "anc_irq_default");
+	}
+
 	fp->irq = spi->irq;
 	if (fp->irq <= 0)
 		return dev_err_probe(dev, -ENXIO, "no interrupt specified\n");
@@ -454,12 +521,12 @@ static int jiiov_fp_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
-	fp->nl_sk = netlink_kernel_create(&init_net, JIIOV_FP_NETLINK_PROTO,
+	fp->nl_sk = netlink_kernel_create(&init_net, fp->netlink_proto,
 					  &nl_cfg);
 	if (!fp->nl_sk)
 		return dev_err_probe(dev, -ENOMEM,
-				     "failed to create netlink socket %d\n",
-				     JIIOV_FP_NETLINK_PROTO);
+				     "failed to create netlink socket %u\n",
+				     fp->netlink_proto);
 	spin_lock_bh(&jiiov_fp_nl_lock);
 	jiiov_fp_dev = fp;
 	spin_unlock_bh(&jiiov_fp_nl_lock);
@@ -491,9 +558,9 @@ static int jiiov_fp_probe(struct spi_device *spi)
 					     "failed to power sensor at probe\n");
 	}
 
-	dev_info(dev, "irq %d, supply %s, netlink %d, spi %u Hz\n",
+	dev_info(dev, "irq %d, supply %s, netlink %u, spi %u Hz\n",
 		 fp->irq, fp->vdd ? "switched" : "none",
-		 JIIOV_FP_NETLINK_PROTO, spi->max_speed_hz);
+		 fp->netlink_proto, spi->max_speed_hz);
 
 	return 0;
 }

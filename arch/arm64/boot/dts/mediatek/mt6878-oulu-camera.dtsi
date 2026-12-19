@@ -19,6 +19,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 #include "mt6878-pinfunc.h"
 
@@ -231,6 +232,7 @@
 			compatible = "mediatek,mt6878-seninf";
 			csi-port = "1";
 			dphy-settle-delay-dt = <20>;
+			cphy-settle-delay-dt = <73>;
 			status = "disabled";
 
 			port {
@@ -303,8 +305,28 @@
 				  <&seninf_csi_port_3>;
 		mediatek,smi = <&smi_common_disp>;
 		mediatek,gce = <&gce>;
+		iommus = <&disp_iommu M4U_L29_P2_CAMSV_CQI_E4>,
+			 <&disp_iommu M4U_L29_P6_CAMSV_E4_WDMA>;
 		status = "disabled";
 	};
+
+	/* Camera SMI larb: CAMSV5's write DMA port (stock smi_larb29) */
+	smi_larb29: smi@1a004000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1a004000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <29>;
+		clocks = <&camsys_main CLK_CAM_MAIN_LARB29>,
+			 <&camsys_main CLK_CAM_MAIN_CAM2MM0_GALS>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6878_POWER_DOMAIN_CAM_MAIN>;
+		status = "disabled";
+	};
+};
+
+/* CAMSV5 goes through the display IOMMU via larb29 (stock port IDs) */
+&disp_iommu {
+	mediatek,larbs = <&smi_larb_gce &smi_larb29>;
 };
 
 /* --------------------------------------------------------------------------
@@ -330,9 +352,9 @@
 
 		port {
 			sensor0_out: endpoint {
-				bus-type = <4>;
+				bus-type = <1>;
 				data-lanes = <1 2 3>;
-				link-frequencies = /bits/ 64 <4533333333>;
+				link-frequencies = /bits/ 64 <1983333333>;
 				remote-endpoint = <&seninf_csi_port_1_in>;
 			};
 		};
@@ -355,7 +377,7 @@
 
 		port {
 			sensor1_out: endpoint {
-				bus-type = <2>;
+				bus-type = <4>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <700000000>;
 				remote-endpoint = <&seninf_csi_port_0_in>;
@@ -367,7 +389,7 @@
 &i2c2 {
 	/* Rear ultra-wide: Samsung S5KJNS, D-PHY 4-lane on SENINF port 3 */
 	sensor2: sensor@10 {
-		compatible = "samsung,s5kjn1s";
+		compatible = "samsung,s5kjns-uw";
 		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
 		reset-gpios = <&pio 25 GPIO_ACTIVE_LOW>;
@@ -380,7 +402,7 @@
 
 		port {
 			sensor2_out: endpoint {
-				bus-type = <2>;
+				bus-type = <4>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <700000000>;
 				remote-endpoint = <&seninf_csi_port_3_in>;
@@ -405,7 +427,7 @@
 
 		port {
 			sensor4_out: endpoint {
-				bus-type = <2>;
+				bus-type = <4>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <995000000>;
 				remote-endpoint = <&seninf_csi_port_2_in>;

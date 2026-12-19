@@ -205,6 +205,17 @@ config REGULATOR_ATC260X
 	  ATC260x PMICs. This will enable support for all the software
 	  controllable DCDC/LDO regulators.
 
+
+config REGULATOR_AW37004
+	tristate "AW37004 camera LDO regulators"
+	depends on I2C
+	depends on OF || COMPILE_TEST
+	select REGMAP_I2C
+	help
+	  Regulator driver for the AW37004 four-channel camera LDO PMIC
+	  (LDO1/2 0.6-2.13 V in 6 mV steps, LDO3/4 1.2-4.3875 V in 12.5 mV
+	  steps), used twice on the Motorola Edge 2025 (oulu, MT6878). If
+	  unsure, say N.
 config REGULATOR_AW37503
 	tristate "Awinic AW37503 Dual Output Power regulators"
 	depends on I2C && GPIOLIB

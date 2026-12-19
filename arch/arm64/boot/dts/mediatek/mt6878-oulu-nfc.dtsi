@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) - NXP SN220E NFC controller
+ *
+ * The fitted controller is an NXP SN220E (PN560-class) on I2C12 at 0x28,
+ * wired as in stock's mt6878-oulu-common-overlay.dtsi:
+ *   - IRQ on GPIO2, level-high (stock DTBO sets irq_nfc to <2 0x04>)
+ *   - VEN on GPIO40, active-high (qcom,sn-ven = <&pio 40 0>, 0x28 == 40)
+ *
+ * Stock has no supply, clock or firmware-download GPIO property on the
+ * node. The reference clock is MT6685's XO-BBCK4 buffer (stock
+ * srclken-rc nfc child, "BBCK4"); mainline has no MT6685 clkbuf provider
+ * yet, so no clocks property is described here. Once one exists, add the
+ * clock to this node. The eSE / SIM-SE side is a separate feature and is
+ * not described.
+ *
+ * Included by the oulu board DTS. The node stays disabled until a
+ * bring-up overlay enables it; the overlay must also enable &i2c12
+ * unless the base board DTS already does.
+ *
+ * GPIO2 is shared with the audio fragment's unreferenced AP DMIC pin
+ * states (mt6878-oulu-audio.dtsi). NFC owns the pin on this board; do not
+ * enable AP DMIC capture at the same time as NFC.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&pio {
+	nfc_pins_default: nfc-pins {
+		pins-ven {
+			pinmux = <PINMUX_GPIO40__FUNC_GPIO40>;
+			bias-disable;
+		};
+
+		pins-irq {
+			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+};
+
+&i2c12 {
+	clock-frequency = <400000>;
+
+	nfc: nfc@28 {
+		compatible = "qcom,sn-nci", "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		interrupt-parent = <&pio>;
+		interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
+
+		enable-gpios = <&pio 40 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pins_default>;
+
+		status = "disabled";
+	};
+};

@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/hxzy,nfg1000.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HXZY NFG1000 battery fuel gauge
+
+maintainers:
+  - Jan Benedikt <karagos01@gmail.com>
+
+description: |
+  The HXZY NFG1000 is an I2C battery fuel gauge used on the Moto Edge 2025
+  (oulu, MT6878) at address 0x55 on i2c9. The vendor driver is a binary
+  module (nfg1000_fg_mmi.ko) and no public register description or GPL
+  driver source was found. This binding describes the wiring needed by the
+  mainline stopgap driver, which reads the battery voltage from the MT6375
+  ADC and the pack NTC from the MT6375 BATON channel and does not perform
+  any I2C transfers to the NFG1000 itself.
+
+  The NTC is connected between the ADC input and ground, pulled up to
+  pullup-uv through pullup-ohm. temperature-lookup-table maps millidegree
+  Celsius values to thermistor resistance in ohms, in ascending temperature
+  order (and therefore descending resistance).
+
+properties:
+  compatible:
+    const: HXZY,nfg1000
+
+  reg:
+    maxItems: 1
+
+  io-channels:
+    items:
+      - description: MT6375 BATON channel with the battery pack NTC
+      - description: MT6375 VBAT channel
+
+  io-channel-names:
+    items:
+      - const: bat_temp
+      - const: vbat
+
+  monitored-battery:
+    description: The battery this gauge reports; supplies the OCV table.
+
+  '#thermal-sensor-cells':
+    const: 0
+
+  pullup-uv:
+    description: Pull-up reference voltage for the NTC divider, in microvolts.
+    default: 1840000
+
+  pullup-ohm:
+    description: Pull-up resistance for the NTC divider, in ohms.
+    default: 24000
+
+  temperature-lookup-table:
+    description: Pairs of NTC temperature (millidegree Celsius) and resistance (ohms).
+    $ref: /schemas/types.yaml#/definitions/int32-matrix
+    items:
+      items:
+        - description: Temperature in millidegrees Celsius
+        - description: Thermistor resistance in ohms
+    minItems: 2
+
+required:
+  - compatible
+  - reg
+  - io-channels
+  - io-channel-names
+  - monitored-battery
+  - temperature-lookup-table
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6375_adc.h>
+
+    / {
+      battery: battery {
+        compatible = "simple-battery";
+        voltage-min-design-microvolt = <3400000>;
+        voltage-max-design-microvolt = <4350000>;
+      };
+    };
+
+    adc {
+      #address-cells = <0>;
+
+      mt6375_adc: adc@0 {
+        #io-channel-cells = <1>;
+      };
+    };
+
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      fuel-gauge@55 {
+        compatible = "HXZY,nfg1000";
+        reg = <0x55>;
+        io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+                      <&mt6375_adc MT6375_ADC_VBAT>;
+        io-channel-names = "bat_temp", "vbat";
+        monitored-battery = <&battery>;
+        pullup-uv = <1840000>;
+        pullup-ohm = <24000>;
+        #thermal-sensor-cells = <0>;
+        temperature-lookup-table = <
+          (-40000) 4397119
+          (25000) 100000
+          (125000) 2522>;
+      };
+    };
+
+...

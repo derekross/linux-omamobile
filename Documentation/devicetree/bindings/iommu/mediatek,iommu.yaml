@@ -216,6 +216,7 @@ allOf:
           compatible:
             contains:
               enum:
+                - mediatek,mt6878-apu-iommu
                 - mediatek,mt8188-iommu-infra
                 - mediatek,mt8189-iommu-apu
                 - mediatek,mt8189-iommu-infra

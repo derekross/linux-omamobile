@@ -7,10 +7,11 @@ config MTK_APUSYS
 	select RPMSG_MTK_APU
 	help
 	  Initial mainline port of the MediaTek MT6878 APU subsystem:
-	  APU top power/clock/reset sequencing over ATF SMC, a four-bank
-	  APU IOMMU companion, the RV33 controller with mailbox and
-	  tinysys rpmsg transport, and the MDLA v3.5 controller with a
-	  validation interface (/dev/apusys, /dev/mdlactl, debugfs).
+	  APU top power/clock/reset sequencing over ATF SMC, the RV33
+	  controller with mailbox and tinysys rpmsg transport, and the MDLA
+	  v3.5 controller with a validation interface (/dev/apusys,
+	  /dev/mdlactl, debugfs). The APU IOMMU is bound by mainline
+	  mtk_iommu (mediatek,mt6878-apu-iommu) instead of a separate scaffold.
 
 	  Firmware (apusys.img) is LK-preloaded and is not part of this
 	  driver; no vendor blob is shipped. The stock vendor userspace

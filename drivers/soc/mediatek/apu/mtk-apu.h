@@ -269,10 +269,6 @@ int mtk_apu_rv_smc(struct mtk_apu_dev *apu, unsigned int op,
 int mtk_apu_top_init(void);
 void mtk_apu_top_exit(void);
 
-/* APU IOMMU scaffold init/exit (mtk-apu-iommu.c). */
-int mtk_apu_iommu_init(void);
-void mtk_apu_iommu_exit(void);
-
 /* Mailbox/IPI core (mtk-apu-mailbox.c). */
 void mtk_apu_mbox_hw_init(struct mtk_apu_dev *apu);
 void mtk_apu_mbox_hw_exit(struct mtk_apu_dev *apu);

@@ -3,7 +3,6 @@ obj-$(CONFIG_MTK_APUSYS) += mtk_apusys.o
 
 mtk_apusys-y := mtk-apu-main.o \
 		mtk-apu-top.o \
-		mtk-apu-iommu.o \
 		mtk-apu-smc.o \
 		mtk-apu-mailbox.o \
 		mtk-apu-fw.o \

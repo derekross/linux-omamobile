@@ -5,9 +5,10 @@
  * Ported from Motorola Mobility kernel-kernel_device_modules-6.1 (GPL-2.0)
  * drivers/misc/mediatek/apusys/ (Copyright (c) 2019-2022 MediaTek Inc.).
  * The vendor stack is split into many interacting drivers registered from
- * apusys_core.c; this initial port registers the four foundations in
- * dependency order: APU top, APU IOMMU, RV33 controller/mailbox/rpmsg and
- * MDLA controller.
+ * apusys_core.c; this initial port registers the three foundations in
+ * dependency order: APU top, RV33 controller/mailbox/rpmsg and MDLA
+ * controller. The APU IOMMU node is owned by mainline mtk_iommu
+ * (mediatek,mt6878-apu-iommu) in the integration branch.
  */
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -22,12 +23,9 @@ static int __init mtk_apusys_init(void)
 	ret = mtk_apu_top_init();
 	if (ret)
 		return ret;
-	ret = mtk_apu_iommu_init();
-	if (ret)
-		goto err_top;
 	ret = mtk_apu_rv_init();
 	if (ret)
-		goto err_iommu;
+		goto err_top;
 	ret = mtk_mdla_init();
 	if (ret)
 		goto err_rv;
@@ -37,8 +35,6 @@ static int __init mtk_apusys_init(void)
 
 err_rv:
 	mtk_apu_rv_exit();
-err_iommu:
-	mtk_apu_iommu_exit();
 err_top:
 	mtk_apu_top_exit();
 	return ret;
@@ -48,7 +44,6 @@ static void __exit mtk_apusys_exit(void)
 {
 	mtk_mdla_exit();
 	mtk_apu_rv_exit();
-	mtk_apu_iommu_exit();
 	mtk_apu_top_exit();
 }
 

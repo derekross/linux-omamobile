@@ -25,6 +25,7 @@
 #include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6359-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6363-auxadc.h>
+#include <dt-bindings/iio/adc/mediatek,mt6368-auxadc.h>
 
 #define AUXADC_AVG_TIME_US		10
 #define AUXADC_POLL_DELAY_US		100
@@ -412,6 +413,36 @@ static const u16 mt6363_auxadc_regs[] = {
 	[PMIC_AUXADC_IMP1]	= 0x1209,
 };
 
+static const struct iio_chan_spec mt6368_auxadc_channels[] = {
+	MTK_PMIC_IIO_CHAN(MT6368, chip_temp, CHIP_TEMP, 4, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN(MT6368, vcore_temp, VCORE_TEMP, 38, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN(MT6368, vproc_temp, VPROC_TEMP, 39, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN(MT6368, vgpu_temp, VGPU_TEMP, 40, 12, IIO_TEMP),
+
+	MTK_PMIC_IIO_CHAN(MT6368, in1_v, VIN1, 45, 15, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6368, in2_v, VIN2, 45, 15, IIO_VOLTAGE),
+};
+
+/*
+ * MT6369 uses the MT6368 auxadc compatible. Its temperature and VIN
+ * channels use the same request/status layout as the MT6373-class sub-PMIC
+ * auxadc; ACCDET and HPOFS are present in the downstream DTS but not
+ * verified against a mainline register description yet, so they are omitted.
+ */
+static const struct mtk_pmic_auxadc_chan mt6368_auxadc_ch_desc[] = {
+	MTK_PMIC_ADC_CHAN(CHIP_TEMP, PMIC_AUXADC_RQST0, 4, PMIC_AUXADC_ADC0, 15, 32, 1, 1),
+	MTK_PMIC_ADC_CHAN(VCORE_TEMP, PMIC_AUXADC_RQST3, 0, PMIC_AUXADC_ADC0, 15, 32, 1, 1),
+	MTK_PMIC_ADC_CHAN(VPROC_TEMP, PMIC_AUXADC_RQST3, 1, PMIC_AUXADC_ADC0, 15, 32, 1, 1),
+	MTK_PMIC_ADC_CHAN(VGPU_TEMP, PMIC_AUXADC_RQST3, 2, PMIC_AUXADC_ADC0, 15, 32, 1, 1),
+
+	MTK_PMIC_ADC_EXT_CHAN(VIN1,
+			      PMIC_AUXADC_RQST1, 4, PMIC_AUXADC_ADC0, 15,
+			      PMIC_AUXADC_SDMADC_CON0, 1, MT6363_PULLUP_RES_OPEN, 32, 1, 1),
+	MTK_PMIC_ADC_EXT_CHAN(VIN2,
+			      PMIC_AUXADC_RQST1, 4, PMIC_AUXADC_ADC0, 15,
+			      PMIC_AUXADC_SDMADC_CON0, 2, MT6363_PULLUP_RES_OPEN, 32, 1, 1),
+};
+
 static const struct iio_chan_spec mt6373_auxadc_channels[] = {
 	MTK_PMIC_IIO_CHAN(MT6363, chip_temp, CHIP_TEMP, 4, 12, IIO_TEMP),
 	MTK_PMIC_IIO_CHAN(MT6363, vcore_temp, VCORE_TEMP, 38, 12, IIO_TEMP),
@@ -586,6 +617,17 @@ static const struct mtk_pmic_auxadc_info mt6363_chip_info = {
 	.channels = mt6363_auxadc_channels,
 	.num_channels = ARRAY_SIZE(mt6363_auxadc_channels),
 	.desc = mt6363_auxadc_ch_desc,
+	.regs = mt6363_auxadc_regs,
+	.is_spmi = true,
+	.no_reset = true,
+	.vref_mV = 1840,
+};
+
+static const struct mtk_pmic_auxadc_info mt6368_chip_info = {
+	.model_name = "MT6368/MT6369",
+	.channels = mt6368_auxadc_channels,
+	.num_channels = ARRAY_SIZE(mt6368_auxadc_channels),
+	.desc = mt6368_auxadc_ch_desc,
 	.regs = mt6363_auxadc_regs,
 	.is_spmi = true,
 	.no_reset = true,
@@ -890,6 +932,7 @@ static const struct of_device_id mt6359_auxadc_of_match[] = {
 	{ .compatible = "mediatek,mt6359-auxadc", .data = &mt6359_chip_info },
 	{ .compatible = "mediatek,mt6363-auxadc", .data = &mt6363_chip_info },
 	{ .compatible = "mediatek,mt6373-auxadc", .data = &mt6373_chip_info },
+	{ .compatible = "mediatek,mt6368-auxadc", .data = &mt6368_chip_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6359_auxadc_of_match);

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
+
+#ifndef _DT_BINDINGS_MEDIATEK_MT6368_AUXADC_H
+#define _DT_BINDINGS_MEDIATEK_MT6368_AUXADC_H
+
+/* ADC Channel Index for MT6368/MT6369 auxadc (subset verified on MT6878) */
+#define MT6368_AUXADC_CHIP_TEMP		0
+#define MT6368_AUXADC_VCORE_TEMP	1
+#define MT6368_AUXADC_VPROC_TEMP	2
+#define MT6368_AUXADC_VGPU_TEMP		3
+#define MT6368_AUXADC_ACCDET		4
+#define MT6368_AUXADC_HPOFS_CAL		5
+#define MT6368_AUXADC_VIN1		6
+#define MT6368_AUXADC_VIN2		7
+
+#endif

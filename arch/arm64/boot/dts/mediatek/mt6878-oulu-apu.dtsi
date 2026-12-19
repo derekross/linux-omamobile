@@ -3,8 +3,10 @@
  * Motorola Edge 2025 (oulu, MT6878) APU/MDLA modular device-tree fragment.
  *
  * Include after the MT6878 SoC base DTSI and the soc/power-domain fragment.
- * Every node is disabled by default; enable it from a bring-up overlay only
- * after the gated bring-up steps (T0-T5 in device/oulu/ports/apu.md) pass.
+ * APU nodes stay disabled by default except apu_iommu, which is enabled as
+ * the stage-1 probe-only IOMMU instance (no iommus consumers yet); enable
+ * the other nodes from a bring-up overlay only after the gated bring-up
+ * steps (T0-T5 in device/oulu/ports/apu.md) pass.
  *
  * Addresses, interrupts and rpmsg child names come from the Motorola
  * GPL-2.0 kernel-kernel_device_modules-6.1 source (W1VDS commit
@@ -12,9 +14,10 @@
  *
  * Dependencies supplied by other branches:
  *  - APU power domain (MT6878_POWER_DOMAIN_APU) and clocks: soc branch.
- *  - APU IOMMU IOVA translation (mtk_iommu MT6878 APU data, L42 ports):
- *    soc/IOMMU branch; the iommus properties are left commented until it
- *    lands. The apu-iommu0 phandle below binds the power/IRQ scaffold.
+ *  - APU IOMMU: mtk_iommu MT6878 APU data supports the five regions, legacy
+ *    port-ID domain decoding (M4U_L42_P0_APU_DATA/M4U_L42_P1_APU_CODE) and
+ *    bank0 TLB sync; apu_iommu probes but consumers keep `iommus` off until
+ *    APU power-before-first-attach ordering is implemented.
  *  - APU supplies (mt6319_6_vbuck3/vapu, mt6363_vsram_apu, mt6363_vbuck4):
  *    PMIC/regulator branch; optional vapu-supply/vcore-supply/vsram-supply
  *    can be added here once those labels exist.
@@ -24,6 +27,7 @@
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
 
 &{/soc} {
 	apu_top: apu-top@1c000000 {
@@ -54,18 +58,20 @@
 	};
 
 	/*
-	 * APU IOMMU: bound by mainline mtk_iommu MT6878 APU platform data
-	 * (one-bank APU aperture in the SoC branch). The APU branch's separate
-	 * mtk-apu-iommu scaffold driver was dropped as a duplicate match; the
-	 * four-bank SMMU1 wrapper remains a follow-up in mtk_iommu. Only the
-	 * main IRQ (597) is described until that driver supports four banks.
+	 * APU IOMMU stage 1: bindable so the MT6878 APU platform data
+	 * (five IOVA regions, legacy DOM decoding, TLB sync, reserved fixes)
+	 * is available. No consumer has `iommus` yet, so probe only ioremaps
+	 * the registers: no bank0 MMIO and no TF-A secure-bank SMC run until
+	 * an attach. Banks 1..4 are TF-A owned; only main IRQ 0 (SPI 597) is
+	 * described because the driver is single-bank. Adding SPI 598..601
+	 * requires the full five-bank driver first.
 	 */
 	apu_iommu: iommu@19010000 {
 		compatible = "mediatek,mt6878-apu-iommu";
 		reg = <0 0x19010000 0 0x5000>;
 		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>;
 		#iommu-cells = <1>;
-		status = "disabled";
+		status = "okay";
 	};
 
 	apusys_rv: apusys-rv@190e1000 {
@@ -99,7 +105,16 @@
 		mdla-coredump-buf-sz = <0x0>;
 		mvpu-coredump-buf-sz = <0x0>;
 		mvpu-sec-coredump-buf-sz = <0x0>;
-		/* iommus = <&apu_iommu 0>; -- enable with mtk_iommu MT6878 data */
+		/*
+		 * Safe default: attach disabled. mtk_iommu_attach_device()
+		 * programs bank0 and sends the TF-A secure-bank init SMC on
+		 * first attach/dma_alloc, which can run before APU power is
+		 * turned on. Keep direct 32-bit DMA until power-before-first-
+		 * attach ordering is enforced (genpd/device_link or explicit
+		 * power-on), then enable stock APU_CODE domain (dom 2):
+		 *   dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		 *   iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		 */
 		status = "disabled";
 
 		apu-ctrl {
@@ -177,8 +192,13 @@
 		version = <0x68780305>;
 		#address-cells = <2>;
 		#size-cells = <2>;
-		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
-		/* iommus = <&apu_iommu 0>; -- enable with mtk_iommu MT6878 data */
+		/*
+		 * Safe default: attach/DMA-range disabled until APU
+		 * power-before-first-attach ordering is enforced. Enable both
+		 * together with the APU_CODE domain (dom 2):
+		 *   dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		 *   iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		 */
 		status = "disabled";
 	};
 };

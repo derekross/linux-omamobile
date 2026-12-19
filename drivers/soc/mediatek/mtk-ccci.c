@@ -44,6 +44,7 @@
 #include <linux/if_arp.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/kobject.h>
 #include <linux/iopoll.h>
 #include <linux/ioport.h>
 #include <linux/miscdevice.h>
@@ -64,6 +65,7 @@
 #include <linux/skbuff.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
+#include <linux/sysfs.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/timekeeping.h>
@@ -718,6 +720,15 @@ struct mtk_ccci {
 	unsigned long wake_irqs;
 	u32 last_wake_ch;
 	enum md_state state;
+	u32 boot_data[16];
+	bool boot_data_set;
+	bool ccb_poll_exit;
+	struct miscdevice ccb_ctrl_misc;
+	struct miscdevice md_sta_misc;
+	bool ccb_ctrl_registered;
+	bool md_sta_registered;
+	struct kobject kobj;
+	bool kobj_added;
 	wait_queue_head_t state_wq;
 	u32 last_rx_len;
 	u16 tx_seq[CCCI_MAX_CH];
@@ -728,6 +739,9 @@ struct mtk_ccci {
 
 static void ccci_dpmaif_stop(struct mtk_ccci *ccci);
 static void ccci_recovery_work(struct work_struct *work);
+static int ccci_start(struct mtk_ccci *ccci);
+static int ccci_stop_user(struct mtk_ccci *ccci);
+static int ccci_aux_init(struct mtk_ccci *ccci);
 
 static void ccci_set_state(struct mtk_ccci *ccci, enum md_state state)
 {
@@ -2140,6 +2154,130 @@ static __poll_t ccci_port_poll(struct file *file, poll_table *wait)
 	return mask;
 }
 
+static bool ccci_ccb_smem(struct mtk_ccci *ccci, phys_addr_t *phys,
+			  u32 *size)
+{
+	if (!ccci->smem[SMEM_RAW_CCB_CTRL].valid ||
+	    ccci->smem[SMEM_RAW_CCB_CTRL].cached)
+		return false;
+	*phys = ccci->nc_smem_phys + ccci->smem[SMEM_RAW_CCB_CTRL].ap_offset;
+	*size = ccci->smem[SMEM_RAW_CCB_CTRL].size;
+	return true;
+}
+
+/* Shared read-only ioctl handling for channel, CCB and state nodes. */
+static long ccci_common_ioctl(struct mtk_ccci *ccci, struct ccci_port *port,
+			      unsigned int cmd, unsigned long arg)
+{
+	void __user *uarg = (void __user *)arg;
+
+	switch (cmd) {
+	case CCCI_IOC_GET_MD_STATE:
+	case CCCI_IOC_LEGACY_GET_MD_STATE: {
+		__u32 state = READ_ONCE(ccci->state);
+
+		return copy_to_user(uarg, &state, sizeof(state)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_DO_STOP_MD:
+		return ccci_stop_user(ccci);
+	case CCCI_IOC_LEGACY_DO_START_MD:
+		return ccci_start(ccci);
+	case CCCI_IOC_LEGACY_SET_BOOT_DATA: {
+		struct ccci_ioc_boot_data data;
+
+		if (copy_from_user(&data, uarg, sizeof(data)))
+			return -EFAULT;
+		memcpy(ccci->boot_data, data.data, sizeof(ccci->boot_data));
+		ccci->boot_data_set = true;
+		dev_info(ccci->dev, "boot data stored (opaque, no NV write)\n");
+		return 0;
+	}
+	case CCCI_IOC_LEGACY_SMEM_BASE: {
+		phys_addr_t phys;
+		u32 size, base;
+
+		if (!ccci_ccb_smem(ccci, &phys, &size))
+			return -ENODEV;
+		base = lower_32_bits(phys);
+		return copy_to_user(uarg, &base, sizeof(base)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_SMEM_LEN: {
+		phys_addr_t phys;
+		u32 size;
+
+		if (!ccci_ccb_smem(ccci, &phys, &size))
+			return -ENODEV;
+		return copy_to_user(uarg, &size, sizeof(size)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_SUPPORT: {
+		__u32 supported = 1;
+
+		return copy_to_user(uarg, &supported, sizeof(supported)) ?
+			-EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_CONFIG_LEN: {
+		__u32 count = ARRAY_SIZE(ccb_configs);
+
+		return copy_to_user(uarg, &count, sizeof(count)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_CONFIG: {
+		struct ccci_ioc_ccb_config cfg;
+		u32 idx;
+
+		if (copy_from_user(&cfg, uarg, sizeof(cfg)))
+			return -EFAULT;
+		idx = cfg.index;
+		if (idx >= ARRAY_SIZE(ccb_configs))
+			return -EINVAL;
+		memset(&cfg, 0, sizeof(cfg));
+		cfg.index = idx;
+		cfg.user_id = 0x39 + idx / 7;
+		cfg.dl_page = ccb_configs[idx].dl_page;
+		cfg.dl_size = ccb_configs[idx].dl_size;
+		cfg.ul_page = ccb_configs[idx].ul_page;
+		cfg.ul_size = ccb_configs[idx].ul_size;
+		return copy_to_user(uarg, &cfg, sizeof(cfg)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_CTRL_INFO: {
+		struct ccci_ioc_ccb_ctrl_info info = { };
+		phys_addr_t phys;
+		u32 size;
+
+		if (!ccci_ccb_smem(ccci, &phys, &size))
+			return -ENODEV;
+		info.base_lo = lower_32_bits(phys);
+		info.base_hi = upper_32_bits(phys);
+		info.size = size;
+		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_WRITE_DONE: {
+		__u32 val;
+
+		if (copy_from_user(&val, uarg, sizeof(val)))
+			return -EFAULT;
+		/* No real CCB page ring is exposed to userspace yet. */
+		return 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_POLL: {
+		__u32 ready = READ_ONCE(ccci->state) == MD_STATE_READY;
+
+		return copy_to_user(uarg, &ready, sizeof(ready)) ? -EFAULT : 0;
+	}
+	case CCCI_IOC_LEGACY_CCB_POLL_CANCEL:
+		WRITE_ONCE(ccci->ccb_poll_exit, true);
+		return 0;
+	case CCCI_IOC_LEGACY_RPC_BUF_INDEX:
+		return 0;
+	case CCCI_IOC_LEGACY_RPC_CMD: {
+		__u32 zero = 0;
+
+		return copy_to_user(uarg, &zero, sizeof(zero)) ? -EFAULT : 0;
+	}
+	default:
+		return ccci_common_ioctl(ccci, port, cmd, arg);
+	}
+}
+
 static long ccci_port_ioctl(struct file *file, unsigned int cmd,
 			    unsigned long arg)
 {
@@ -2990,7 +3128,7 @@ static void ccci_dpmaif_stop(struct mtk_ccci *ccci)
 	writel(val & ~DPMAIF_IP_BUSY_EN, ccci->dpmaif_ao + INFRA_AO_DPMAIF_CTRL);
 	writel(INFRACFG_DPMAIF_PD_RST, ccci->infracfg + INFRACFG_RST_SET);
 	writel(DPMAIF_AO_RST, ccci->dpmaif_ao + INFRA_AO_DPMAIF_RST_SET);
-	udelay(100);
+	usleep_range(100, 200);
 	writel(DPMAIF_AO_RST, ccci->dpmaif_ao + INFRA_AO_DPMAIF_RST_CLR);
 	writel(INFRACFG_DPMAIF_PD_RST, ccci->infracfg + INFRACFG_RST_CLR);
 	dev_info(ccci->dev, "DPMAIF down\n");
@@ -3254,6 +3392,17 @@ static int ccci_stop_locked(struct mtk_ccci *ccci)
 	return ret;
 }
 
+static int ccci_stop_user(struct mtk_ccci *ccci)
+{
+	int ret;
+
+	if (!mutex_trylock(&ccci->lock))
+		return -EBUSY;
+	ret = ccci_stop_locked(ccci);
+	mutex_unlock(&ccci->lock);
+	return ret;
+}
+
 static void ccci_recovery_work(struct work_struct *work)
 {
 	struct mtk_ccci *ccci = container_of(work, struct mtk_ccci,
@@ -3341,8 +3490,8 @@ static int ccci_start(struct mtk_ccci *ccci)
 		dev_info(ccci->dev, "boot ROM %s, flags %lx %lx %lx %lx\n",
 			 rom ? "failed" : "passed", res.a0, res.a1, res.a2, res.a3);
 		ccci_smc(MD_POWER_CONFIG, MD_BOOT_STATUS, &res);
-		dev_info(ccci->dev, "boot status %lx %lx %lx\n", res.a0, res.a1,
-			res.a2);
+		dev_info(ccci->dev, "boot status %lx %lx %lx\n", res.a0,
+			 res.a1, res.a2);
 		if (rom)
 			dev_warn(ccci->dev, "boot ROM check timed out\n");
 		ccci->modem_powered = true;
@@ -3819,12 +3968,12 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	ccci->tag_phys = phys;
 
 	ccci->nc_smem = ccci_map_region(ccci, 1, &ccci->nc_smem_phys,
-				       &ccci->nc_smem_size);
+					&ccci->nc_smem_size);
 	if (IS_ERR(ccci->nc_smem))
 		return dev_err_probe(dev, PTR_ERR(ccci->nc_smem),
 				     "no non-cached shared memory\n");
 	ccci->c_smem = ccci_map_region(ccci, 2, &ccci->c_smem_phys,
-				      &ccci->c_smem_size);
+				       &ccci->c_smem_size);
 	if (IS_ERR(ccci->c_smem))
 		return dev_err_probe(dev, PTR_ERR(ccci->c_smem),
 				     "no cached shared memory\n");
@@ -3911,6 +4060,14 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to set up the network interfaces\n");
 	}
 
+	ret = ccci_aux_init(ccci);
+	if (ret) {
+		for (i = 0; i < ARRAY_SIZE(ccci->ports); i++)
+			misc_deregister(&ccci->ports[i].misc);
+		ccci_net_exit(ccci);
+		return ret;
+	}
+
 	/* the modem can wake an s2idle AP through CCIF/DPMAIF/WDT */
 	ret = devm_device_init_wakeup(dev);
 	if (ret)
@@ -3936,6 +4093,186 @@ static void mtk_ccci_remove(struct platform_device *pdev)
 	}
 	cancel_work_sync(&ccci->rx_work);
 	ccci_net_exit(ccci);
+}
+
+static int ccci_aux_open(struct inode *inode, struct file *file)
+{
+	return stream_open(inode, file);
+}
+
+static long ccci_ccb_ioctl(struct file *file, unsigned int cmd,
+			   unsigned long arg)
+{
+	struct miscdevice *misc = file->private_data;
+	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
+					     ccb_ctrl_misc);
+
+	return ccci_common_ioctl(ccci, NULL, cmd, arg);
+}
+
+static int ccci_ccb_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct miscdevice *misc = file->private_data;
+	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
+					     ccb_ctrl_misc);
+	phys_addr_t phys;
+	unsigned long size = vma->vm_end - vma->vm_start;
+	u32 ccb_size;
+
+	if (!ccci_ccb_smem(ccci, &phys, &ccb_size) || vma->vm_pgoff ||
+	    size > PAGE_ALIGN(ccb_size))
+		return -EINVAL;
+	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	return remap_pfn_range(vma, vma->vm_start, PHYS_PFN(phys), size,
+			       vma->vm_page_prot);
+}
+
+static const struct file_operations ccci_ccb_fops = {
+	.owner = THIS_MODULE,
+	.open = ccci_aux_open,
+	.unlocked_ioctl = ccci_ccb_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+	.mmap = ccci_ccb_mmap,
+	.llseek = noop_llseek,
+};
+
+static ssize_t ccci_md_sta_read(struct file *file, char __user *buf,
+				size_t count, loff_t *ppos)
+{
+	struct miscdevice *misc = file->private_data;
+	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
+					     md_sta_misc);
+	char tmp[16];
+	int len;
+
+	len = scnprintf(tmp, sizeof(tmp), "md1:%d\n",
+			READ_ONCE(ccci->state) == MD_STATE_READY ? 4 : 0);
+	return simple_read_from_buffer(buf, count, ppos, tmp, len);
+}
+
+static long ccci_md_sta_ioctl(struct file *file, unsigned int cmd,
+			      unsigned long arg)
+{
+	struct miscdevice *misc = file->private_data;
+	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
+					     md_sta_misc);
+
+	return ccci_common_ioctl(ccci, NULL, cmd, arg);
+}
+
+static const struct file_operations ccci_md_sta_fops = {
+	.owner = THIS_MODULE,
+	.open = ccci_aux_open,
+	.read = ccci_md_sta_read,
+	.unlocked_ioctl = ccci_md_sta_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+	.llseek = default_llseek,
+};
+
+static ssize_t ccci_sysfs_boot_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	struct mtk_ccci *ccci = container_of(kobj, struct mtk_ccci, kobj);
+
+	return sysfs_emit(buf, "md1:%d\n",
+			  READ_ONCE(ccci->state) == MD_STATE_READY ? 4 : 0);
+}
+
+static ssize_t ccci_sysfs_version_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "2\n");
+}
+
+static ssize_t ccci_sysfs_kcfg_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "0\n");
+}
+
+static struct kobj_attribute ccci_boot_attr =
+	__ATTR(boot, 0444, ccci_sysfs_boot_show, NULL);
+static struct kobj_attribute ccci_version_attr =
+	__ATTR(version, 0444, ccci_sysfs_version_show, NULL);
+static struct kobj_attribute ccci_kcfg_attr =
+	__ATTR(kcfg_setting, 0444, ccci_sysfs_kcfg_show, NULL);
+
+static struct attribute *ccci_kobj_attrs[] = {
+	&ccci_boot_attr.attr,
+	&ccci_version_attr.attr,
+	&ccci_kcfg_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group ccci_kobj_group = {
+	.attrs = ccci_kobj_attrs,
+};
+
+static const struct attribute_group *ccci_kobj_groups[] = {
+	&ccci_kobj_group,
+	NULL,
+};
+
+static void ccci_kobj_release(struct kobject *kobj)
+{
+}
+
+static const struct kobj_type ccci_kobj_type = {
+	.release = ccci_kobj_release,
+	.default_groups = ccci_kobj_groups,
+};
+
+static void ccci_aux_cleanup(void *data)
+{
+	struct mtk_ccci *ccci = data;
+
+	if (ccci->md_sta_registered)
+		misc_deregister(&ccci->md_sta_misc);
+	if (ccci->ccb_ctrl_registered)
+		misc_deregister(&ccci->ccb_ctrl_misc);
+	if (ccci->kobj_added)
+		kobject_put(&ccci->kobj);
+}
+
+static int ccci_aux_init(struct mtk_ccci *ccci)
+{
+	int ret;
+
+	ccci->ccb_ctrl_misc.minor = MISC_DYNAMIC_MINOR;
+	ccci->ccb_ctrl_misc.name = "ccci_ccb_ctrl";
+	ccci->ccb_ctrl_misc.fops = &ccci_ccb_fops;
+	ccci->ccb_ctrl_misc.parent = ccci->dev;
+	ccci->ccb_ctrl_misc.mode = 0600;
+	ret = misc_register(&ccci->ccb_ctrl_misc);
+	if (ret)
+		return dev_err_probe(ccci->dev, ret, "/dev/ccci_ccb_ctrl\n");
+	ccci->ccb_ctrl_registered = true;
+
+	ccci->md_sta_misc.minor = MISC_DYNAMIC_MINOR;
+	ccci->md_sta_misc.name = "ccci_md1_sta";
+	ccci->md_sta_misc.fops = &ccci_md_sta_fops;
+	ccci->md_sta_misc.parent = ccci->dev;
+	ccci->md_sta_misc.mode = 0600;
+	ret = misc_register(&ccci->md_sta_misc);
+	if (ret) {
+		misc_deregister(&ccci->ccb_ctrl_misc);
+		ccci->ccb_ctrl_registered = false;
+		return dev_err_probe(ccci->dev, ret, "/dev/ccci_md1_sta\n");
+	}
+	ccci->md_sta_registered = true;
+
+	kobject_init(&ccci->kobj, &ccci_kobj_type);
+	ret = kobject_add(&ccci->kobj, kernel_kobj, "ccci");
+	if (ret) {
+		kobject_put(&ccci->kobj);
+		misc_deregister(&ccci->md_sta_misc);
+		misc_deregister(&ccci->ccb_ctrl_misc);
+		ccci->md_sta_registered = false;
+		ccci->ccb_ctrl_registered = false;
+		return dev_err_probe(ccci->dev, ret, "/sys/kernel/ccci\n");
+	}
+	ccci->kobj_added = true;
+	return devm_add_action_or_reset(ccci->dev, ccci_aux_cleanup, ccci);
 }
 
 static int ccci_suspend_noirq(struct device *dev)

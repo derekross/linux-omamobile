@@ -14,6 +14,9 @@ description:
   3648x2736 RAW10 over a 4-lane MIPI D-PHY link. The driver streams with
   built-in GPL-2.0 register tables from Motorola's mtkcam sensor source.
 
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
 properties:
   compatible:
     const: samsung,s5k3k1
@@ -71,7 +74,7 @@ required:
   - dovdd-supply
   - port
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |

@@ -15,6 +15,9 @@ description:
   D-PHY link. The driver streams with built-in GPL-2.0 register tables from
   Motorola's mtkcam sensor sources.
 
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
 properties:
   compatible:
     enum:
@@ -74,7 +77,7 @@ required:
   - dovdd-supply
   - port
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |

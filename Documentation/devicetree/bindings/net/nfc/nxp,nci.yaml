@@ -23,6 +23,7 @@ properties:
               - nxp,pn547
               - nxp,pn553
               - nxp,pn557
+              - qcom,sn-nci
               - st,st54l
           - const: nxp,nxp-nci-i2c
 

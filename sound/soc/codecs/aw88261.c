@@ -1158,7 +1158,7 @@ static int aw88261_request_firmware_file(struct aw88261 *aw88261)
 
 	ret = device_property_read_string(aw88261->aw_pa->dev, "firmware-name", &fw_name);
 	if (ret)
-		fw_name = AW88261_ACF_FILE;
+		fw_name = aw88261->legacy_compat ? AW882XX_ACF_FILE : AW88261_ACF_FILE;
 
 	ret = request_firmware(&cont, fw_name, aw88261->aw_pa->dev);
 	if (ret)
@@ -1232,7 +1232,9 @@ static void aw88261_parse_channel_dt(struct aw88261 *aw88261)
 	struct device_node *np = aw_dev->dev->of_node;
 	u32 channel_value = AW88261_DEV_DEFAULT_CH;
 
-	of_property_read_u32(np, "awinic,audio-channel", &channel_value);
+	if (of_property_read_u32(np, "awinic,audio-channel", &channel_value) &&
+	    of_property_read_u32(np, "sound-channel", &channel_value))
+		channel_value = AW88261_DEV_DEFAULT_CH;
 	aw88261->phase_sync = of_property_read_bool(np, "awinic,sync-flag");
 
 	aw_dev->channel = channel_value;
@@ -1244,7 +1246,7 @@ static int aw88261_init(struct aw88261 *aw88261, struct i2c_client *i2c, struct 
 	unsigned int chip_id;
 	int ret;
 
-	ret = devm_regulator_get_enable(&i2c->dev, "dvdd");
+	ret = devm_regulator_get_enable_optional(&i2c->dev, "dvdd");
 	if (ret)
 		return dev_err_probe(&i2c->dev, ret, "Failed to enable dvdd supply\n");
 
@@ -1307,6 +1309,8 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
 	aw88261->rxr_slotvld_mask = 1 << AW88261_I2S_RXR_SLOTVLD_START_BIT;
 
 	mutex_init(&aw88261->lock);
+	aw88261->legacy_compat =
+		of_device_is_compatible(i2c->dev.of_node, "awinic,aw882xx_smartpa");
 
 	i2c_set_clientdata(i2c, aw88261);
 
@@ -1332,12 +1336,15 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
 
 static const struct i2c_device_id aw88261_i2c_id[] = {
 	{ .name = "aw88261" },
+	/* Downstream Motorola/Awinic name used by the oulu DT. */
+	{ .name = "aw882xx_smartpa" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, aw88261_i2c_id);
 
 static const struct of_device_id aw88261_of_table[] = {
 	{ .compatible = "awinic,aw88261" },
+	{ .compatible = "awinic,aw882xx_smartpa" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, aw88261_of_table);

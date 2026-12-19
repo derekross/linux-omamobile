@@ -530,6 +530,8 @@
 
 #define AW88261_DEV_DEFAULT_CH		(0)
 #define AW88261_ACF_FILE		"aw88261_acf.bin"
+/* Same AW88261 ACF v1 container as downstream aw882xx, different file name. */
+#define AW882XX_ACF_FILE		"aw882xx_acf.bin"
 #define AW88261_DEV_SYSST_CHECK_MAX	(10)
 #define AW88261_SOFT_RESET_VALUE	(0x55aa)
 #define AW88261_REG_TO_DB		(0x3f)
@@ -607,6 +609,7 @@ struct aw88261 {
 	unsigned int rxr_slotvld_mask;
 
 	bool phase_sync;
+	bool legacy_compat;
 };
 
 #endif

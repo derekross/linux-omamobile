@@ -743,6 +743,8 @@ patternProperties:
     description: Hitex Development Tools
   "^hitron,.*":
     description: HiTRON Electronics Corporation
+  "^HXZY,.*":
+    description: HXZY Technology Co., Ltd.
   "^holitech,.*":
     description: Jiangxi Holitech Technology Co., Ltd.
   "^holt,.*":
@@ -1601,6 +1603,8 @@ patternProperties:
     description: Sony Corporation
   "^sophgo,.*":
     description: Sophgo Technology Inc.
+  "^southchip,.*":
+    description: Southchip Semiconductor Technology (Shanghai) Co., Ltd.
   "^sourceparts,.*":
     description: Source Parts Inc.
   "^spacemit,.*":

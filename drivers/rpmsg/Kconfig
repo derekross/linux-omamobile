@@ -40,6 +40,13 @@ config RPMSG_MTK_SCP
 	  remote processors in MediaTek platforms.
 	  This use IPI and IPC to communicate with remote processors.
 
+config RPMSG_MTK_APU
+	tristate
+	depends on RPMSG
+	help
+	  MediaTek APU tinysys rpmsg transport, used by the MT6878
+	  APUSYS initial port. Selected by MTK_APUSYS.
+
 config RPMSG_QCOM_GLINK
 	tristate
 	select RPMSG

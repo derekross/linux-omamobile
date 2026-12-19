@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * MediaTek MT6878 APU (APUSYS) internal definitions.
+ *
+ * Register offsets, SMC operation numbers and mailbox layouts are ported from
+ * Motorola Mobility kernel-kernel_device_modules-6.1 (commit
+ * e247395aa6017b7c7ed19ab7d3ffaa107075e9f2, GPL-2.0):
+ *   drivers/misc/mediatek/apusys/include/apusys_secure.h
+ *   drivers/misc/mediatek/apusys/apusys_rv/{apu.h,apu_hw.h,apu_mbox.h,apu_ipi.h}
+ *   drivers/misc/mediatek/apusys/power/3.0/inc/platform/mt6878_apupwr.h
+ * Copyright (c) 2020-2022 MediaTek Inc.
+ */
+#ifndef _MTK_APU_INTERNAL_H
+#define _MTK_APU_INTERNAL_H
+
+#include <linux/arm-smccc.h>
+#include <linux/miscdevice.h>
+#include <linux/mutex.h>
+#include <linux/rpmsg.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
+#include <linux/dma-mapping.h>
+#include <linux/firmware.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
+
+struct mtk_apu_rpmsg;
+struct mtk_apu_dev;
+struct dentry;
+
+/*
+ * Vendor mtk_sip_svc.h defines this as MTK_SIP_SMC_CMD(0x51e); mainline's
+ * shared header does not carry the APUSYS ID yet, so keep it local.
+ */
+#define MTK_SIP_APUSYS_CONTROL		MTK_SIP_SMC_CMD(0x51e)
+
+/* Values from apusys_secure.h enum mtk_apusys_kernel_op. */
+enum mtk_apusys_kernel_op {
+	MTK_APUSYS_KERNEL_OP_REVISER_SET_BOUNDARY = 0,
+	MTK_APUSYS_KERNEL_OP_SET_AO_DBG_SEL,
+	MTK_APUSYS_KERNEL_OP_REVISER_CHK_VALUE,
+	MTK_APUSYS_KERNEL_OP_REVISER_SET_DEFAULT_IOVA,
+	MTK_APUSYS_KERNEL_OP_REVISER_GET_INTERRUPT_STATUS,
+	MTK_APUSYS_KERNEL_OP_REVISER_SET_CONTEXT_ID,
+	MTK_APUSYS_KERNEL_OP_REVISER_SET_REMAP_TABLE,
+	MTK_APUSYS_KERNEL_OP_DEVAPC_INIT_RCX,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_SETUP_REVISER,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_RESET_MP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_SETUP_BOOT,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_START_MP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_DISABLE_WDT_ISR,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_CLEAR_WDT_ISR,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_CG_GATING,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_CG_UNGATING,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_COREDUMP_SHADOW_COPY,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_TCMDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_RAMDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_TBUFDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_CACHEDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_DBG_APB_ATTACH,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_REGDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_PWR_DUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_REGDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_PWR_RCX,
+	MTK_APUSYS_KERNEL_OP_APUSYS_CE_RESET,
+	MTK_APUSYS_KERNEL_OP_APUSYS_CE_REGDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_CE_MASK_INIT,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_SETUP_APUMMU,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_PWR_CTRL,
+	MTK_APUSYS_KERNEL_OP_APUSYS_CE_SRAM_DUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RELESE_SCP_HW_SEM,
+	MTK_APUSYS_KERNEL_OP_APUSYS_LOGTOP_REG_DUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_TCMDUMP_WA,
+	MTK_APUSYS_KERNEL_OP_APUSYS_LOGTOP_REG_WRITE,
+	MTK_APUSYS_KERNEL_OP_APUSYS_LOGTOP_REG_W1C,
+	MTK_APUSYS_KERNEL_OP_APUSYS_RV_OP_DECODE_APU_EXP_IRQ,
+	MTK_APUSYS_KERNEL_OP_APUSYS_AOVDRAM_DATA_IOVA,
+	MTK_APUSYS_KERNEL_OP_APUSYS_AOVDRAM_CTRL_IOVA,
+	MTK_APUSYS_KERNEL_OP_APUSYS_CE_DEBUG_REGDUMP,
+	MTK_APUSYS_KERNEL_OP_APUSYS_SETUP_TCM_LOG_MEM,
+	MTK_APUSYS_KERNEL_OP_APUSYS_DUMP_TCM_LOG,
+	MTK_APUSYS_KERNEL_OP_NUM
+};
+
+/* Values from mt6878_apupwr.h (sub-ops of PWR_RCX). */
+enum apu_smc_rcx_pwr_op {
+	SMC_RCX_PWR_AFC_EN = 0,
+	SMC_RCX_PWR_WAKEUP_RPC,
+	SMC_RCX_PWR_CG_EN,
+	SMC_RCX_PWR_HW_SEMA,
+	SMC_HW_SEMA_PWR_CTL_LOCK,
+	SMC_HW_SEMA_PWR_CTL_UNLOCK,
+};
+
+/* APU RPC register offsets (mt6878_apupwr.h). */
+#define APU_RPC_TOP_CON			0x0000
+#define APU_RPC_TOP_SEL			0x0004
+#define APU_RPC_SW_FIFO_WE		0x0008
+#define APU_RPC_STATUS			0x0014
+#define APU_RPC_TOP_SEL_1		0x0018
+#define APU_RPC_HW_CON			0x001c
+#define APU_RPC_HW_CON1			0x0030
+#define APU_RPC_STATUS_1		0x0034
+#define APU_RPC_INTF_PWR_RDY		0x0044
+#define APU_RPC_PWR_ACK			0x0048
+
+/* APU top bank offsets. */
+#define APUSYS_VCORE_CG_CLR		0x0008
+#define APU_RCX_CG_CLR			0x0008
+#define APU_RCX_MDLA0_CG_CLR		0x0008
+
+/* APU mailbox registers (apu_mbox.c / apu_hw.h). */
+#define APU_MBOX_INBOX			0x00
+#define APU_MBOX_OUTBOX			0x20
+#define APU_MBOX_INBOX_IRQ		0xc0
+#define APU_MBOX_OUTBOX_IRQ		0xc4
+#define APU_MBOX_INBOX_IRQ_MASK		0xd0
+#define APU_MBOX_OUTBOX_IRQ_MASK	0xd8
+#define APU_MBOX_HOST_CONFIG_ADDR	0x48
+#define APU_MBOX_SLOT_SIZE		4
+
+/* APU IPI IDs (apu_ipi.h). */
+enum {
+	APU_IPI_INIT = 0,
+	APU_IPI_NS_SERVICE,
+	APU_IPI_DEEP_IDLE,
+	APU_IPI_CTRL_RPMSG,
+	APU_IPI_MIDDLEWARE,
+	APU_IPI_REVISER_RPMSG,
+	APU_IPI_PWR_TX,
+	APU_IPI_PWR_RX,
+	APU_IPI_MDLA_TX,
+	APU_IPI_MDLA_RX,
+	APU_IPI_TIMESYNC,
+	APU_IPI_EDMA_TX,
+	APU_IPI_MNOC_TX,
+	APU_IPI_MVPU_TX,
+	APU_IPI_MVPU_RX,
+	APU_IPI_LOG_LEVEL,
+	APU_IPI_APS_TX,
+	APU_IPI_APS_RX,
+	APU_IPI_SAPU_LOCK,
+	APU_IPI_SCP_MIDDLEWARE,
+	APU_IPI_SCP_NP_RECOVER,
+	APU_IPI_UT,
+	APU_IPI_APUMMU_RPMSG,
+	APU_IPI_MAX,
+};
+
+struct apu_mbox_hdr {
+	unsigned int id;
+	unsigned int len;
+	unsigned int serial_no;
+	unsigned int csum;
+};
+
+#define APU_MBOX_HDR_SLOTS (sizeof(struct apu_mbox_hdr) / APU_MBOX_SLOT_SIZE)
+#define APU_SHARE_BUFFER_SIZE 256
+#define APU_FW_VER_LEN 250
+
+struct mtk_apu_fw_seg {
+	u32 id;
+	u32 hdr_len;
+	u32 payload_len;
+	u32 align;
+	u32 extra;
+	u32 offset;
+};
+
+struct mtk_apu_fw_info {
+	const struct firmware *fw;
+	u64 size;
+	u64 magic;
+	u32 segments;
+	bool valid;
+	struct mtk_apu_fw_seg segs[8];
+};
+
+struct mtk_apu_mem_alloc {
+	struct list_head node;
+	u32 handle;
+	u64 size;
+	u64 dma_addr;
+	u64 mmap_offset;
+	void *cpu_addr;
+};
+
+#define APU_MEM_HANDLE_MAX 64
+
+typedef void (*apu_ipi_handler_t)(void *data, unsigned int len, void *priv);
+typedef int (*apu_ipi_top_handler_t)(void *data, unsigned int len, void *priv);
+
+struct mtk_apu_dev {
+	struct device *dev;
+	struct platform_device *pdev;
+	struct miscdevice misc;
+	struct dentry *dbg_root;
+
+	/* Register windows; mapped at probe, never read while unpowered. */
+	void __iomem *apu_mbox;
+	void __iomem *md32_sysctrl;
+	void __iomem *apu_wdt;
+	void __iomem *apu_sctrl_reviser;
+	void __iomem *md32_cache_dump;
+	void __iomem *apu_ao_ctl;
+	void __iomem *md32_tcm;
+	void __iomem *md32_debug_apb;
+
+	struct device *power_dev;
+	struct device *iommu_dev;
+	struct device *mdla_dev;
+
+	int wdt_irq;
+	int mbox0_irq;
+	int mbox1_irq;
+	int ce_exp_irq;
+
+	spinlock_t reg_lock;
+	struct mutex send_lock;
+	struct mutex state_lock;
+	struct mutex mem_lock;
+	struct list_head mem_allocs;
+	u32 next_handle;
+
+	bool powered;
+	bool booted;
+	bool mailbox_ready;
+	bool rpmsg_ready;
+
+	u32 up_code_buf_sz;
+	u32 up_coredump_buf_sz;
+	u32 ce_coredump_buf_sz;
+	u32 regdump_buf_sz;
+	u64 conf_da;
+	void *conf_buf;
+	u64 ipi_buf_da;
+	void *ipi_buf;
+	void *send_buf;
+	void *recv_buf;
+	u8 rx_buf[APU_SHARE_BUFFER_SIZE];
+
+	/* IPI dispatch. */
+	struct {
+		struct mutex lock;
+		apu_ipi_top_handler_t top_handler;
+		apu_ipi_handler_t handler;
+		void *priv;
+		int usage_cnt;
+	} ipi_desc[APU_IPI_MAX];
+	unsigned int tx_serial_no;
+	unsigned int rx_serial_no;
+	unsigned int ipi_id;
+	bool ipi_id_ack[APU_IPI_MAX];
+	wait_queue_head_t ack_wq;
+	wait_queue_head_t run_wq;
+	bool run_signaled;
+	char fw_ver[APU_FW_VER_LEN];
+
+	struct mtk_apu_rpmsg *rpmsg;
+	struct mtk_apu_fw_info fw;
+};
+
+/* Common SMC helper (mtk-apu-smc.c). */
+int mtk_apu_smc(unsigned int op, unsigned int arg, int *raw_ret);
+int mtk_apu_rv_smc(struct mtk_apu_dev *apu, unsigned int op,
+		   unsigned int arg, bool quiet);
+
+/* APU top driver init/exit (mtk-apu-top.c). */
+int mtk_apu_top_init(void);
+void mtk_apu_top_exit(void);
+
+/* APU IOMMU scaffold init/exit (mtk-apu-iommu.c). */
+int mtk_apu_iommu_init(void);
+void mtk_apu_iommu_exit(void);
+
+/* Mailbox/IPI core (mtk-apu-mailbox.c). */
+void mtk_apu_mbox_hw_init(struct mtk_apu_dev *apu);
+void mtk_apu_mbox_hw_exit(struct mtk_apu_dev *apu);
+int mtk_apu_ipi_register(struct mtk_apu_dev *apu, u32 id,
+			 apu_ipi_handler_t handler, void *priv);
+void mtk_apu_ipi_unregister(struct mtk_apu_dev *apu, u32 id);
+int mtk_apu_ipi_send(struct mtk_apu_dev *apu, u32 id, const void *data,
+		     u32 len, u32 wait_ms);
+int mtk_apu_ipi_init(struct mtk_apu_dev *apu);
+void mtk_apu_ipi_remove(struct mtk_apu_dev *apu);
+
+/* Power helpers (mtk-apu-rv.c). */
+int mtk_apu_power_on(struct mtk_apu_dev *apu);
+int mtk_apu_power_off(struct mtk_apu_dev *apu);
+int mtk_apu_boot(struct mtk_apu_dev *apu);
+int mtk_apu_reset(struct mtk_apu_dev *apu);
+int mtk_apu_stop(struct mtk_apu_dev *apu);
+bool mtk_apu_is_powered(struct mtk_apu_dev *apu);
+int mtk_apu_rv_init(void);
+void mtk_apu_rv_exit(void);
+int mtk_mdla_init(void);
+void mtk_mdla_exit(void);
+const char *mtk_apu_ipi_name(u32 id);
+
+/* Firmware parsing (mtk-apu-fw.c). */
+int mtk_apu_fw_validate(struct mtk_apu_fw_info *info, const u8 *buf,
+			size_t len);
+int mtk_apu_fw_request(struct mtk_apu_dev *apu);
+void mtk_apu_fw_release(struct mtk_apu_dev *apu);
+
+/* Memory allocation helpers (mtk-apu-mem.c). */
+int mtk_apu_mem_alloc(struct mtk_apu_dev *apu, u64 size, u64 alignment,
+		      struct mtk_apu_mem_alloc **out);
+int mtk_apu_mem_free(struct mtk_apu_dev *apu, u32 handle);
+void mtk_apu_mem_free_all(struct mtk_apu_dev *apu);
+struct mtk_apu_mem_alloc *mtk_apu_mem_lookup(struct mtk_apu_dev *apu,
+					     u32 handle);
+
+/* MDLA helper called from the APU core. */
+int mtk_mdla_get_info(u32 *version, u32 *core_num, bool *rpmsg_ready);
+
+#endif /* _MTK_APU_INTERNAL_H */

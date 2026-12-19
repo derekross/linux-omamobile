@@ -1,0 +1,898 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * MediaTek MT6878 APU RV33 controller and validation interface.
+ *
+ * Ported from Motorola Mobility kernel-kernel_device_modules-6.1 (GPL-2.0),
+ * commit e247395aa6017b7c7ed19ab7d3ffaa107075e9f2:
+ *   drivers/misc/mediatek/apusys/apusys_rv/apu_rproc.c
+ *   drivers/misc/mediatek/apusys/apusys_rv/2.0/mt6878_plat.c
+ *   drivers/misc/mediatek/apusys/apusys_rv/apu_config.c
+ *   drivers/misc/mediatek/apusys/apusys_rv/apu_excep.c
+ * Copyright (c) 2020-2022 MediaTek Inc.
+ *
+ * The MT6878 platform flags in the stock source include F_PRELOAD_FIRMWARE,
+ * F_AUTO_BOOT, F_SECURE_BOOT and F_SECURE_COREDUMP: firmware is preloaded by
+ * LK and started through ATF SMC calls. This port makes auto-boot opt-in so
+ * bring-up can first probe the driver without touching the hardware, and
+ * exposes the boot/reset/stop transitions through /dev/apusys and debugfs.
+ */
+#include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/fs.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/limits.h>
+#include <linux/miscdevice.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/sched/clock.h>
+#include <linux/seq_file.h>
+#include <linux/string_choices.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <uapi/linux/mtk_apu.h>
+
+#include "mtk-apu.h"
+#include "mtk-apu-config.h"
+
+#define APU_BOOT_TIMEOUT_MS	10000
+#define APU_DMA_MASK		DMA_BIT_MASK(34)
+
+static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
+{
+	int ret;
+
+	lockdep_assert_held(&apu->state_lock);
+	if (on == apu->powered)
+		return 0;
+
+	if (on) {
+		ret = pm_runtime_get_sync(apu->power_dev);
+		if (ret < 0) {
+			pm_runtime_put_noidle(apu->power_dev);
+			return ret;
+		}
+		if (apu->iommu_dev) {
+			ret = pm_runtime_get_sync(apu->iommu_dev);
+			if (ret < 0) {
+				pm_runtime_put_noidle(apu->iommu_dev);
+				pm_runtime_put_sync(apu->power_dev);
+				return ret;
+			}
+		}
+		apu->powered = true;
+		mtk_apu_mbox_hw_init(apu);
+	} else {
+		if (apu->booted) {
+			mtk_apu_rv_smc(apu,
+				       MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP,
+				       0, true);
+			apu->booted = false;
+		}
+		if (apu->powered)
+			mtk_apu_mbox_hw_exit(apu);
+		apu->powered = false;
+		if (apu->iommu_dev)
+			pm_runtime_put_sync(apu->iommu_dev);
+		ret = pm_runtime_put_sync(apu->power_dev);
+		if (ret < 0)
+			dev_warn(apu->dev,
+				 "APU top power-off failed (%d)\n", ret);
+	}
+	return 0;
+}
+
+int mtk_apu_power_on(struct mtk_apu_dev *apu)
+{
+	int ret;
+
+	mutex_lock(&apu->state_lock);
+	ret = mtk_apu_power_locked(apu, true);
+	mutex_unlock(&apu->state_lock);
+	return ret;
+}
+
+int mtk_apu_power_off(struct mtk_apu_dev *apu)
+{
+	int ret;
+
+	mutex_lock(&apu->state_lock);
+	ret = mtk_apu_power_locked(apu, false);
+	mutex_unlock(&apu->state_lock);
+	return ret;
+}
+
+bool mtk_apu_is_powered(struct mtk_apu_dev *apu)
+{
+	return READ_ONCE(apu->powered);
+}
+
+static void mtk_apu_config_fill(struct mtk_apu_dev *apu)
+{
+	struct apu_config_v1 *cfg = apu->conf_buf;
+	struct apu_config_v1_entry_table *tbl;
+	struct apu_ipi_config *ipi;
+
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->header_magic = APU_CONFIG_MAGIC;
+	cfg->header_rev = APU_CONFIG_REV;
+	cfg->entry_offset = offsetof(struct apu_config_v1, entry_tbl);
+	cfg->config_size = sizeof(*cfg);
+
+	tbl = (struct apu_config_v1_entry_table *)((void *)cfg +
+						  cfg->entry_offset);
+	tbl->user_entry[eAPU_IPI_CONFIG] =
+		offsetof(struct apu_config_v1, user0_data);
+	tbl->user_entry[eVPU_INIT_INFO] =
+		offsetof(struct apu_config_v1, user1_data);
+	tbl->user_entry[eAPUSYS_CHIP_DATA] =
+		offsetof(struct apu_config_v1, user2_data);
+	tbl->user_entry[eLOGGER_INIT_INFO] =
+		offsetof(struct apu_config_v1, user3_data);
+	tbl->user_entry[eREVISER_INIT_INFO] =
+		offsetof(struct apu_config_v1, user4_data);
+	tbl->user_entry[eMVPU_PREEMPT_DATA] =
+		offsetof(struct apu_config_v1, user5_data);
+
+	ipi = (struct apu_ipi_config *)cfg->user0_data;
+	ipi->in_buf_da = apu->ipi_buf_da + APU_SHARE_BUFFER_SIZE;
+	ipi->out_buf_da = apu->ipi_buf_da;
+}
+
+static void mtk_apu_config_publish(struct mtk_apu_dev *apu)
+{
+	mtk_apu_config_fill(apu);
+	/* Same register the GPL driver uses (apu_config.c: MBOX_HOST_CONFIG_ADDR). */
+	writel((u32)apu->conf_da, apu->apu_mbox + APU_MBOX_HOST_CONFIG_ADDR);
+}
+
+static int mtk_apu_wait_fw_ready(struct mtk_apu_dev *apu, u32 timeout_ms)
+{
+	long ret;
+
+	apu->run_signaled = false;
+	apu->fw_ver[0] = '\0';
+
+	ret = wait_event_interruptible_timeout(apu->run_wq,
+					       apu->run_signaled,
+					       msecs_to_jiffies(timeout_ms));
+	if (ret == 0) {
+		dev_err(apu->dev, "APU RV33 boot timeout (%u ms)\n",
+			timeout_ms);
+		mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP, 0,
+			       true);
+		return -ETIMEDOUT;
+	}
+	if (ret < 0)
+		return ret;
+
+	dev_info(apu->dev, "APU RV33 booted, firmware version: %s\n",
+		 apu->fw_ver[0] ? apu->fw_ver : "(empty)");
+	return 0;
+}
+
+static int mtk_apu_hw_start_sequence(struct mtk_apu_dev *apu)
+{
+	int ret;
+
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_DEVAPC_INIT_RCX, 0,
+			     false);
+	if (ret < 0)
+		return ret;
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_SETUP_APUMMU, 0,
+			     false);
+	if (ret < 0)
+		return ret;
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_RESET_MP, 0,
+			     false);
+	if (ret < 0)
+		return ret;
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_SETUP_BOOT, 0,
+			     false);
+	if (ret < 0)
+		return ret;
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_START_MP, 0,
+			     false);
+	return ret;
+}
+
+int mtk_apu_boot(struct mtk_apu_dev *apu)
+{
+	bool did_power = false;
+	int ret;
+
+	mutex_lock(&apu->state_lock);
+	if (apu->booted) {
+		mutex_unlock(&apu->state_lock);
+		return 0;
+	}
+	if (!apu->powered) {
+		ret = mtk_apu_power_locked(apu, true);
+		if (ret) {
+			mutex_unlock(&apu->state_lock);
+			return ret;
+		}
+		did_power = true;
+	}
+	mutex_unlock(&apu->state_lock);
+
+	mtk_apu_config_publish(apu);
+	dev_info(apu->dev,
+		 "starting RV33 via ATF SMC (preloaded firmware; IOMMU %s)\n",
+		 apu->iommu_dev ? "companion present" : "absent");
+	ret = mtk_apu_hw_start_sequence(apu);
+	if (ret) {
+		dev_err(apu->dev, "APU start SMC failed: %d\n", ret);
+		goto err_power;
+	}
+	ret = mtk_apu_wait_fw_ready(apu, APU_BOOT_TIMEOUT_MS);
+	if (ret)
+		goto err_power;
+
+	apu->booted = true;
+	return 0;
+
+err_power:
+	if (did_power) {
+		mutex_lock(&apu->state_lock);
+		mtk_apu_power_locked(apu, false);
+		mutex_unlock(&apu->state_lock);
+	}
+	return ret;
+}
+
+int mtk_apu_reset(struct mtk_apu_dev *apu)
+{
+	int ret;
+
+	if (!mtk_apu_is_powered(apu))
+		return -ESHUTDOWN;
+
+	apu->booted = false;
+	mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP, 0, true);
+	ret = mtk_apu_hw_start_sequence(apu);
+	if (ret)
+		return ret;
+	ret = mtk_apu_wait_fw_ready(apu, APU_BOOT_TIMEOUT_MS);
+	if (!ret)
+		apu->booted = true;
+	return ret;
+}
+
+int mtk_apu_stop(struct mtk_apu_dev *apu)
+{
+	int ret;
+
+	if (!mtk_apu_is_powered(apu))
+		return 0;
+	ret = mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP, 0,
+			     false);
+	if (!ret)
+		apu->booted = false;
+	return ret;
+}
+
+static irqreturn_t mtk_apu_wdt_thread(int irq, void *data)
+{
+	struct mtk_apu_dev *apu = data;
+
+	dev_err(apu->dev,
+		"APU watchdog IRQ fired: firmware hung? disabling WDT IRQ via SMC (reboot to recover)\n");
+	mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_CG_GATING, 0, true);
+	mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_DISABLE_WDT_ISR, 0,
+		       true);
+	apu->booted = false;
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mtk_apu_ce_exp_handler(int irq, void *data)
+{
+	struct mtk_apu_dev *apu = data;
+
+	dev_warn_ratelimited(apu->dev, "APU CE exception IRQ %d\n", irq);
+	return IRQ_HANDLED;
+}
+
+static void mtk_apu_fill_uapi_info(struct mtk_apu_dev *apu,
+				   struct apu_ioc_info *info)
+{
+	u32 mdla_ver = 0, mdla_cores = 0;
+	bool mdla_ready = false;
+
+	memset(info, 0, sizeof(*info));
+	info->version = 1;
+	info->fw_loaded = apu->fw.valid;
+	info->fw_segments = apu->fw.segments;
+	info->fw_magic = apu->fw.magic;
+	info->powered = apu->powered;
+	info->mailbox_ready = apu->powered;
+	info->rpmsg_ready = apu->rpmsg_ready;
+
+	if (!mtk_mdla_get_info(&mdla_ver, &mdla_cores, &mdla_ready)) {
+		info->mdla_version = mdla_ver;
+		if (mdla_ready)
+			info->rpmsg_ready |= BIT(1);
+	}
+	info->iommu_banks = apu->iommu_dev ? 4 : 0;
+}
+
+static long mtk_apu_ioctl(struct file *file, unsigned int cmd,
+			  unsigned long arg)
+{
+	struct mtk_apu_dev *apu = file->private_data;
+	void __user *uarg = (void __user *)arg;
+	int ret;
+
+	if (!apu)
+		return -ENODEV;
+
+	switch (cmd) {
+	case APU_IOC_GET_INFO: {
+		struct apu_ioc_info info;
+
+		mtk_apu_fill_uapi_info(apu, &info);
+		if (copy_to_user(uarg, &info, sizeof(info)))
+			return -EFAULT;
+		return 0;
+	}
+	case APU_IOC_POWER: {
+		struct apu_ioc_power pwr;
+
+		if (copy_from_user(&pwr, uarg, sizeof(pwr)))
+			return -EFAULT;
+		if (pwr.on)
+			ret = mtk_apu_power_on(apu);
+		else
+			ret = mtk_apu_power_off(apu);
+		if (ret)
+			return ret;
+		pwr.state = apu->powered;
+		if (copy_to_user(uarg, &pwr, sizeof(pwr)))
+			return -EFAULT;
+		return 0;
+	}
+	case APU_IOC_MEM_ALLOC: {
+		struct apu_ioc_mem mem;
+		struct mtk_apu_mem_alloc *alloc;
+
+		if (copy_from_user(&mem, uarg, sizeof(mem)))
+			return -EFAULT;
+		ret = mtk_apu_mem_alloc(apu, mem.size, mem.alignment, &alloc);
+		if (ret)
+			return ret;
+		mem.dma_addr = alloc->dma_addr;
+		mem.mmap_offset = alloc->mmap_offset;
+		mem.handle = alloc->handle;
+		if (copy_to_user(uarg, &mem, sizeof(mem))) {
+			mtk_apu_mem_free(apu, alloc->handle);
+			return -EFAULT;
+		}
+		return 0;
+	}
+	case APU_IOC_MEM_FREE: {
+		struct apu_ioc_mem_free mf;
+
+		if (copy_from_user(&mf, uarg, sizeof(mf)))
+			return -EFAULT;
+		return mtk_apu_mem_free(apu, mf.handle);
+	}
+	case APU_IOC_FW_INFO: {
+		struct apu_ioc_fw_info fi;
+		int i;
+
+		memset(&fi, 0, sizeof(fi));
+		fi.size = apu->fw.size;
+		fi.magic = apu->fw.magic;
+		fi.segments = apu->fw.segments;
+		fi.valid = apu->fw.valid;
+		for (i = 0; i < apu->fw.segments && i < 8; i++) {
+			fi.segs[i].id = apu->fw.segs[i].id;
+			fi.segs[i].hdr_len = apu->fw.segs[i].hdr_len;
+			fi.segs[i].payload_len = apu->fw.segs[i].payload_len;
+			fi.segs[i].align = apu->fw.segs[i].align;
+			fi.segs[i].extra = apu->fw.segs[i].extra;
+			fi.segs[i].offset = apu->fw.segs[i].offset;
+		}
+		if (copy_to_user(uarg, &fi, sizeof(fi)))
+			return -EFAULT;
+		return 0;
+	}
+	case APU_IOC_FW_LOAD: {
+		struct apu_ioc_fw_info fi;
+		int i;
+
+		ret = mtk_apu_fw_request(apu);
+		if (ret)
+			return ret;
+		memset(&fi, 0, sizeof(fi));
+		fi.size = apu->fw.size;
+		fi.magic = apu->fw.magic;
+		fi.segments = apu->fw.segments;
+		fi.valid = apu->fw.valid;
+		for (i = 0; i < apu->fw.segments && i < 8; i++) {
+			fi.segs[i].id = apu->fw.segs[i].id;
+			fi.segs[i].hdr_len = apu->fw.segs[i].hdr_len;
+			fi.segs[i].payload_len = apu->fw.segs[i].payload_len;
+			fi.segs[i].align = apu->fw.segs[i].align;
+			fi.segs[i].extra = apu->fw.segs[i].extra;
+			fi.segs[i].offset = apu->fw.segs[i].offset;
+		}
+		if (copy_to_user(uarg, &fi, sizeof(fi)))
+			return -EFAULT;
+		return 0;
+	}
+	case APU_IOC_BOOT: {
+		struct apu_ioc_boot b;
+
+		if (copy_from_user(&b, uarg, sizeof(b)))
+			return -EFAULT;
+		b.result = 0;
+		switch (b.action) {
+		case APU_BOOT_STATUS:
+			break;
+		case APU_BOOT_START:
+			b.result = mtk_apu_boot(apu);
+			break;
+		case APU_BOOT_RESET:
+			b.result = mtk_apu_reset(apu);
+			break;
+		case APU_BOOT_STOP:
+			b.result = mtk_apu_stop(apu);
+			break;
+		default:
+			return -EINVAL;
+		}
+		b.state = apu->booted;
+		if (copy_to_user(uarg, &b, sizeof(b)))
+			return -EFAULT;
+		return b.result ? b.result : 0;
+	}
+	case APU_IOC_IPI: {
+		struct apu_ioc_ipi ipi;
+
+		if (copy_from_user(&ipi, uarg, sizeof(ipi)))
+			return -EFAULT;
+		if (ipi.len > APU_SHARE_BUFFER_SIZE)
+			return -EINVAL;
+		ret = mtk_apu_ipi_send(apu, ipi.id, ipi.data, ipi.len,
+				       ipi.wait_ms);
+		ipi.result = ret;
+		if (copy_to_user(uarg, &ipi, sizeof(ipi)))
+			return -EFAULT;
+		return ret;
+	}
+	default:
+		return -ENOTTY;
+	}
+}
+
+static int mtk_apu_open(struct inode *inode, struct file *file)
+{
+	struct miscdevice *misc = file->private_data;
+	struct mtk_apu_dev *apu = container_of(misc, struct mtk_apu_dev, misc);
+
+	file->private_data = apu;
+	return 0;
+}
+
+static int mtk_apu_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct mtk_apu_dev *apu = file->private_data;
+	struct mtk_apu_mem_alloc *alloc;
+	u32 handle;
+
+	if (!apu)
+		return -ENODEV;
+	if (vma->vm_pgoff > U32_MAX)
+		return -EINVAL;
+	handle = (u32)vma->vm_pgoff;
+	alloc = mtk_apu_mem_lookup(apu, handle);
+	if (!alloc)
+		return -EINVAL;
+	if (vma->vm_end - vma->vm_start > alloc->size)
+		return -EINVAL;
+
+	vma->vm_pgoff = 0;
+	return dma_mmap_coherent(apu->dev, vma, alloc->cpu_addr,
+				 alloc->dma_addr,
+				 vma->vm_end - vma->vm_start);
+}
+
+static const struct file_operations mtk_apu_fops = {
+	.owner = THIS_MODULE,
+	.open = mtk_apu_open,
+	.unlocked_ioctl = mtk_apu_ioctl,
+	.mmap = mtk_apu_mmap,
+	.llseek = noop_llseek,
+};
+
+/* debugfs */
+
+static int mtk_apu_dbg_info(struct seq_file *s, void *data)
+{
+	struct mtk_apu_dev *apu = s->private;
+	u32 mdla_ver = 0, mdla_cores = 0;
+	bool mdla_ready = false;
+
+	seq_puts(s, "driver: mtk_apusys initial port\n");
+	seq_printf(s, "powered: %s booted: %s mailbox_ready: %s rpmsg_ready: %s\n",
+		   str_yes_no(apu->powered), str_yes_no(apu->booted),
+		   str_yes_no(apu->powered), str_yes_no(apu->rpmsg_ready));
+	seq_printf(s, "firmware_version: %s\n",
+		   apu->fw_ver[0] ? apu->fw_ver : "(not booted)");
+	seq_printf(s, "staged_firmware: valid=%s size=%llu magic=0x%llx segs=%u\n",
+		   str_yes_no(apu->fw.valid), apu->fw.size, apu->fw.magic,
+		   apu->fw.segments);
+	seq_printf(s, "buffers: code=0x%x coredump=0x%x ce_coredump=0x%x regdump=0x%x\n",
+		   apu->up_code_buf_sz, apu->up_coredump_buf_sz,
+		   apu->ce_coredump_buf_sz, apu->regdump_buf_sz);
+	seq_printf(s, "irqs: wdt=%d mbox0=%d mbox1=%d ce_exp=%d\n",
+		   apu->wdt_irq, apu->mbox0_irq, apu->mbox1_irq,
+		   apu->ce_exp_irq);
+	seq_printf(s, "power_dev: %s iommu_dev: %s\n",
+		   apu->power_dev ? dev_name(apu->power_dev) : "none",
+		   apu->iommu_dev ? dev_name(apu->iommu_dev) : "none");
+	if (!mtk_mdla_get_info(&mdla_ver, &mdla_cores, &mdla_ready))
+		seq_printf(s, "mdla: version=0x%08x cores=%u rpmsg_ready=%s\n",
+			   mdla_ver, mdla_cores, str_yes_no(mdla_ready));
+	else
+		seq_puts(s, "mdla: not probed\n");
+	return 0;
+}
+
+static int mtk_apu_dbg_fw(struct seq_file *s, void *data)
+{
+	struct mtk_apu_dev *apu = s->private;
+	int i;
+
+	if (!apu->fw.valid) {
+		seq_puts(s, "no validated staged firmware (LK-preloaded image expected)\n");
+		return 0;
+	}
+	seq_printf(s, "size %llu magic 0x%llx segments %u\n",
+		   apu->fw.size, apu->fw.magic, apu->fw.segments);
+	for (i = 0; i < apu->fw.segments; i++)
+		seq_printf(s, "seg%d id=%u off=0x%x hdr=0x%x len=0x%x align=0x%x extra=0x%x\n",
+			   i, apu->fw.segs[i].id, apu->fw.segs[i].offset,
+			   apu->fw.segs[i].hdr_len,
+			   apu->fw.segs[i].payload_len,
+			   apu->fw.segs[i].align,
+			   apu->fw.segs[i].extra);
+	return 0;
+}
+
+static int mtk_apu_dbg_mem(struct seq_file *s, void *data)
+{
+	struct mtk_apu_dev *apu = s->private;
+	struct mtk_apu_mem_alloc *alloc;
+
+	mutex_lock(&apu->mem_lock);
+	if (list_empty(&apu->mem_allocs))
+		seq_puts(s, "(no reservations)\n");
+	list_for_each_entry(alloc, &apu->mem_allocs, node)
+		seq_printf(s, "handle=%u size=0x%llx dma=0x%llx mmap_off=0x%llx\n",
+			   alloc->handle, alloc->size, alloc->dma_addr,
+			   alloc->mmap_offset);
+	mutex_unlock(&apu->mem_lock);
+	return 0;
+}
+
+static int mtk_apu_dbg_simple_show(struct seq_file *s, void *data)
+{
+	struct mtk_apu_dev *apu = s->private;
+
+	seq_printf(s, "powered=%d booted=%d fw_ver=%s\n", apu->powered,
+		   apu->booted, apu->fw_ver[0] ? apu->fw_ver : "(none)");
+	return 0;
+}
+
+static int mtk_apu_dbg_simple_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, mtk_apu_dbg_simple_show, inode->i_private);
+}
+
+static ssize_t mtk_apu_dbg_simple_write(struct file *file,
+					const char __user *ubuf, size_t len,
+					loff_t *ppos)
+{
+	struct seq_file *s = file->private_data;
+	struct mtk_apu_dev *apu = s->private;
+	char buf[32];
+	int ret = 0;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+
+	if (sysfs_streq(buf, "on") || sysfs_streq(buf, "1"))
+		ret = mtk_apu_power_on(apu);
+	else if (sysfs_streq(buf, "off") || sysfs_streq(buf, "0"))
+		ret = mtk_apu_power_off(apu);
+	else if (sysfs_streq(buf, "boot") || sysfs_streq(buf, "start"))
+		ret = mtk_apu_boot(apu);
+	else if (sysfs_streq(buf, "reset"))
+		ret = mtk_apu_reset(apu);
+	else if (sysfs_streq(buf, "stop"))
+		ret = mtk_apu_stop(apu);
+	else if (sysfs_streq(buf, "load"))
+		ret = mtk_apu_fw_request(apu);
+	else
+		return -EINVAL;
+
+	return ret ? ret : len;
+}
+
+static const struct file_operations mtk_apu_dbg_simple_fops = {
+	.owner = THIS_MODULE,
+	.open = mtk_apu_dbg_simple_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+	.write = mtk_apu_dbg_simple_write,
+};
+
+static int mtk_apu_dbg_info_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, mtk_apu_dbg_info, inode->i_private);
+}
+
+static int mtk_apu_dbg_fw_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, mtk_apu_dbg_fw, inode->i_private);
+}
+
+static int mtk_apu_dbg_mem_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, mtk_apu_dbg_mem, inode->i_private);
+}
+
+static const struct file_operations mtk_apu_dbg_info_fops = {
+	.owner = THIS_MODULE,
+	.open = mtk_apu_dbg_info_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static const struct file_operations mtk_apu_dbg_fw_fops = {
+	.owner = THIS_MODULE,
+	.open = mtk_apu_dbg_fw_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static const struct file_operations mtk_apu_dbg_mem_fops = {
+	.owner = THIS_MODULE,
+	.open = mtk_apu_dbg_mem_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static void mtk_apu_debugfs_init(struct mtk_apu_dev *apu)
+{
+	apu->dbg_root = debugfs_create_dir("apusys", NULL);
+	if (IS_ERR_OR_NULL(apu->dbg_root))
+		return;
+
+	debugfs_create_file("info", 0444, apu->dbg_root, apu,
+			    &mtk_apu_dbg_info_fops);
+	debugfs_create_file("firmware", 0444, apu->dbg_root, apu,
+			    &mtk_apu_dbg_fw_fops);
+	debugfs_create_file("mem", 0444, apu->dbg_root, apu,
+			    &mtk_apu_dbg_mem_fops);
+	debugfs_create_file("state", 0600, apu->dbg_root, apu,
+			    &mtk_apu_dbg_simple_fops);
+}
+
+static int mtk_apu_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *np;
+	struct platform_device *ppdev;
+	struct mtk_apu_dev *apu;
+	int ret;
+
+	apu = devm_kzalloc(dev, sizeof(*apu), GFP_KERNEL);
+	if (!apu)
+		return -ENOMEM;
+
+	apu->dev = dev;
+	apu->pdev = pdev;
+	platform_set_drvdata(pdev, apu);
+	spin_lock_init(&apu->reg_lock);
+	mutex_init(&apu->state_lock);
+	mutex_init(&apu->mem_lock);
+	INIT_LIST_HEAD(&apu->mem_allocs);
+	apu->next_handle = 0;
+
+	apu->apu_mbox = devm_platform_ioremap_resource_byname(pdev, "apu_mbox");
+	if (IS_ERR(apu->apu_mbox))
+		return PTR_ERR(apu->apu_mbox);
+	apu->md32_sysctrl = devm_platform_ioremap_resource_byname(pdev,
+								  "md32_sysctrl");
+	if (IS_ERR(apu->md32_sysctrl))
+		return PTR_ERR(apu->md32_sysctrl);
+	apu->apu_wdt = devm_platform_ioremap_resource_byname(pdev, "apu_wdt");
+	if (IS_ERR(apu->apu_wdt))
+		return PTR_ERR(apu->apu_wdt);
+	apu->apu_sctrl_reviser =
+		devm_platform_ioremap_resource_byname(pdev, "apu_sctrl_reviser");
+	if (IS_ERR(apu->apu_sctrl_reviser))
+		return PTR_ERR(apu->apu_sctrl_reviser);
+	apu->md32_cache_dump =
+		devm_platform_ioremap_resource_byname(pdev, "md32_cache_dump");
+	if (IS_ERR(apu->md32_cache_dump))
+		return PTR_ERR(apu->md32_cache_dump);
+	apu->apu_ao_ctl = devm_platform_ioremap_resource_byname(pdev, "apu_ao_ctl");
+	if (IS_ERR(apu->apu_ao_ctl))
+		return PTR_ERR(apu->apu_ao_ctl);
+	apu->md32_tcm = devm_platform_ioremap_resource_byname(pdev, "md32_tcm");
+	if (IS_ERR(apu->md32_tcm))
+		return PTR_ERR(apu->md32_tcm);
+	apu->md32_debug_apb =
+		devm_platform_ioremap_resource_byname(pdev, "md32_debug_apb");
+	if (IS_ERR(apu->md32_debug_apb))
+		return PTR_ERR(apu->md32_debug_apb);
+
+	apu->wdt_irq = platform_get_irq_byname(pdev, "apu_wdt");
+	apu->mbox0_irq = platform_get_irq_byname(pdev, "mbox0_irq");
+	apu->mbox1_irq = platform_get_irq_byname(pdev, "mbox1_irq");
+	apu->ce_exp_irq = platform_get_irq_byname(pdev, "ce_exp_irq");
+	if (apu->mbox0_irq < 0)
+		return dev_err_probe(dev, apu->mbox0_irq,
+				     "missing mbox0_irq\n");
+
+	np = of_parse_phandle(dev->of_node, "mediatek,apusys-power", 0);
+	if (!np)
+		return dev_err_probe(dev, -EINVAL,
+				     "missing mediatek,apusys-power\n");
+	ppdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!ppdev)
+		return -EPROBE_DEFER;
+	apu->power_dev = &ppdev->dev;
+
+	np = of_parse_phandle(dev->of_node, "apu-iommu0", 0);
+	if (np) {
+		ppdev = of_find_device_by_node(np);
+		of_node_put(np);
+		if (!ppdev)
+			return -EPROBE_DEFER;
+		apu->iommu_dev = &ppdev->dev;
+	}
+
+	if (of_property_read_u32(dev->of_node, "up-code-buf-sz",
+				 &apu->up_code_buf_sz))
+		apu->up_code_buf_sz = 0x100000;
+	if (of_property_read_u32(dev->of_node, "up-coredump-buf-sz",
+				 &apu->up_coredump_buf_sz))
+		apu->up_coredump_buf_sz = 0x160000;
+	if (of_property_read_u32(dev->of_node, "ce-coredump-buf-sz",
+				 &apu->ce_coredump_buf_sz))
+		apu->ce_coredump_buf_sz = 0x10000;
+	if (of_property_read_u32(dev->of_node, "regdump-buf-sz",
+				 &apu->regdump_buf_sz))
+		apu->regdump_buf_sz = 0x10000;
+
+	ret = dma_set_mask_and_coherent(dev, APU_DMA_MASK);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set 34-bit DMA mask\n");
+
+	apu->conf_buf = dma_alloc_coherent(dev, APU_CONFIG_SIZE, &apu->conf_da,
+					   GFP_KERNEL);
+	if (!apu->conf_buf)
+		return -ENOMEM;
+
+	ret = mtk_apu_ipi_init(apu);
+	if (ret)
+		return ret;
+
+	if (apu->wdt_irq > 0) {
+		ret = devm_request_threaded_irq(dev, apu->wdt_irq, NULL,
+						mtk_apu_wdt_thread,
+						IRQF_ONESHOT,
+						"apusys_wdt", apu);
+		if (ret)
+			dev_warn(dev, "failed to request WDT IRQ %d: %d\n",
+				 apu->wdt_irq, ret);
+	}
+	if (apu->ce_exp_irq > 0) {
+		ret = devm_request_irq(dev, apu->ce_exp_irq,
+				       mtk_apu_ce_exp_handler,
+				       irq_get_trigger_type(apu->ce_exp_irq),
+				       "apusys_ce_excep", apu);
+		if (ret)
+			dev_warn(dev, "failed to request CE IRQ %d: %d\n",
+				 apu->ce_exp_irq, ret);
+	}
+
+	mtk_apu_config_fill(apu);
+
+	apu->misc.minor = MISC_DYNAMIC_MINOR;
+	apu->misc.name = "apusys";
+	apu->misc.fops = &mtk_apu_fops;
+	apu->misc.parent = dev;
+	ret = misc_register(&apu->misc);
+	if (ret) {
+		dev_err(dev, "failed to register /dev/apusys: %d\n", ret);
+		goto err_ipi;
+	}
+
+	mtk_apu_debugfs_init(apu);
+
+	if (of_property_read_bool(dev->of_node, "mediatek,auto-boot")) {
+		ret = mtk_apu_boot(apu);
+		if (ret)
+			dev_warn(dev, "auto-boot failed: %d\n", ret);
+	}
+
+	dev_info(dev,
+		 "APU RV33 probed (left %s; firmware %s)\n",
+		 apu->booted ? "booted" : "off",
+		 of_property_read_bool(dev->of_node,
+				       "mediatek,preload-firmware") ?
+		 "LK-preloaded" : "not marked preloaded");
+	return 0;
+
+err_ipi:
+	mtk_apu_ipi_remove(apu);
+	dma_free_coherent(dev, APU_CONFIG_SIZE, apu->conf_buf, apu->conf_da);
+	return ret;
+}
+
+static void mtk_apu_remove(struct platform_device *pdev)
+{
+	struct mtk_apu_dev *apu = platform_get_drvdata(pdev);
+
+	if (apu->powered)
+		mtk_apu_power_off(apu);
+	mtk_apu_mem_free_all(apu);
+	mtk_apu_fw_release(apu);
+	debugfs_remove_recursive(apu->dbg_root);
+	misc_deregister(&apu->misc);
+	mtk_apu_ipi_remove(apu);
+	if (apu->iommu_dev)
+		put_device(apu->iommu_dev);
+	if (apu->power_dev)
+		put_device(apu->power_dev);
+	dma_free_coherent(apu->dev, APU_CONFIG_SIZE, apu->conf_buf,
+			  apu->conf_da);
+}
+
+static const struct of_device_id mtk_apu_of_match[] = {
+	{ .compatible = "mediatek,mt6878-apusys-rv" },
+	{ .compatible = "mediatek,mt6878-apusys_rv" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mtk_apu_of_match);
+
+static struct platform_driver mtk_apu_rv_driver = {
+	.probe = mtk_apu_probe,
+	.remove = mtk_apu_remove,
+	.driver = {
+		.name = "mtk-apusys-rv",
+		.of_match_table = mtk_apu_of_match,
+	},
+};
+
+int mtk_apu_rv_init(void)
+{
+	return platform_driver_register(&mtk_apu_rv_driver);
+}
+
+void mtk_apu_rv_exit(void)
+{
+	platform_driver_unregister(&mtk_apu_rv_driver);
+}

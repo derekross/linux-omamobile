@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config MTK_APUSYS
+	tristate "MediaTek MT6878 APU (APUSYS) initial port"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	select RPMSG
+	select RPMSG_MTK_APU
+	help
+	  Initial mainline port of the MediaTek MT6878 APU subsystem:
+	  APU top power/clock/reset sequencing over ATF SMC, a four-bank
+	  APU IOMMU companion, the RV33 controller with mailbox and
+	  tinysys rpmsg transport, and the MDLA v3.5 controller with a
+	  validation interface (/dev/apusys, /dev/mdlactl, debugfs).
+
+	  Firmware (apusys.img) is LK-preloaded and is not part of this
+	  driver; no vendor blob is shipped. The stock vendor userspace
+	  runtime (NeuroPilot) is Android-only and not usable here.
+
+	  Say M here if you are porting MT6878 devices (oulu) and want
+	  the APU validation interface; otherwise say N.

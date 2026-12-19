@@ -10,14 +10,18 @@ maintainers:
   - Derek Ross <derekross@gmail.com>
 
 description:
-  Goodix optical fingerprint sensor under an OLED panel, as in the Google
-  Pixel 7 Pro. Its SPI bus is owned by a trusted application in the secure
-  world, so the node is not on an SPI controller; it describes only the
-  lines the application processor drives.
+  Goodix optical fingerprint sensor under an OLED panel.  The secure world
+  owns the SPI bus, so the node is not on an SPI controller; it describes
+  only the lines the application processor drives.  goodix,g7-udfps is the
+  Pixel 7 Pro (netlink protocol 25); goodix,goodix-fp is the Motorola Edge
+  2025 / MT6878 GF9578 alternate (netlink protocol 30), whose stock secure
+  stack is GF_TA 0506 with DrGoodixUtils 0507.
 
 properties:
   compatible:
-    const: goodix,g7-udfps
+    oneOf:
+      - const: goodix,g7-udfps
+      - const: goodix,goodix-fp
 
   interrupts:
     maxItems: 1

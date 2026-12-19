@@ -14,6 +14,7 @@
 #include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -31,6 +32,9 @@
 #define _OUTBOX_IRQ(a)		((a)->apu_mbox + APU_MBOX_OUTBOX_IRQ)
 #define _INBOX_IRQ_MASK(a)	((a)->apu_mbox + APU_MBOX_INBOX_IRQ_MASK)
 #define WAIT_INBOX_TMO_MS	3000
+/* Page-round the IPI share buffer like vendor apu_ipi.c (4096 B). */
+#define APU_IPI_SHARE_BUF_SIZE	PAGE_ALIGN(APU_SHARE_BUFFER_SIZE * 2)
+static_assert(APU_SHARE_BUFFER_SIZE * 2 <= PAGE_SIZE);
 
 struct apu_ipi_attr {
 	const char *name;
@@ -361,11 +365,11 @@ int mtk_apu_ipi_init(struct mtk_apu_dev *apu)
 	apu->ipi_desc[APU_IPI_INIT].top_handler = mtk_apu_ipi_top_handler;
 	apu->ipi_desc[APU_IPI_INIT].priv = apu;
 
-	apu->ipi_buf = dma_alloc_coherent(dev, APU_SHARE_BUFFER_SIZE * 2,
+	apu->ipi_buf = dma_alloc_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
 					  &apu->ipi_buf_da, GFP_KERNEL);
 	if (!apu->ipi_buf)
 		return -ENOMEM;
-	memset(apu->ipi_buf, 0, APU_SHARE_BUFFER_SIZE * 2);
+	memset(apu->ipi_buf, 0, APU_IPI_SHARE_BUF_SIZE);
 	/* out_buf (APU -> AP) is the first half; in_buf (AP -> APU) second. */
 	apu->recv_buf = apu->ipi_buf;
 	apu->send_buf = apu->ipi_buf + APU_SHARE_BUFFER_SIZE;
@@ -378,7 +382,7 @@ int mtk_apu_ipi_init(struct mtk_apu_dev *apu)
 		if (ret) {
 			dev_err(dev, "failed to request mbox0 IRQ %d: %d\n",
 				apu->mbox0_irq, ret);
-			dma_free_coherent(dev, APU_SHARE_BUFFER_SIZE * 2,
+			dma_free_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
 					  apu->ipi_buf, apu->ipi_buf_da);
 			apu->ipi_buf = NULL;
 			return ret;
@@ -404,7 +408,7 @@ void mtk_apu_ipi_remove(struct mtk_apu_dev *apu)
 		apu->rpmsg_ready = false;
 	}
 	if (apu->ipi_buf) {
-		dma_free_coherent(dev, APU_SHARE_BUFFER_SIZE * 2,
+		dma_free_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
 				  apu->ipi_buf, apu->ipi_buf_da);
 		apu->ipi_buf = NULL;
 		apu->send_buf = NULL;

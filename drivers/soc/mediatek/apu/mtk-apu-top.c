@@ -93,6 +93,7 @@ static int mtk_apu_top_smc_pwr(struct mtk_apu_top *top, u32 op)
 static int mtk_apu_top_wake_rpc(struct mtk_apu_top *top)
 {
 	void __iomem *rpc = mtk_apu_top_reg(top, APU_TOP_APU_RPC);
+	void __iomem *mbox;
 	u32 val;
 	int ret;
 
@@ -126,7 +127,7 @@ static int mtk_apu_top_wake_rpc(struct mtk_apu_top *top)
 	}
 
 	ret = readl_relaxed_poll_timeout_atomic(rpc + APU_RPC_PWR_ACK, val,
-					       (val & 0x3) == 0x3, 50,
+					       val & 0x3, 50,
 					       APU_RPC_WAKE_TIMEOUT_US);
 	if (ret) {
 		dev_err(top->dev, "RPC power chain ack timeout (ACK=0x%08x)\n",
@@ -138,6 +139,14 @@ static int mtk_apu_top_wake_rpc(struct mtk_apu_top *top)
 	ret = mtk_apu_top_smc_pwr(top, SMC_RCX_PWR_CG_EN);
 	if (ret < 0)
 		return ret;
+
+	/*
+	 * Vendor mt6878_apu_top_on() initialises the remote data sync
+	 * registers after waking the APU (mt6878_pwr_func.c:552-574).
+	 */
+	mbox = mtk_apu_top_reg(top, APU_TOP_APU_MD32_MBOX);
+	writel(0xffffffff, mbox + APU_MBOX_D_ACX_LIMIT_OPP);
+	writel(0, mbox + APU_MBOX_DRV_CFG_SYNC);
 
 	if (!top->powered)
 		dev_info(top->dev, "APU top powered on\n");
@@ -299,6 +308,16 @@ static const struct file_operations mtk_apu_top_dbg_fops = {
 	.write = mtk_apu_top_dbg_write,
 };
 
+static struct regulator *mtk_apu_top_get_supply(struct device *dev,
+						const char *name)
+{
+	struct regulator *r = devm_regulator_get_optional(dev, name);
+
+	if (IS_ERR(r) && PTR_ERR(r) == -ENODEV)
+		return NULL;
+	return r;
+}
+
 static int mtk_apu_top_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -321,9 +340,16 @@ static int mtk_apu_top_probe(struct platform_device *pdev)
 					     "missing resource %s\n",
 					     apu_top_reg_names[i]);
 		top->phys[i] = res->start;
-		top->regs[i] = devm_ioremap_resource(dev, res);
-		if (IS_ERR(top->regs[i]))
-			return PTR_ERR(top->regs[i]);
+		/*
+		 * The mbox and ao_ctl windows overlap apusys_rv's exclusive
+		 * mappings; vendor uses plain ioremap() rather than
+		 * devm_ioremap_resource() so both drivers can probe.
+		 */
+		top->regs[i] = devm_ioremap(dev, res->start, resource_size(res));
+		if (!top->regs[i])
+			return dev_err_probe(dev, -ENOMEM,
+					     "ioremap failed for %s\n",
+					     apu_top_reg_names[i]);
 	}
 
 	/*
@@ -332,15 +358,15 @@ static int mtk_apu_top_probe(struct platform_device *pdev)
 	 * the regulator core from shutting down rails another driver did not
 	 * claim, without changing their state.
 	 */
-	top->vapu = devm_regulator_get_optional(dev, "vapu");
+	top->vapu = mtk_apu_top_get_supply(dev, "vapu");
 	if (IS_ERR(top->vapu))
 		return dev_err_probe(dev, PTR_ERR(top->vapu),
 				     "failed to get vapu supply\n");
-	top->vcore = devm_regulator_get_optional(dev, "vcore");
+	top->vcore = mtk_apu_top_get_supply(dev, "vcore");
 	if (IS_ERR(top->vcore))
 		return dev_err_probe(dev, PTR_ERR(top->vcore),
 				     "failed to get vcore supply\n");
-	top->vsram = devm_regulator_get_optional(dev, "vsram");
+	top->vsram = mtk_apu_top_get_supply(dev, "vsram");
 	if (IS_ERR(top->vsram))
 		return dev_err_probe(dev, PTR_ERR(top->vsram),
 				     "failed to get vsram supply\n");

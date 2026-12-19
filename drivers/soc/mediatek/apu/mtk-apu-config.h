@@ -7,6 +7,9 @@
 #ifndef _MTK_APU_CONFIG_H
 #define _MTK_APU_CONFIG_H
 
+#include <linux/build_bug.h>
+#include <linux/stddef.h>
+
 #define APU_CONFIG_MAGIC	0xc0de0101
 #define APU_CONFIG_REV		0x1
 #define APU_CONFIG_SIZE		(round_up(sizeof(struct apu_config_v1), PAGE_SIZE))
@@ -94,5 +97,11 @@ struct apu_config_v1 {
 	u8 user4_data[sizeof(struct apu_reviser_init_info)];
 	u8 user5_data[sizeof(struct apu_mvpu_preempt_data)];
 } __packed;
+
+static_assert(sizeof(struct apu_config_v1) == 0x250);
+static_assert(offsetof(struct apu_config_v1, time_offset) == 0x1c);
+static_assert(offsetof(struct apu_config_v1, time_diff) == 0x24);
+static_assert(offsetof(struct apu_config_v1, time_diff_cycle) == 0x2c);
+static_assert(offsetof(struct apu_config_v1, user0_data) == 0x4c);
 
 #endif /* _MTK_APU_CONFIG_H */

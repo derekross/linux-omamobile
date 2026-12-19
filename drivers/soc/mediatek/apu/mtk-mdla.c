@@ -49,7 +49,7 @@
 #define MDLA_DBG_SIZE(c)	(0x1000 + 0x1000 * (c))
 #define MDLA_RV_DBG_SIZE	0x2000
 #define MDLA_DEFAULT_TIMEOUT	6000
-#define MDLA_IPI_TIMEOUT_MS	100
+#define MDLA_IPI_TIMEOUT_MS	10
 
 /* enum MDLA_IPI_TYPE_0 / TYPE_1 from mdla_ipi.h. */
 enum mdla_ipi_type0 {
@@ -200,7 +200,10 @@ static int mtk_mdla_send_ipi_locked(struct mtk_mdla_dev *mdla, u32 type0,
 		if (reply)
 			*reply = mdla->tx_reply;
 	}
-	rpmsg_sendto(mdla->tx_rpdev->ept, NULL, 0, 1);
+	/*
+	 * Power-off hint is sent from mtk_mdla_tx_cb() when the firmware reply
+	 * arrives; do not send a duplicate here.
+	 */
 	return 0;
 }
 
@@ -223,15 +226,22 @@ static int mtk_mdla_send_addr_info(struct mtk_mdla_dev *mdla)
 {
 	int ret = 0, r;
 
-	if (!mdla || !mdla->cfg_valid)
+	if (!mdla)
 		return 0;
-	/* Vendor mdla_plat_send_addr_info(): boot/main and debug buffers. */
-	r = mtk_mdla_send_ipi(mdla, MDLA_IPI_ADDR, MDLA_IPI_ADDR_BOOT,
-			      MDLA_IPI_WRITE, (u64)mdla->cfg0_da, NULL, 0);
-	ret |= r;
-	r = mtk_mdla_send_ipi(mdla, MDLA_IPI_ADDR, MDLA_IPI_ADDR_MAIN,
-			      MDLA_IPI_WRITE, (u64)mdla->cfg1_da, NULL, 0);
-	ret |= r;
+	/*
+	 * Vendor mdla_plat_send_addr_info(): BOOT/MAIN only when cfg0/cfg1 are
+	 * valid staged buffers; backup/dbg/rv_dbg are sent independently.  On
+	 * the stock secure-preload path cfg_valid is false, so RV33 keeps the
+	 * secure_info offsets loaded by LK/ATF.
+	 */
+	if (mdla->cfg_valid && mdla->cfg0_da && mdla->cfg1_da) {
+		r = mtk_mdla_send_ipi(mdla, MDLA_IPI_ADDR, MDLA_IPI_ADDR_BOOT,
+				      MDLA_IPI_WRITE, (u64)mdla->cfg0_da, NULL, 0);
+		ret |= r;
+		r = mtk_mdla_send_ipi(mdla, MDLA_IPI_ADDR, MDLA_IPI_ADDR_MAIN,
+				      MDLA_IPI_WRITE, (u64)mdla->cfg1_da, NULL, 0);
+		ret |= r;
+	}
 	if (mdla->backup_da) {
 		r = mtk_mdla_send_ipi(mdla, MDLA_IPI_ADDR,
 				      MDLA_IPI_ADDR_BACKUP_DATA, MDLA_IPI_WRITE,
@@ -686,6 +696,10 @@ static int mtk_mdla_dbg_info(struct seq_file *s, void *data)
 	seq_printf(s, "cfg0: kva=%p da=0x%llx cfg1: kva=%p da=0x%llx valid: %s\n",
 		   mdla->cfg0, (u64)mdla->cfg0_da, mdla->cfg1,
 		   (u64)mdla->cfg1_da, str_yes_no(mdla->cfg_valid));
+	if (mdla->cfg_valid)
+		seq_puts(s, "cfg staging: explicit boot-method buffers valid; BOOT/MAIN IPIs enabled\n");
+	else
+		seq_puts(s, "cfg staging: secure_info default; BOOT/MAIN IPIs skipped (RV33 loads MDLA code)\n");
 	seq_printf(s, "backup_da=0x%llx/%zu dbg_da=0x%llx/%zu rv_dbg_da=0x%llx/%zu\n",
 		   (u64)mdla->backup_da, mdla->backup_size,
 		   (u64)mdla->dbg_da, mdla->dbg_size,
@@ -736,59 +750,96 @@ static int mdla_load_cfg_file(struct device *dev, const char *name, void *buf,
 	return 0;
 }
 
+static void mtk_mdla_free_cfg(struct mtk_mdla_dev *mdla)
+{
+	if (mdla->cfg0)
+		dma_free_coherent(mdla->dev, MDLA_CFG0_SIZE, mdla->cfg0,
+				  mdla->cfg0_da);
+	if (mdla->cfg1)
+		dma_free_coherent(mdla->dev, MDLA_CFG1_SIZE, mdla->cfg1,
+				  mdla->cfg1_da);
+	mdla->cfg0 = NULL;
+	mdla->cfg1 = NULL;
+	mdla->cfg0_da = 0;
+	mdla->cfg1_da = 0;
+	mdla->cfg_valid = false;
+}
+
 static int mtk_mdla_load_cfg(struct mtk_mdla_dev *mdla)
 {
 	const char *method;
+	bool pre_secure;
 	int ret;
 
+	mdla->cfg_valid = false;
 	ret = of_property_read_string(mdla->dev->of_node, "boot-method",
 				      &method);
-	if (ret < 0)
-		method = "PreSecureBoot";
-	strscpy(mdla->boot_method, method, sizeof(mdla->boot_method));
+	if (ret < 0) {
+		/*
+		 * Stock MT6878 has no boot-method property.  RV33 id0 loads the
+		 * MDLA boot/main code from LK's secure_info; allocating zeroed
+		 * cfg pages and sending MDLA_IPI_ADDR BOOT/MAIN would overwrite
+		 * those addresses in firmware.  Do not allocate anything here.
+		 */
+		strscpy(mdla->boot_method, "secure-default",
+			sizeof(mdla->boot_method));
+		dev_info(mdla->dev,
+			 "no boot-method property; using secure_info default (no cfg buffers/IPIs)\n");
+		return 0;
+	}
 
+	strscpy(mdla->boot_method, method, sizeof(mdla->boot_method));
+	pre_secure = !strcmp(method, "PreSecureBoot");
+	if (!pre_secure && strcmp(method, "array") && strcmp(method, "bin") &&
+	    strcmp(method, "elf")) {
+		dev_warn(mdla->dev,
+			 "unknown boot-method '%s'; cfg buffers disabled\n",
+			 method);
+		return 0;
+	}
+
+	/*
+	 * Explicit DT opt-in only.  No vendor microcode blob is built into the
+	 * kernel; owner-local cfg files are requested only when the DT names a
+	 * boot-method, and loading failure disables BOOT/MAIN IPIs instead of
+	 * sending zeroed cfg buffers.
+	 */
 	mdla->cfg0 = dma_alloc_coherent(mdla->dev, MDLA_CFG0_SIZE,
 					&mdla->cfg0_da, GFP_KERNEL);
 	mdla->cfg1 = dma_alloc_coherent(mdla->dev, MDLA_CFG1_SIZE,
 					&mdla->cfg1_da, GFP_KERNEL);
 	if (!mdla->cfg0 || !mdla->cfg1) {
-		if (mdla->cfg0)
-			dma_free_coherent(mdla->dev, MDLA_CFG0_SIZE, mdla->cfg0,
-					  mdla->cfg0_da);
-		if (mdla->cfg1)
-			dma_free_coherent(mdla->dev, MDLA_CFG1_SIZE, mdla->cfg1,
-					  mdla->cfg1_da);
+		mtk_mdla_free_cfg(mdla);
 		return -ENOMEM;
 	}
 	memset(mdla->cfg0, 0, MDLA_CFG0_SIZE);
 	memset(mdla->cfg1, 0, MDLA_CFG1_SIZE);
 
-	/*
-	 * Vendor mdla_data.c supports "array" (compiled mdla_cfg_data.h
-	 * microcode), "bin", "elf" and "PreSecureBoot". We never commit the
-	 * binary microcode arrays; PreSecureBoot leaves the buffers zeroed for
-	 * the secure firmware path, and optional owner-staged firmware files
-	 * can populate them.
-	 */
-	if (!strcmp(method, "array")) {
-		if (mdla_load_cfg_file(mdla->dev,
-				       "mediatek/mdla_v3_5_cfg0.bin",
-				       mdla->cfg0, MDLA_CFG0_SIZE) ||
-		    mdla_load_cfg_file(mdla->dev,
-				       "mediatek/mdla_v3_5_cfg1.bin",
-				       mdla->cfg1, MDLA_CFG1_SIZE))
+	if (!pre_secure) {
+		ret = mdla_load_cfg_file(mdla->dev,
+					 "mediatek/mdla_v3_5_cfg0.bin",
+					 mdla->cfg0, MDLA_CFG0_SIZE);
+		if (!ret)
+			ret = mdla_load_cfg_file(mdla->dev,
+						 "mediatek/mdla_v3_5_cfg1.bin",
+						 mdla->cfg1, MDLA_CFG1_SIZE);
+		if (ret) {
 			dev_warn(mdla->dev,
-				 "boot-method=array but mdla v3.5 cfg firmware not staged; buffers stay zeroed\n");
-	} else if (!strcmp(method, "bin") || !strcmp(method, "elf")) {
-		mdla_load_cfg_file(mdla->dev, "mediatek/mdla_v3_5_cfg0.bin",
-				   mdla->cfg0, MDLA_CFG0_SIZE);
-		mdla_load_cfg_file(mdla->dev, "mediatek/mdla_v3_5_cfg1.bin",
-				   mdla->cfg1, MDLA_CFG1_SIZE);
-	} else if (strcmp(method, "PreSecureBoot")) {
-		dev_warn(mdla->dev, "unknown boot-method '%s', using zeroed cfg buffers\n",
-			 method);
+				 "boot-method=%s cfg files unavailable (%d); disabling BOOT/MAIN IPIs\n",
+				 method, ret);
+			mtk_mdla_free_cfg(mdla);
+			return 0;
+		}
+	} else {
+		dev_info(mdla->dev,
+			 "explicit boot-method=PreSecureBoot; zeroed cfg buffers enabled\n");
 	}
-	mdla->cfg_valid = true;
+
+	if (mdla->cfg0_da && mdla->cfg1_da) {
+		mdla->cfg_valid = true;
+		return 0;
+	}
+	mtk_mdla_free_cfg(mdla);
 	return 0;
 }
 
@@ -894,8 +945,7 @@ err_free_mem:
 	dma_free_coherent(dev, mdla->rv_dbg_size, mdla->rv_dbg_mem,
 			  mdla->rv_dbg_da);
 err_free_cfg:
-	dma_free_coherent(dev, MDLA_CFG0_SIZE, mdla->cfg0, mdla->cfg0_da);
-	dma_free_coherent(dev, MDLA_CFG1_SIZE, mdla->cfg1, mdla->cfg1_da);
+	mtk_mdla_free_cfg(mdla);
 err_put_dev:
 	put_device(mdla->apu_dev);
 	return ret;
@@ -914,10 +964,7 @@ static void mtk_mdla_remove(struct platform_device *pdev)
 			  mdla->dbg_da);
 	dma_free_coherent(mdla->dev, mdla->rv_dbg_size, mdla->rv_dbg_mem,
 			  mdla->rv_dbg_da);
-	dma_free_coherent(mdla->dev, MDLA_CFG0_SIZE, mdla->cfg0,
-			  mdla->cfg0_da);
-	dma_free_coherent(mdla->dev, MDLA_CFG1_SIZE, mdla->cfg1,
-			  mdla->cfg1_da);
+	mtk_mdla_free_cfg(mdla);
 	if (mdla->apu_dev)
 		put_device(mdla->apu_dev);
 	g_mdla = NULL;
@@ -926,6 +973,8 @@ static void mtk_mdla_remove(struct platform_device *pdev)
 static const struct of_device_id mtk_mdla_of_match[] = {
 	{ .compatible = "mediatek,mt6878-mdla" },
 	{ .compatible = "mediatek,mdla-rv" },
+	/* Stock DTS compatible string literally contains a space. */
+	{ .compatible = "mediatek, mdla-rv" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mtk_mdla_of_match);

@@ -123,6 +123,10 @@ enum apu_smc_rcx_pwr_op {
 #define APU_MBOX_HOST_CONFIG_ADDR	0x48
 #define APU_MBOX_SLOT_SIZE		4
 
+/* Vendor mt6878_init_remote_data_sync() mailbox registers. */
+#define APU_MBOX_D_ACX_LIMIT_OPP	0x428
+#define APU_MBOX_DRV_CFG_SYNC		0x43c
+
 /* APU IPI IDs (apu_ipi.h). */
 enum {
 	APU_IPI_INIT = 0,
@@ -203,6 +207,29 @@ struct mtk_apu_mem_alloc {
 typedef void (*apu_ipi_handler_t)(void *data, unsigned int len, void *priv);
 typedef int (*apu_ipi_top_handler_t)(void *data, unsigned int len, void *priv);
 
+/* APUMMU session stable info (apummu/common/apummu_mgt.h, GPL-2.0). */
+enum apummu_mem_mask_idx {
+	DRAM_1_4G = 0,
+	DRAM_4_16G,
+	SLB_EXT,
+	SLB_RSV_S,
+};
+
+enum apummu_buf_type {
+	AMMU_DATA_BUF = 0,
+	AMMU_CMD_BUF = 1,
+	AMMU_VLM_BUF = 2,
+};
+
+struct ammu_stable_info {
+	u32 EXT_SLB_addr;
+	u32 DRAM_page_array_mask[2];
+	u8 DRAM_page_array_en_num[2];
+	u8 mem_mask;
+	u8 RSV_S_SLB_page_array_start;
+	u8 RSV_S_SLB_page;
+};
+
 /*
  * APUSYS middleware (apu-mdw-rpmsg) state. The RV33 firmware implements the
  * command scheduler/MDLA driver; Linux forwards vendor mdw_ipi_msg requests
@@ -240,6 +267,19 @@ struct mtk_apu_mdw {
 	u32 tx_errors;
 	u32 timeouts;
 	u32 bad_msgs;
+	/* APUMMU session stable table (session id is the apu pointer). */
+	struct ammu_stable_info apummu_tbl;
+	spinlock_t apummu_lock;
+	/* Optional apu-apummu-rpmsg handshake results. */
+	bool apummu_ready;
+	bool apummu_hs_done;
+	bool apummu_hs_failed;
+	u32 apummu_dram_max;
+	u32 apummu_vlm_addr;
+	u32 apummu_vlm_size;
+	u32 apummu_slb_base;
+	u32 apummu_slb_ext;
+	u32 apummu_slb_size;
 };
 
 struct mtk_apu_dev {
@@ -280,8 +320,13 @@ struct mtk_apu_dev {
 
 	bool powered;
 	bool booted;
+	/* ATF op9/10/11/30/12 one-shot guards are consumed by the first MP boot. */
+	bool smc_boot_attempted;
 	bool mailbox_ready;
 	bool rpmsg_ready;
+	struct work_struct deep_idle_work;
+	struct work_struct timesync_work;
+	u32 deep_idle_cmd;
 
 	u32 up_code_buf_sz;
 	u32 up_coredump_buf_sz;

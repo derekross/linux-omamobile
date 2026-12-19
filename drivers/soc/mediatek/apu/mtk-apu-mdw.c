@@ -21,6 +21,7 @@
  * documented in device/oulu/npu/KERNEL-DRIVER.md).
  */
 #include <linux/atomic.h>
+#include <linux/build_bug.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/dma-buf.h>
@@ -43,6 +44,7 @@
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
 #include <linux/scatterlist.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/sync_file.h>
@@ -58,6 +60,7 @@
 #define MDW_HANDSHAKE_TIMEOUT_MS 10000
 #define MDW_MEM_MAX_SIZE	SZ_256M
 #define MDW_NAME		"apusys"
+#define AMMU_ENCODE_OFFSET	0x20000000ULL
 
 /* midware/2.0/rv/mdw_rv_msg.h */
 enum {
@@ -275,6 +278,28 @@ struct mdw_rv_msg_ammu {
 	u32 table_size;
 } __packed;
 
+/* APUMMU message layout (apummu/common/apummu_msg.h). */
+struct apummu_msg {
+	u32 cmd;
+	u32 option;
+	u32 ack;
+	u32 sn;
+	u32 data[12];
+} __packed;
+
+static_assert(sizeof(struct ammu_stable_info) == 20);
+static_assert(offsetof(struct ammu_stable_info, DRAM_page_array_en_num) == 0x0c);
+static_assert(offsetof(struct ammu_stable_info, mem_mask) == 0x0e);
+static_assert(offsetof(struct ammu_stable_info, RSV_S_SLB_page) == 0x10);
+static_assert(sizeof(struct mdw_rv_msg_cmd_v4) == 0x70);
+static_assert(offsetof(struct mdw_rv_msg_cmd_v4, apummu_tbl_infos_offset) == 0x50);
+static_assert(offsetof(struct mdw_rv_msg_cmd_v4, exec_infos_offset) == 0x58);
+static_assert(offsetof(struct mdw_rv_msg_cmd_v4, cmd_done) == 0x6c);
+static_assert(sizeof(struct mdw_rv_msg_cb) == 12);
+static_assert(sizeof(struct mdw_rv_msg_ammu) == 12);
+static_assert(sizeof(struct mdw_rv_msg_sc_v4) == 76);
+static_assert(sizeof(struct apummu_msg) == 64);
+
 struct mdw_rv_sc_link {
 	u32 producer_idx;
 	u32 consumer_idx;
@@ -301,6 +326,7 @@ struct mtk_apu_mdw_mem {
 	size_t size;		/* user-requested logical size */
 	size_t alloc_size;	/* PAGE_ALIGN(size): coherent DMA/dma-buf backing */
 	u32 type;
+	u8 buf_type;		/* enum apummu_buf_type: DATA vs internal CMD */
 	u64 flags;
 	u64 device_va;
 	bool mapped;
@@ -309,6 +335,7 @@ struct mtk_apu_mdw_mem {
 struct mdw_cb_ref {
 	struct dma_buf *dbuf;
 	struct mtk_apu_mdw_mem *mem;
+	u32 copy_ofs;		/* offset in per-command cmdbuf copy buffer */
 };
 
 static struct mtk_apu_dev *g_mdw_apu;
@@ -534,6 +561,7 @@ static int mdw_mem_alloc_ioctl(struct mtk_apu_dev *apu, void __user *uarg)
 	mem->size = size;
 	mem->alloc_size = alloc_size;
 	mem->type = type;
+	mem->buf_type = AMMU_DATA_BUF;
 	mem->flags = flags;
 	mem->vaddr = dma_alloc_coherent(apu->dev, mem->alloc_size,
 					&mem->dma_addr, GFP_KERNEL);
@@ -592,6 +620,71 @@ err_free:
 	return ret;
 }
 
+/*
+ * APUMMU session stable table.  Vendor keys this per open MDW session
+ * (struct mdw_fpriv *); this port has one session id per APU device
+ * ((u64)(uintptr_t)apu), so keep a single table in apu->mdw.
+ */
+static void mdw_tbl_add_range(struct ammu_stable_info *st, u64 iova, u32 size)
+{
+	u32 cross, idx;
+
+	if (iova >= 0x40000000ULL && iova < 0x100000000ULL) {
+		cross = (u32)((iova + size) / 0x08000000ULL -
+			      iova / 0x08000000ULL);
+		do {
+			idx = (u32)(((iova - 0x40000000ULL) >> 27) + cross) & 0x1f;
+			st->DRAM_page_array_mask[0] |= BIT(idx);
+		} while (cross--);
+		st->mem_mask |= BIT(DRAM_1_4G);
+	} else if (iova >= 0x100000000ULL && iova < 0x1000000000ULL) {
+		cross = (u32)((iova + size) / 0x20000000ULL -
+			      iova / 0x20000000ULL);
+		do {
+			idx = (u32)(((iova - 0x100000000ULL) >> 29) + cross) & 0x1f;
+			st->DRAM_page_array_mask[1] |= BIT(idx);
+		} while (cross--);
+		st->mem_mask |= BIT(DRAM_4_16G);
+	}
+}
+
+static void mdw_tbl_finalize(struct ammu_stable_info *st)
+{
+	int k, i;
+
+	for (k = 0; k < 2; k++) {
+		st->DRAM_page_array_en_num[k] = 0;
+		for (i = 31; i >= 0; i--) {
+			if (st->DRAM_page_array_mask[k] & BIT(i)) {
+				st->DRAM_page_array_en_num[k] = i + 1;
+				break;
+			}
+		}
+	}
+}
+
+static void mdw_tbl_add_iova(struct mtk_apu_dev *apu, u64 iova, u32 size)
+{
+	spin_lock(&apu->mdw.apummu_lock);
+	mdw_tbl_add_range(&apu->mdw.apummu_tbl, iova, size);
+	spin_unlock(&apu->mdw.apummu_lock);
+}
+
+static void mdw_tbl_update_and_snapshot(struct mtk_apu_dev *apu,
+					u64 iova1, u32 size1,
+					u64 iova2, u32 size2,
+					struct ammu_stable_info *out)
+{
+	spin_lock(&apu->mdw.apummu_lock);
+	if (iova1 && size1)
+		mdw_tbl_add_range(&apu->mdw.apummu_tbl, iova1, size1);
+	if (iova2 && size2)
+		mdw_tbl_add_range(&apu->mdw.apummu_tbl, iova2, size2);
+	*out = apu->mdw.apummu_tbl;
+	spin_unlock(&apu->mdw.apummu_lock);
+	mdw_tbl_finalize(out);
+}
+
 static int mdw_mem_map_ioctl(struct mtk_apu_dev *apu, union mdw_mem_args *args)
 {
 	struct mtk_apu_mdw_mem *mem;
@@ -618,11 +711,43 @@ static int mdw_mem_map_ioctl(struct mtk_apu_dev *apu, union mdw_mem_args *args)
 	}
 
 	mutex_lock(&apu->mdw.mem_lock);
-	mem->device_va = (u64)mem->dma_addr;
+	if (!mem->dma_addr || (mem->dma_addr & 0xfff)) {
+		mutex_unlock(&apu->mdw.mem_lock);
+		dma_buf_put(dbuf);
+		return -EINVAL;
+	}
+	if (mem->buf_type == AMMU_DATA_BUF) {
+		if (mem->dma_addr >= 0x40000000ULL &&
+		    mem->dma_addr < 0x1000000000ULL) {
+			device_va = mem->dma_addr - AMMU_ENCODE_OFFSET;
+		} else if (mem->dma_addr < 0x40000000ULL) {
+			/*
+			 * Stage-1 coherent DMA fallback: vendor expects APUMMU
+			 * IOVAs in 1G-16G unless they fall into VLM/SLB space,
+			 * which this port does not negotiate.  Keep identity
+			 * mapping and an empty diagnostic table for low direct
+			 * DMA addresses instead of failing MAP.
+			 */
+			dev_warn_ratelimited(apu->dev,
+				"APU data buffer IOVA 0x%llx below 1G; using identity/zero-table diagnostic\n",
+				(u64)mem->dma_addr);
+			device_va = (u64)mem->dma_addr;
+		} else {
+			mutex_unlock(&apu->mdw.mem_lock);
+			dma_buf_put(dbuf);
+			return -EINVAL;
+		}
+	} else {
+		/* AMMU_CMD_BUF / AMMU_VLM_BUF are identity-mapped. */
+		device_va = (u64)mem->dma_addr;
+	}
+	mem->device_va = device_va;
 	mem->mapped = true;
-	device_va = mem->device_va;
 	type = mem->type;
 	mutex_unlock(&apu->mdw.mem_lock);
+
+	/* Mask formulas use the IOVA (before EVA encode). */
+	mdw_tbl_add_iova(apu, mem->dma_addr, (u32)mem->alloc_size);
 	dma_buf_put(dbuf);
 
 	memset(args, 0, sizeof(*args));
@@ -1235,10 +1360,13 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 			u32 *ip_time_us, u64 *busy_ns, s32 *sc_ret)
 {
 	struct mdw_ipi_msg msg, reply;
-	u32 cb_size, adj_ofs, sc_ofs, cbinfo_ofs, ammu_ofs = 0;
-	u32 exec_ofs, link_ofs = 0, ofs, i, j, done = 0, start_idx = 0;
-	void *buf;
-	dma_addr_t da;
+	u32 cb_size, wire_size, cb_alloc_size, adj_ofs, sc_ofs, cbinfo_ofs;
+	u32 ammu_ofs = 0, exec_ofs, link_ofs = 0, ofs, i, j, done = 0;
+	u32 start_idx = 0, cb_copy_size = 0, cb_copy_alloc = 0, tbl_ofs = 0;
+	bool can_copy = true;
+	void *buf = NULL, *cb_buf = NULL, *tbl_buf = NULL;
+	dma_addr_t da = 0, cb_da = 0, tbl_da = 0;
+	u64 first_dev_va = 0;
 	u64 t0, t1;
 	int ret;
 	u32 version = apu->mdw.rv_version;
@@ -1269,17 +1397,85 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 		link_ofs = cb_size;
 		cb_size += ctx->num_links * sizeof(struct mdw_rv_sc_link);
 	}
-	cb_size = PAGE_ALIGN(cb_size);
+	wire_size = cb_size;
+	cb_alloc_size = PAGE_ALIGN(wire_size);
 
-	buf = dma_alloc_coherent(apu->dev, cb_size, &da, GFP_KERNEL);
+	if (version >= 4) {
+		u64 off = 0;
+		u32 idx = 0;
+
+		for (i = 0; i < ctx->num_sc; i++) {
+			for (j = 0; j < ctx->sc[i].num_cmdbufs; j++, idx++) {
+				struct mdw_cb_ref *ref = &ctx->refs[idx];
+				struct mdw_subcmd_cmdbuf *cb = &ctx->cbs[i][j];
+				u32 align = cb->align ? cb->align : 16;
+
+				if (!is_power_of_2(align) || align > SZ_1M ||
+				    !cb->size) {
+					dev_warn(apu->dev,
+						 "mdw: invalid cmdbuf align=%u size=%u\n",
+						 cb->align, cb->size);
+					return -EINVAL;
+				}
+				if (off + align > U32_MAX ||
+				    off + align + cb->size > U32_MAX)
+					return -EINVAL;
+				off = mdw_align((u32)off, align);
+				ref->copy_ofs = (u32)off;
+				off += cb->size;
+				if (!ref->mem->vaddr)
+					can_copy = false;
+			}
+		}
+		if (off + 16 > U32_MAX)
+			return -EINVAL;
+		tbl_ofs = mdw_align((u32)off, 16);
+		if (tbl_ofs + sizeof(struct ammu_stable_info) > U32_MAX)
+			return -EINVAL;
+		cb_copy_size = tbl_ofs + sizeof(struct ammu_stable_info);
+		cb_copy_alloc = PAGE_ALIGN(cb_copy_size);
+	}
+
+	buf = dma_alloc_coherent(apu->dev, cb_alloc_size, &da, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
-	memset(buf, 0, cb_size);
-	if (da > U32_MAX) {
+	memset(buf, 0, cb_alloc_size);
+	if (da > U32_MAX || (u64)da + cb_alloc_size - 1 > U32_MAX) {
 		ret = -ERANGE;
 		dev_err(apu->dev,
 			"mdw: command buffer 0x%llx above 32-bit\n", (u64)da);
 		goto out_free;
+	}
+
+	if (version >= 4 && can_copy) {
+		cb_buf = dma_alloc_coherent(apu->dev, cb_copy_alloc,
+					    &cb_da, GFP_KERNEL);
+		if (!cb_buf) {
+			ret = -ENOMEM;
+			goto out_free;
+		}
+		memset(cb_buf, 0, cb_copy_alloc);
+		if (cb_da > U32_MAX ||
+		    (u64)cb_da + cb_copy_alloc - 1 > U32_MAX) {
+			ret = -ERANGE;
+			dev_err(apu->dev,
+				"mdw: cmdbuf copy 0x%llx above 32-bit\n",
+				(u64)cb_da);
+			goto out_free;
+		}
+	} else if (version >= 4) {
+		tbl_buf = dma_alloc_coherent(apu->dev, PAGE_SIZE, &tbl_da,
+					     GFP_KERNEL);
+		if (!tbl_buf) {
+			ret = -ENOMEM;
+			goto out_free;
+		}
+		memset(tbl_buf, 0, PAGE_SIZE);
+		if (tbl_da > U32_MAX ||
+		    (u64)tbl_da + PAGE_SIZE - 1 > U32_MAX) {
+			ret = -ERANGE;
+			goto out_free;
+		}
 	}
 
 	if (version >= 4) {
@@ -1370,20 +1566,51 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 				(void *)(buf + cbinfo_ofs +
 					 (start_idx + j) * sizeof(*cbi));
 
-			cbi->device_va = ref->mem->device_va ?
-					 ref->mem->device_va :
-					 (u64)ref->mem->dma_addr;
 			cbi->size = ctx->cbs[i][j].size;
+			if (version >= 4 && cb_buf) {
+				if (ctx->cbs[i][j].direction != MDW_CB_OUT)
+					memcpy(cb_buf + ref->copy_ofs,
+					       ref->mem->vaddr,
+					       ctx->cbs[i][j].size);
+				cbi->device_va = (u32)cb_da + ref->copy_ofs;
+			} else {
+				cbi->device_va = ref->mem->device_va ?
+						 ref->mem->device_va :
+						 (u64)ref->mem->dma_addr;
+			}
+			if (!first_dev_va)
+				first_dev_va = cbi->device_va;
 		}
 		start_idx += ctx->sc[i].num_cmdbufs;
 	}
 
 	if (version >= 4) {
 		struct mdw_rv_msg_ammu *amu = buf + ammu_ofs;
+		struct ammu_stable_info tbl;
 
-		amu->cb_head_device_va = (u32)da;
-		amu->table_head_device_va = 0;
-		amu->table_size = 0;
+		if (cb_buf) {
+			mdw_tbl_update_and_snapshot(apu, da, cb_alloc_size,
+						    cb_da, cb_copy_alloc, &tbl);
+			memcpy(cb_buf + tbl_ofs, &tbl, sizeof(tbl));
+			amu->cb_head_device_va = (u32)cb_da;
+			amu->table_head_device_va = (u32)cb_da + tbl_ofs;
+			amu->table_size = sizeof(tbl);
+		} else {
+			/*
+			 * Cmdbufs without a kernel CPU mapping (e.g. the
+			 * /dev/mdlactl single-subcmd helper): keep direct device
+			 * VAs and pass the 20-byte stable table in its own
+			 * coherent buffer.
+			 */
+			mdw_tbl_update_and_snapshot(apu, da, cb_alloc_size,
+						    tbl_da, PAGE_SIZE, &tbl);
+			memcpy(tbl_buf, &tbl, sizeof(tbl));
+			amu->cb_head_device_va = (u32)first_dev_va;
+			amu->table_head_device_va = (u32)tbl_da;
+			amu->table_size = sizeof(tbl);
+			dev_warn_ratelimited(apu->dev,
+				"mdw: unbacked cmdbuf; using direct VAs + separate APUMMU table\n");
+		}
 	}
 
 	/* Exec info buffer starts zeroed; firmware fills it in place. */
@@ -1407,7 +1634,7 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 	msg.id = MDW_IPI_APU_CMD;
 	msg.c.start_ts_ns = t0;
 	msg.c.iova = (u64)da;
-	msg.c.size = cb_size;
+	msg.c.size = wire_size;
 
 	ret = mdw_send_sync(apu, &msg, &reply, MDW_CMD_IPI_TIMEOUT_MS);
 	t1 = sched_clock();
@@ -1434,6 +1661,21 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 		if (sc_ret)
 			*sc_ret = (s32)ei->ret;
 	}
+	if (!ret && version >= 4 && cb_buf) {
+		u32 idx = 0;
+
+		for (i = 0; i < ctx->num_sc; i++) {
+			for (j = 0; j < ctx->sc[i].num_cmdbufs; j++, idx++) {
+				struct mdw_cb_ref *ref = &ctx->refs[idx];
+
+				if (ctx->cbs[i][j].direction == MDW_CB_IN)
+					continue;
+				memcpy(ref->mem->vaddr,
+				       cb_buf + ref->copy_ofs,
+				       ctx->cbs[i][j].size);
+			}
+		}
+	}
 	if (ip_time_us)
 		*ip_time_us = (u32)((t1 - t0) / 1000);
 	if (busy_ns)
@@ -1446,7 +1688,12 @@ static int mdw_exec_cmd(struct mtk_apu_dev *apu, struct mdw_cmd_ctx *ctx,
 		done, (t1 - t0) / 1000);
 
 out_free:
-	dma_free_coherent(apu->dev, cb_size, buf, da);
+	if (tbl_buf)
+		dma_free_coherent(apu->dev, PAGE_SIZE, tbl_buf, tbl_da);
+	if (cb_buf)
+		dma_free_coherent(apu->dev, cb_copy_alloc, cb_buf, cb_da);
+	if (buf)
+		dma_free_coherent(apu->dev, cb_alloc_size, buf, da);
 	return ret;
 }
 
@@ -1718,6 +1965,175 @@ int mtk_apu_mdw_run_single(struct mtk_apu_dev *apu, u32 dev_type,
 
 /* ===== rpmsg binding ===== */
 
+/* Optional apu-apummu-rpmsg HANDSHAKE client (cmd=0, option=GET). */
+static DECLARE_COMPLETION(apummu_hs_comp);
+static DEFINE_SPINLOCK(apummu_reply_lock);
+static struct apummu_msg apummu_reply;
+static bool apummu_reply_valid;
+static struct rpmsg_device *apummu_rpdev;
+static struct work_struct apummu_hs_work;
+
+#define APUMMU_REMOTE_TIMEOUT_MS	11000
+
+static int mdw_apummu_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
+			      void *priv, u32 src)
+{
+	struct mtk_apu_dev *apu = g_mdw_apu;
+
+	spin_lock(&apummu_reply_lock);
+	if (len == sizeof(struct apummu_msg)) {
+		memcpy(&apummu_reply, data, sizeof(apummu_reply));
+		apummu_reply_valid = true;
+	} else {
+		apummu_reply_valid = false;
+	}
+	spin_unlock(&apummu_reply_lock);
+
+	if (len != sizeof(struct apummu_msg) && apu)
+		dev_warn_ratelimited(apu->dev,
+				     "apu-apummu short reply %d bytes\n", len);
+	complete(&apummu_hs_comp);
+
+	/* Power-off hint matching vendor apummu_remote_rx_cb(). */
+	if (rpdev && rpdev->ept)
+		rpmsg_sendto(rpdev->ept, NULL, 0, 1);
+	return 0;
+}
+
+static void mdw_apummu_hs_work(struct work_struct *work)
+{
+	struct mtk_apu_dev *apu = g_mdw_apu;
+	struct rpmsg_endpoint *ept;
+	struct apummu_msg req = { .cmd = 0, .option = 0, .ack = 0, .sn = 1 };
+	struct apummu_msg reply;
+	bool valid;
+	int ret, i;
+
+	if (!apu || !READ_ONCE(apu->mdw.apummu_ready))
+		return;
+	ept = apummu_rpdev ? apummu_rpdev->ept : NULL;
+	if (!ept)
+		return;
+
+	spin_lock(&apummu_reply_lock);
+	apummu_reply_valid = false;
+	spin_unlock(&apummu_reply_lock);
+	reinit_completion(&apummu_hs_comp);
+	if (!READ_ONCE(apu->mdw.apummu_ready))
+		return;
+
+	ret = rpmsg_sendto(ept, NULL, 1, 0);
+	if (ret && ret != -EOPNOTSUPP) {
+		dev_warn(apu->dev,
+			 "apu-apummu power-on hint failed: %d\n", ret);
+		goto fail;
+	}
+
+	for (i = 0; i < 20; i++) {
+		ret = rpmsg_send(ept, &req, sizeof(req));
+		if (ret != -EBUSY && ret != -EAGAIN)
+			break;
+		usleep_range(10000, 11000);
+	}
+	if (ret) {
+		dev_warn(apu->dev, "apu-apummu handshake send failed: %d\n",
+			 ret);
+		rpmsg_sendto(ept, NULL, 0, 1);
+		goto fail;
+	}
+
+	if (!wait_for_completion_timeout(&apummu_hs_comp,
+					 msecs_to_jiffies(APUMMU_REMOTE_TIMEOUT_MS))) {
+		dev_info(apu->dev,
+			 "apu-apummu handshake timeout; continuing without remote params\n");
+		rpmsg_sendto(ept, NULL, 0, 1);
+		goto fail;
+	}
+
+	if (!READ_ONCE(apu->mdw.apummu_ready))
+		return;
+
+	spin_lock(&apummu_reply_lock);
+	reply = apummu_reply;
+	valid = apummu_reply_valid;
+	spin_unlock(&apummu_reply_lock);
+	if (!valid || reply.ack != 0) {
+		dev_warn(apu->dev,
+			 "apu-apummu handshake bad reply (valid=%d ack=%u)\n",
+			 valid, reply.ack);
+		goto fail;
+	}
+
+	apu->mdw.apummu_dram_max = reply.data[0];
+	apu->mdw.apummu_vlm_addr = reply.data[1];
+	apu->mdw.apummu_vlm_size = reply.data[2];
+	apu->mdw.apummu_slb_base = reply.data[3];
+	apu->mdw.apummu_slb_ext = reply.data[4];
+	apu->mdw.apummu_slb_size = reply.data[5];
+	WRITE_ONCE(apu->mdw.apummu_hs_done, true);
+	dev_info(apu->dev,
+		 "apu-apummu handshake: dram_max=%u vlm=0x%x/0x%x slb=0x%x/0x%x/0x%x\n",
+		 apu->mdw.apummu_dram_max, apu->mdw.apummu_vlm_addr,
+		 apu->mdw.apummu_vlm_size, apu->mdw.apummu_slb_base,
+		 apu->mdw.apummu_slb_ext, apu->mdw.apummu_slb_size);
+	return;
+
+fail:
+	if (apu)
+		WRITE_ONCE(apu->mdw.apummu_hs_failed, true);
+}
+
+static int mdw_apummu_rpmsg_probe(struct rpmsg_device *rpdev)
+{
+	struct mtk_apu_dev *apu = g_mdw_apu;
+
+	dev_info(&rpdev->dev, "apu-apummu rpmsg channel %s src=0x%x\n",
+		 rpdev->id.name, rpdev->src);
+	if (!apu)
+		return -EPROBE_DEFER;
+	apummu_rpdev = rpdev;
+	apu->mdw.apummu_hs_done = false;
+	apu->mdw.apummu_hs_failed = false;
+	WRITE_ONCE(apu->mdw.apummu_ready, true);
+	schedule_work(&apummu_hs_work);
+	return 0;
+}
+
+static void mdw_apummu_rpmsg_remove(struct rpmsg_device *rpdev)
+{
+	struct mtk_apu_dev *apu = g_mdw_apu;
+
+	if (apummu_rpdev == rpdev)
+		apummu_rpdev = NULL;
+	if (apu)
+		WRITE_ONCE(apu->mdw.apummu_ready, false);
+	complete_all(&apummu_hs_comp);
+	cancel_work_sync(&apummu_hs_work);
+}
+
+static const struct rpmsg_device_id mtk_apummu_id_table[] = {
+	{ .name = "apu-apummu-rpmsg" },
+	{ }
+};
+MODULE_DEVICE_TABLE(rpmsg, mtk_apummu_id_table);
+
+static const struct of_device_id mtk_apummu_of_match[] = {
+	{ .compatible = "mediatek,apu-apummu-rpmsg" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mtk_apummu_of_match);
+
+static struct rpmsg_driver mtk_apummu_rpmsg_driver = {
+	.drv = {
+		.name = "apu-apummu-rpmsg",
+		.of_match_table = mtk_apummu_of_match,
+	},
+	.id_table = mtk_apummu_id_table,
+	.probe = mdw_apummu_rpmsg_probe,
+	.remove = mdw_apummu_rpmsg_remove,
+	.callback = mdw_apummu_rpmsg_cb,
+};
+
 static int mtk_mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 {
 	struct mtk_apu_dev *apu = g_mdw_apu;
@@ -1803,15 +2219,36 @@ static struct rpmsg_driver mtk_mdw_rpmsg_driver = {
 
 int mtk_apu_mdw_rpmsg_register(void)
 {
+	int ret;
+
 	if (!mdw_wq)
 		mdw_wq = alloc_ordered_workqueue("apu-mdw", WQ_MEM_RECLAIM);
 	if (!mdw_wq)
 		return -ENOMEM;
-	return register_rpmsg_driver(&mtk_mdw_rpmsg_driver);
+	INIT_WORK(&apummu_hs_work, mdw_apummu_hs_work);
+	ret = register_rpmsg_driver(&mtk_mdw_rpmsg_driver);
+	if (ret)
+		goto err_wq;
+	ret = register_rpmsg_driver(&mtk_apummu_rpmsg_driver);
+	if (ret) {
+		unregister_rpmsg_driver(&mtk_mdw_rpmsg_driver);
+		goto err_wq;
+	}
+	return 0;
+
+err_wq:
+	destroy_workqueue(mdw_wq);
+	mdw_wq = NULL;
+	return ret;
 }
 
 void mtk_apu_mdw_rpmsg_unregister(void)
 {
+	unregister_rpmsg_driver(&mtk_apummu_rpmsg_driver);
+	if (g_mdw_apu)
+		WRITE_ONCE(g_mdw_apu->mdw.apummu_ready, false);
+	complete_all(&apummu_hs_comp);
+	cancel_work_sync(&apummu_hs_work);
 	unregister_rpmsg_driver(&mtk_mdw_rpmsg_driver);
 	if (mdw_wq)
 		destroy_workqueue(mdw_wq);
@@ -1824,10 +2261,12 @@ int mtk_apu_mdw_init(struct mtk_apu_dev *apu)
 	INIT_LIST_HEAD(&apu->mdw.pending);
 	INIT_LIST_HEAD(&apu->mdw.mems);
 	spin_lock_init(&apu->mdw.pending_lock);
+	spin_lock_init(&apu->mdw.apummu_lock);
 	mutex_init(&apu->mdw.msg_lock);
 	mutex_init(&apu->mdw.mem_lock);
 	init_completion(&apu->mdw.init_done);
 	INIT_WORK(&apu->mdw.init_work, mdw_init_work);
+	INIT_WORK(&apummu_hs_work, mdw_apummu_hs_work);
 	atomic64_set(&mdw_sync_seq, 1);
 	atomic64_set(&mdw_cmd_seq, 1);
 	mdw_fence_ctx = dma_fence_context_alloc(1);
@@ -1846,8 +2285,12 @@ int mtk_apu_mdw_init(struct mtk_apu_dev *apu)
 
 void mtk_apu_mdw_remove(struct mtk_apu_dev *apu)
 {
-	if (g_mdw_apu == apu)
+	if (g_mdw_apu == apu) {
+		WRITE_ONCE(apu->mdw.apummu_ready, false);
+		complete_all(&apummu_hs_comp);
+		cancel_work_sync(&apummu_hs_work);
 		g_mdw_apu = NULL;
+	}
 	if (mdw_apuext_registered) {
 		misc_deregister(&mdw_apuext_misc);
 		mdw_apuext_registered = false;

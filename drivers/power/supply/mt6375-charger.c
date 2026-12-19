@@ -507,8 +507,25 @@ static enum power_supply_property mt6375_chg_properties[] = {
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 };
 
-/* The battery gauge follows the charger state */
-static char *mt6375_chg_supplied_to[] = { "mt6375-gauge" };
+/* The battery gauges that may follow the charger state */
+static char *mt6375_chg_supplied_to[] = {
+	"mt6375-gauge",
+	"nfg1000",
+};
+
+static struct power_supply *mt6375_chg_find_battery(void)
+{
+	struct power_supply *psy;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mt6375_chg_supplied_to); i++) {
+		psy = power_supply_get_by_name(mt6375_chg_supplied_to[i]);
+		if (psy)
+			return psy;
+	}
+
+	return NULL;
+}
 
 static const struct power_supply_desc mt6375_chg_psy_desc = {
 	.name			= "mt6375-charger",
@@ -897,7 +914,7 @@ static void mt6375_chg_temp_work(struct work_struct *work)
 	}
 
 	if (!ddata->bat_psy)
-		ddata->bat_psy = power_supply_get_by_name(mt6375_chg_supplied_to[0]);
+		ddata->bat_psy = mt6375_chg_find_battery();
 	/* Without a temperature (yet) stay in the current zone */
 	if (ddata->bat_psy &&
 	    !power_supply_get_property(ddata->bat_psy, POWER_SUPPLY_PROP_TEMP,

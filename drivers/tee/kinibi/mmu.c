@@ -359,31 +359,65 @@ end:
 static bool mmu_get_dma_buffer(struct tee_mmu *mmu, int va)
 {
 #ifdef CONFIG_DMA_SHARED_BUFFER
+	struct device *dev = g_ctx.dma_dev ? g_ctx.dma_dev : g_ctx.mcd;
+	struct dma_buf_attachment *attach;
+	struct sg_table *sgt;
 	struct dma_buf *buf;
 
 	buf = dma_buf_get(va);
 	if (IS_ERR(buf))
 		return false;
 
-	mmu->dma_buf = buf;
-	mmu->attach = dma_buf_attach(mmu->dma_buf, g_ctx.mcd);
-	if (IS_ERR(mmu->attach))
+	attach = dma_buf_attach(buf, dev);
+	if (IS_ERR(attach))
 		goto err_attach;
 
-	mmu->sgt = dma_buf_map_attachment(mmu->attach, DMA_BIDIRECTIONAL);
-	if (IS_ERR(mmu->sgt))
+	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(sgt))
 		goto err_map;
 
+	mmu->dma_buf = buf;
+	mmu->attach = attach;
+	mmu->sgt = sgt;
 	return true;
 
 err_map:
-	dma_buf_detach(mmu->dma_buf, mmu->attach);
-
+	dma_buf_detach(buf, attach);
 err_attach:
-	dma_buf_put(mmu->dma_buf);
+	dma_buf_put(buf);
 #endif
 	return false;
 }
+
+#ifdef CONFIG_DMA_SHARED_BUFFER
+static int mmu_fill_dma_pages(struct tee_mmu *mmu, struct page **pages)
+{
+	struct sg_mapping_iter miter;
+	unsigned long got = 0;
+
+	if (!mmu->sgt || IS_ERR(mmu->sgt))
+		return -EINVAL;
+
+	sg_miter_start(&miter, mmu->sgt->sgl, mmu->sgt->nents,
+		       SG_MITER_FROM_SG);
+	while (got < mmu->nr_pages && sg_miter_next(&miter)) {
+		struct page *page = miter.page;
+		unsigned long len = miter.length;
+
+		if (len & ~PAGE_MASK) {
+			sg_miter_stop(&miter);
+			return -EINVAL;
+		}
+		while (len && got < mmu->nr_pages) {
+			pages[got++] = page++;
+			len -= PAGE_SIZE;
+		}
+	}
+	sg_miter_stop(&miter);
+
+	return got == mmu->nr_pages ? 0 : -EINVAL;
+}
+#endif
 
 /*
  * Allocate MMU table and map buffer into it.
@@ -433,8 +467,8 @@ struct tee_mmu *tee_mmu_create(struct mm_struct *mm,
 		 * to a struct sg_table * directly.
 		 */
 		if (!mmu_get_dma_buffer(mmu, buf->va)) {
-			mc_dev_err(ret, "mmu_get_dma_buffer failed");
 			ret = -EINVAL;
+			mc_dev_err(ret, "mmu_get_dma_buffer failed");
 			goto end;
 		}
 	}
@@ -445,6 +479,15 @@ struct tee_mmu *tee_mmu_create(struct mm_struct *mm,
 		ret = -ENOMEM;
 		goto end;
 	}
+#ifdef CONFIG_DMA_SHARED_BUFFER
+	if (mmu->dma_buf) {
+		ret = mmu_fill_dma_pages(mmu, all_pages);
+		if (ret) {
+			mc_dev_err(ret, "failed to map dma-buf pages");
+			goto end;
+		}
+	}
+#endif
 
 	pages = (struct page **)all_pages;
 	for (chunk = 0; chunk < mmu->nr_pmd_entries; chunk++) {
@@ -475,27 +518,8 @@ struct tee_mmu *tee_mmu_create(struct mm_struct *mm,
 
 		/* Get pages */
 		if (mmu->dma_buf) {
-			/* Buffer is ION */
-			struct sg_mapping_iter miter;
-			struct page **page_ptr;
-			unsigned int cnt = 0;
-			unsigned int global_cnt = 0;
-
-			page_ptr = pages;
-			sg_miter_start(&miter, mmu->sgt->sgl,
-				       mmu->sgt->nents,
-				       SG_MITER_FROM_SG);
-
-			while (sg_miter_next(&miter)) {
-				if (((global_cnt) >=
-				    (PTE_ENTRIES_MAX * chunk)) &&
-				    cnt < nr_pages) {
-					page_ptr[cnt] = miter.page;
-					cnt++;
-				}
-				global_cnt++;
-			}
-			sg_miter_stop(&miter);
+			memcpy(pages, all_pages + chunk * PTE_ENTRIES_MAX,
+			       nr_pages * sizeof(*pages));
 		} else if (mm) {
 			long gup_ret;
 

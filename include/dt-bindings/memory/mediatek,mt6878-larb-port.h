@@ -11,6 +11,17 @@
 
 #include <dt-bindings/memory/mtk-memory-port.h>
 
+/*
+ * Larb42: APU (larb42 in the vendor/stock port-ID encoding). These are raw
+ * stock IDs because they carry IOVA table/domain bits in [21:16]:
+ *   tab[21:20] | dom[19:16] | larb[10:5] | port[4:0]
+ * tab=1, dom=0 (APU_DATA) / dom=2 (APU_CODE); mtk_iommu decodes the domain
+ * with GET_DOM_ID_LEGACY. Mainline MTK_M4U_TO_LARB/TO_PORT mask these to
+ * larb10 port0/1, matching the vendor larb42 -> larb10 alias.
+ */
+#define M4U_L42_P0_APU_DATA		0x100540
+#define M4U_L42_P1_APU_CODE		0x120541
+
 /* Larb2: MDP / MML */
 #define M4U_L2_P0_MDP_RDMA0		MTK_M4U_ID(2, 0)
 #define M4U_L2_P1_MDP_RDMA1		MTK_M4U_ID(2, 1)

@@ -865,6 +865,12 @@ struct brcmf_if *brcmf_add_if(struct brcmf_pub *drvr, s32 bsscfgidx, s32 ifidx,
 	 * in case we missed the BRCMF_E_IF_DEL event.
 	 */
 	if (ifp) {
+		if (!ifp->ndev) {
+			/* non-netdev P2P_DEVICE slot, no ndev to detach */
+			brcmf_dbg(INFO, "bsscfg %d held by P2P device, ignore IF event\n",
+				  bsscfgidx);
+			return ERR_PTR(-EINVAL);
+		}
 		if (ifidx) {
 			bphy_err(drvr, "ERROR: netdev:%s already exists\n",
 				 ifp->ndev->name);

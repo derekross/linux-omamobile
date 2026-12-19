@@ -10,6 +10,8 @@
 #include <linux/unaligned.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/spi/spi.h>
 #include <linux/input.h>
@@ -125,6 +127,50 @@ static const struct input_id goodix_berlin_spi_input_id = {
 	.bustype = BUS_SPI,
 };
 
+/*
+ * Some boards (Motorola oulu) fit the same touchscreen controller behind
+ * different panels and have the bootloader publish the fitted panel name in
+ * /chosen/mmi,panel_name. Keep the node from probing on a panel it was not
+ * described for; permit probing when either property is absent so generic
+ * DTBs and test harnesses keep working.
+ */
+static bool goodix_berlin_spi_panel_matches(struct device *dev)
+{
+	const char *panel_name;
+	const char *names[8];
+	struct device_node *chosen;
+	int count, i, ret;
+
+	count = device_property_string_array_count(dev, "motorola,panel-names");
+	if (count <= 0)
+		return true;
+	if (count > ARRAY_SIZE(names))
+		count = ARRAY_SIZE(names);
+
+	ret = device_property_read_string_array(dev, "motorola,panel-names",
+						names, count);
+	if (ret != count)
+		return true;
+
+	chosen = of_find_node_by_path("/chosen");
+	if (!chosen)
+		return true;
+
+	ret = of_property_read_string(chosen, "mmi,panel_name", &panel_name);
+	of_node_put(chosen);
+	if (ret)
+		return true;
+
+	for (i = 0; i < count; i++) {
+		if (strstr(panel_name, names[i]))
+			return true;
+	}
+
+	dev_info(dev, "panel \"%s\" not listed for this touchscreen, skipping\n",
+		 panel_name);
+	return false;
+}
+
 static int goodix_berlin_spi_probe(struct spi_device *spi)
 {
 	const struct goodix_berlin_ic_data *ic_data = spi_get_device_match_data(spi);
@@ -132,6 +178,9 @@ static int goodix_berlin_spi_probe(struct spi_device *spi)
 	struct regmap *regmap;
 	size_t max_size;
 	int error = 0;
+
+	if (!goodix_berlin_spi_panel_matches(&spi->dev))
+		return -ENODEV;
 
 	spi->mode = SPI_MODE_0;
 	spi->bits_per_word = 8;
@@ -184,6 +233,7 @@ static const struct spi_device_id goodix_berlin_spi_ids[] = {
 	{ .name = "gt9895", .driver_data = (long)&gt9895_data },
 	{ .name = "gt9897", .driver_data = (long)&gt9897_data },
 	{ .name = "gt9916", .driver_data = (long)&gt9916_data },
+	{ .name = "gt9916S", .driver_data = (long)&gt9916_data },
 	{ },
 };
 MODULE_DEVICE_TABLE(spi, goodix_berlin_spi_ids);
@@ -192,6 +242,7 @@ static const struct of_device_id goodix_berlin_spi_of_match[] = {
 	{ .compatible = "goodix,gt9895", .data = &gt9895_data },
 	{ .compatible = "goodix,gt9897", .data = &gt9897_data },
 	{ .compatible = "goodix,gt9916", .data = &gt9916_data },
+	{ .compatible = "goodix,gt9916S", .data = &gt9916_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, goodix_berlin_spi_of_match);

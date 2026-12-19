@@ -2064,6 +2064,11 @@ static void mdw_apummu_hs_work(struct work_struct *work)
 		goto fail;
 	}
 
+	/*
+	 * TODO: feed these remote APUMMU limits into VLM/SLB/default-IOVA
+	 * setup once that allocator exists; today they are debugfs-only and
+	 * MDW MAIN commands use the in-band 20-byte stable_info table.
+	 */
 	apu->mdw.apummu_dram_max = reply.data[0];
 	apu->mdw.apummu_vlm_addr = reply.data[1];
 	apu->mdw.apummu_vlm_size = reply.data[2];

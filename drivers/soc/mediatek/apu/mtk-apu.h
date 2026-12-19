@@ -270,7 +270,13 @@ struct mtk_apu_mdw {
 	/* APUMMU session stable table (session id is the apu pointer). */
 	struct ammu_stable_info apummu_tbl;
 	spinlock_t apummu_lock;
-	/* Optional apu-apummu-rpmsg handshake results. */
+	/*
+	 * Optional apu-apummu-rpmsg handshake results. TODO: use these remote
+	 * APUMMU limits (dram_max/VLM/SLB) to drive a real VLM/SLB/default-
+	 * IOVA allocator once that support lands; until then they are
+	 * diagnostic/debugfs-only and the MAIN path relies on the in-band
+	 * 20-byte stable_info table in the v4 command buffer.
+	 */
 	bool apummu_ready;
 	bool apummu_hs_done;
 	bool apummu_hs_failed;

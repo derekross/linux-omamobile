@@ -32,6 +32,7 @@
 #define _OUTBOX_IRQ(a)		((a)->apu_mbox + APU_MBOX_OUTBOX_IRQ)
 #define _INBOX_IRQ_MASK(a)	((a)->apu_mbox + APU_MBOX_INBOX_IRQ_MASK)
 #define WAIT_INBOX_TMO_MS	3000
+#define APU_MBOX_HDR_IRQ_MASK	(BIT(APU_MBOX_HDR_SLOTS) - 1)
 /* Page-round the IPI share buffer like vendor apu_ipi.c (4096 B). */
 #define APU_IPI_SHARE_BUF_SIZE	PAGE_ALIGN(APU_SHARE_BUFFER_SIZE * 2)
 static_assert(APU_SHARE_BUFFER_SIZE * 2 <= PAGE_SIZE);
@@ -99,6 +100,8 @@ static void mtk_apu_mbox_write_hdr(struct mtk_apu_dev *apu,
 	const u32 *v = (const u32 *)hdr;
 	unsigned int i;
 
+	/* Publish the shared-buffer payload before the mailbox header/IRQ. */
+	wmb();
 	for (i = 0; i < APU_MBOX_HDR_SLOTS; i++)
 		writel(v[i], _INBOX(apu) + i * APU_MBOX_SLOT_SIZE);
 }
@@ -151,9 +154,9 @@ static int mtk_apu_mbox_wait_inbox(struct mtk_apu_dev *apu)
 	return -EBUSY;
 }
 
-static void mtk_apu_ack_outbox(struct mtk_apu_dev *apu)
+static void mtk_apu_ack_outbox(struct mtk_apu_dev *apu, u32 status)
 {
-	writel(readl(_OUTBOX_IRQ(apu)), _OUTBOX_IRQ(apu));
+	writel(status, _OUTBOX_IRQ(apu));
 }
 
 static int mtk_apu_ipi_top_handler(void *data, unsigned int len, void *priv)
@@ -171,20 +174,38 @@ static irqreturn_t mtk_apu_mbox_int_handler(int irq, void *priv)
 {
 	struct mtk_apu_dev *apu = priv;
 	struct apu_mbox_hdr hdr;
-	u32 len, calc_csum;
+	u32 len, calc_csum, status;
 
 	if (!apu->powered)
 		return IRQ_NONE;
 
-	/* Check the outbox IRQ status; only the mailbox header bits matter. */
-	if (!(readl(_OUTBOX_IRQ(apu)) & (BIT(APU_MBOX_HDR_SLOTS) - 1)))
+	/* Capture the outbox status once and W1C exactly that value. */
+	status = readl(_OUTBOX_IRQ(apu));
+	if (status != APU_MBOX_HDR_IRQ_MASK)
+		dev_warn_ratelimited(apu->dev,
+				     "unexpected outbox IRQ status 0x%x\n",
+				     status);
+	/* Only the mailbox header bits matter for this handler. */
+	if (!(status & APU_MBOX_HDR_IRQ_MASK)) {
+		if (status)
+			mtk_apu_ack_outbox(apu, status);
 		return IRQ_NONE;
+	}
 
 	mtk_apu_mbox_read_hdr(apu, &hdr);
+	if (hdr.serial_no != apu->rx_serial_no) {
+		dev_info_ratelimited(apu->dev,
+				     "IPI serial_no mismatch curr=%u recv=%u\n",
+				     apu->rx_serial_no, hdr.serial_no);
+		/* Resynchronise on the firmware value like vendor IPI. */
+		apu->rx_serial_no = hdr.serial_no;
+	}
+	apu->rx_serial_no++;
+
 	if (hdr.id >= APU_IPI_MAX || hdr.len > APU_SHARE_BUFFER_SIZE) {
 		dev_warn(apu->dev, "drop bad IPI hdr id=%u len=%u\n",
 			 hdr.id, hdr.len);
-		mtk_apu_ack_outbox(apu);
+		mtk_apu_ack_outbox(apu, status);
 		return IRQ_HANDLED;
 	}
 
@@ -192,7 +213,7 @@ static irqreturn_t mtk_apu_mbox_int_handler(int irq, void *priv)
 	len = hdr.len;
 	if (len)
 		memcpy(apu->rx_buf, apu->recv_buf, len);
-	mtk_apu_ack_outbox(apu);
+	mtk_apu_ack_outbox(apu, status);
 
 	calc_csum = apu_calc_csum(apu->rx_buf, len);
 	if (calc_csum != hdr.csum) {

@@ -99,9 +99,25 @@ struct apu_config_v1 {
 } __packed;
 
 static_assert(sizeof(struct apu_config_v1) == 0x250);
+static_assert(offsetof(struct apu_config_v1, entry_offset) == 0x08);
+static_assert(offsetof(struct apu_config_v1, config_size) == 0x0c);
+static_assert(offsetof(struct apu_config_v1, ramdump_offset) == 0x10);
 static_assert(offsetof(struct apu_config_v1, time_offset) == 0x1c);
 static_assert(offsetof(struct apu_config_v1, time_diff) == 0x24);
 static_assert(offsetof(struct apu_config_v1, time_diff_cycle) == 0x2c);
+static_assert(offsetof(struct apu_config_v1, entry_tbl) == 0x34);
 static_assert(offsetof(struct apu_config_v1, user0_data) == 0x4c);
+static_assert(offsetof(struct apu_config_v1, user1_data) == 0x5c);
+static_assert(offsetof(struct apu_config_v1, user2_data) == 0xd4);
+static_assert(offsetof(struct apu_config_v1, user3_data) == 0xe4);
+static_assert(offsetof(struct apu_config_v1, user4_data) == 0xfc);
+static_assert(offsetof(struct apu_config_v1, user5_data) == 0x200);
+static_assert(sizeof(struct apu_config_v1_entry_table) == 24);
+static_assert(sizeof(struct apu_ipi_config) == 16);
+static_assert(sizeof(struct apu_vpu_init_info) == 120);
+static_assert(sizeof(struct apu_chip_data) == 16);
+static_assert(sizeof(struct apu_logger_init_info) == 24);
+static_assert(sizeof(struct apu_reviser_init_info) == 260);
+static_assert(sizeof(struct apu_mvpu_preempt_data) == 80);
 
 #endif /* _MTK_APU_CONFIG_H */

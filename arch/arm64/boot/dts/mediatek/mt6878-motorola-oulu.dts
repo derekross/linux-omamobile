@@ -8,6 +8,13 @@
 #include "mt6878.dtsi"
 #include "mt6878-oulu-soc.dtsi"
 #include "mt6878-oulu-media.dtsi"
+#include "mt6878-oulu-pmic.dtsi"
+#include "mt6878-oulu-charge.dtsi"
+#include "mt6878-oulu-usb.dtsi"
+#include "mt6878-oulu-storage.dtsi"
+#include "mt6878-oulu-input.dtsi"
+#include "mt6878-oulu-sensors.dtsi"
+#include "mt6878-oulu-nfc.dtsi"
 
 / {
 	model = "Motorola Edge 2025 (XT2519V)";

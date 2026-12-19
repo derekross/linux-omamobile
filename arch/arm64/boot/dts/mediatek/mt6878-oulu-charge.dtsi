@@ -28,7 +28,7 @@
 #include <dt-bindings/mfd/mt6375.h>
 
 &i2c5 {
-	status = "okay";
+	status = "disabled";
 
 	mt6375: pmic@34 {
 		compatible = "mediatek,mt6375";
@@ -100,7 +100,7 @@
 };
 
 &i2c9 {
-	status = "okay";
+	status = "disabled";
 
 	/*
 	 * Active oulu gauge (stock DTBO disables the MT6375 one).
@@ -236,6 +236,7 @@
 
 &thermal_zones {
 	battery-thermal {
+		status = "disabled";
 		polling-delay = <5000>;
 		polling-delay-passive = <0>;
 		thermal-sensors = <&nfg1000>;

@@ -52,6 +52,8 @@
 		interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
 
 		enable-gpios = <&pio 40 GPIO_ACTIVE_HIGH>;
+		/* MT6685 XO-BBCK4 (index 3) reference clock */
+		clocks = <&mt6685_clkbuf 3>;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&nfc_pins_default>;

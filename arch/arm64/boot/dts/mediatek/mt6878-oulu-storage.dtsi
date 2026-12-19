@@ -23,6 +23,7 @@
 	ufscfgao_rst: reset-controller {
 		compatible = "ti,syscon-reset";
 		#reset-cells = <1>;
+		status = "disabled";
 
 		ti,reset-bits = <
 			/* UFS M-PHY reset: bit 8 */
@@ -37,6 +38,7 @@
 	ufscfgpdn_rst: reset-controller {
 		compatible = "ti,syscon-reset";
 		#reset-cells = <1>;
+		status = "disabled";
 
 		ti,reset-bits = <
 			/* UFS UniPro reset: bit 0 */

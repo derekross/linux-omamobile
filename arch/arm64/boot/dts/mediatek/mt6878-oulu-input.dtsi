@@ -26,6 +26,7 @@
 	/* Goodix AVDD is switched by GPIO184 on oulu */
 	oulu_touch_avdd: regulator-touch-avdd {
 		compatible = "regulator-fixed";
+		status = "disabled";
 		regulator-name = "touch_avdd";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
@@ -35,6 +36,7 @@
 
 	gpio-keys {
 		compatible = "gpio-keys";
+		status = "disabled";
 		pinctrl-names = "default";
 		pinctrl-0 = <&oulu_key_volup_pins &oulu_key_assistant_pins>;
 
@@ -129,7 +131,7 @@
 
 /* GT9916S on SPI3, gated on the fitted NT37706 panel name */
 &spi3 {
-	status = "okay";
+	status = "disabled";
 	#address-cells = <1>;
 	#size-cells = <0>;
 	pinctrl-names = "default";
@@ -138,6 +140,7 @@
 	touchscreen@0 {
 		compatible = "goodix,gt9916S";
 		reg = <0>;
+		status = "disabled";
 		interrupt-parent = <&pio>;
 		interrupts = <7 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&pio 152 GPIO_ACTIVE_LOW>;
@@ -155,12 +158,13 @@
 
 /* Awinic haptic on I2C6 at 0x5a; chip ID (AW86927 0x9270 / AW86938 0x9380) is verified at probe */
 &i2c6 {
-	status = "okay";
+	status = "disabled";
 	clock-frequency = <400000>;
 
 	vibrator@5a {
 		compatible = "awinic,aw86938", "awinic,aw86927";
 		reg = <0x5a>;
+		status = "disabled";
 		interrupt-parent = <&pio>;
 		interrupts = <9 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
@@ -171,11 +175,12 @@
 
 /* SGM37864 torch/flash LED on I2C3 at 0x63, HWEN GPIO153 */
 &i2c3 {
-	status = "okay";
+	status = "disabled";
 
-	led-controller@63 {
+	sgm37864: led-controller@63 {
 		compatible = "mediatek,sgm37864";
 		reg = <0x63>;
+		status = "disabled";
 		enable-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&oulu_torch_hwen_pins>;
@@ -188,28 +193,11 @@
 	};
 };
 
-/* MT6363 PMIC keys: power (wakeup) and home wired as volume down */
-&mt6363keys {
-	status = "okay";
-	interrupts = <4 48 IRQ_TYPE_LEVEL_HIGH>,
-		     <4 49 IRQ_TYPE_LEVEL_HIGH>,
-		     <4 51 IRQ_TYPE_LEVEL_HIGH>,
-		     <4 52 IRQ_TYPE_LEVEL_HIGH>;
-	interrupt-names = "powerkey", "homekey", "powerkey_r", "homekey_r";
-
-	power {
-		linux,keycodes = <KEY_POWER>;
-		wakeup-source;
-	};
-
-	home {
-		linux,keycodes = <KEY_VOLUMEDOWN>;
-	};
-};
+/* MT6363 PMIC keys are defined in mt6878-oulu-pmic.dtsi (label mt6363keys). */
 
 /* MTK KPD at 0x1c00e000; stock DTBO maps hardware key 0 to KEY_VOLUMEUP */
 &keypad {
-	status = "okay";
+	status = "disabled";
 	wakeup-source;
 	mediatek,key-debounce-ms = <1024>;
 	mediatek,hw-map-num = <72>;

@@ -109,7 +109,7 @@
 			 * on the first probe (a "lane mismatch" error means the
 			 * host reports 2 connected lanes and this is wrong).
 			 */
-			lanes-per-direction = <1>;
+			lanes-per-direction = <2>;
 
 			resets = <&ufscfgpdn_rst 0>,
 				 <&ufscfgpdn_rst 1>,

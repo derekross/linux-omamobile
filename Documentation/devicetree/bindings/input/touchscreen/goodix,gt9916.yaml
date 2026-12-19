@@ -22,6 +22,7 @@ properties:
       - goodix,gt9895
       - goodix,gt9897
       - goodix,gt9916
+      - goodix,gt9916S
 
   reg:
     maxItems: 1
@@ -44,6 +45,16 @@ properties:
   touchscreen-size-x: true
   touchscreen-size-y: true
   touchscreen-swapped-x-y: true
+
+  motorola,panel-names:
+    $ref: /schemas/types.yaml#/definitions/string-array
+    description:
+      Panel names that must match the bootloader-provided
+      /chosen/mmi,panel_name string for this touchscreen node to probe.
+      The oulu bootloader fills /chosen/mmi,panel_name from the fitted
+      panel ID and the same Goodix controller is only wired on boards
+      with one of these panels. If this property or the chosen property
+      is absent the check is skipped.
 
 additionalProperties: false
 

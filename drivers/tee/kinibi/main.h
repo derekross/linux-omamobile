@@ -48,6 +48,8 @@
 /* MobiCore Driver Kernel Module context data. */
 struct mc_device_ctx {
 	struct device		*mcd;
+	/* Real device used for DMA-buf attachments (never the static fake) */
+	struct device		*dma_dev;
 	/* debugfs root */
 	struct dentry		*debug_dir;
 
@@ -78,6 +80,9 @@ struct kasnprintf_buf {
 
 /* Wait for TEE to start and get status */
 int mc_wait_tee_start(void);
+
+/* Called from the FF-A bus probe when the Kinibi partition is bound */
+void mobicore_ffa_ready(void);
 
 extern __printf(2, 3)
 int kasnprintf(struct kasnprintf_buf *buf, const char *fmt, ...);

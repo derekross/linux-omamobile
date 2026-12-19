@@ -97,6 +97,7 @@ static struct {
 	/* TEE status */
 	struct tee_sched	*tee_sched;
 	unsigned int		tee_sched_page_count;
+	unsigned int		tee_sched_order;
 
 	/* Dump buffer */
 	char			*tee_version;
@@ -106,6 +107,9 @@ static struct {
 	struct task_struct	*tee_worker[NQ_TEE_WORKER_THREADS];
 	bool			tee_scheduler_run;
 	bool			tee_hung;
+	unsigned int		tee_workers_created;
+	bool			irq_requested;
+	bool			irq_bh_started;
 
 	/* Logging */
 	phys_addr_t		log_buffer;
@@ -1227,6 +1231,12 @@ int nq_start(void)
 	int ret, cnt;
 	u64 trace_buffer = 0;
 
+	l_ctx.irq = 0;
+	l_ctx.irq_requested = false;
+	l_ctx.irq_bh_started = false;
+	l_ctx.tee_workers_created = 0;
+	l_ctx.tee_scheduler_run = false;
+
 #ifdef MC_FFA_NOTIFICATION
 	l_ctx.irq = ffa_register_notif_handler(irq_handler);
 	if (l_ctx.irq < 0) {
@@ -1253,6 +1263,7 @@ int nq_start(void)
 			  "trustonic", NULL);
 	if (ret)
 		return ret;
+	l_ctx.irq_requested = true;
 
 #ifdef MC_DISABLE_IRQ_WAKEUP
 	mc_dev_info("irq_set_irq_wake on irq %u disabled", l_ctx.irq);
@@ -1261,7 +1272,7 @@ int nq_start(void)
 	if (ret) {
 		mc_dev_err(ret, "irq_set_irq_wake error on irq %u",
 			   l_ctx.irq);
-		return ret;
+		goto err;
 	}
 #endif
 #endif
@@ -1284,9 +1295,11 @@ int nq_start(void)
 	l_ctx.irq_bh_thread = kthread_run(irq_bh_worker, NULL, "tee_irq_bh");
 	if (IS_ERR(l_ctx.irq_bh_thread)) {
 		ret = PTR_ERR(l_ctx.irq_bh_thread);
+		l_ctx.irq_bh_thread = NULL;
 		mc_dev_err(ret, "irq_bh_worker thread creation failed");
-		return ret;
+		goto err;
 	}
+	l_ctx.irq_bh_started = true;
 
 	/* Logging */
 	if (l_ctx.log_buffer_size) {
@@ -1297,8 +1310,9 @@ int nq_start(void)
 					     l_ctx.log_buffer_size,
 					     &trace_buffer);
 		if (ret) {
+			tee_restore_affinity(old_affinity);
 			mc_dev_err(ret, "trace buffer FFA memory share failed");
-			return ret;
+			goto err;
 		}
 #else
 		trace_buffer = l_ctx.log_buffer;
@@ -1309,7 +1323,7 @@ int nq_start(void)
 			ret = logging_start();
 			if (ret) {
 				mc_dev_err(ret, "logging start failed");
-				return ret;
+				goto err;
 			}
 
 			/* Trace level setup */
@@ -1330,11 +1344,8 @@ int nq_start(void)
 
 	/* Bootup */
 	ret = nq_boot_tee();
-	if (ret) {
-		mc_clock_disable();
-		logging_stop();
-		return ret;
-	}
+	if (ret)
+		goto err;
 
 	/* Init TEE workers */
 	atomic_set(&l_ctx.workers_started, 0);
@@ -1353,10 +1364,11 @@ int nq_start(void)
 
 		if (IS_ERR(l_ctx.tee_worker[cnt])) {
 			ret = PTR_ERR(l_ctx.tee_worker[cnt]);
+			l_ctx.tee_worker[cnt] = NULL;
 			mc_dev_err(ret, "tee_worker thread creation failed");
-			logging_stop();
-			return ret;
+			goto err;
 		}
+		l_ctx.tee_workers_created++;
 	}
 
 	/* Ensure all tee_workers creation is complete to avoid a
@@ -1374,6 +1386,29 @@ int nq_start(void)
 			    &mc_debug_tee_worker_ops);
 
 	return 0;
+
+err:
+	logging_stop();
+	l_ctx.tee_scheduler_run = false;
+	wake_up_all(&l_ctx.workers_wq);
+	for (cnt = 0; cnt < l_ctx.tee_workers_created; cnt++) {
+		kthread_stop(l_ctx.tee_worker[cnt]);
+		l_ctx.tee_worker[cnt] = NULL;
+	}
+	l_ctx.tee_workers_created = 0;
+	if (l_ctx.irq_bh_started) {
+		l_ctx.irq_bh_thread_run = false;
+		complete(&l_ctx.irq_bh_complete);
+		kthread_stop(l_ctx.irq_bh_thread);
+		l_ctx.irq_bh_thread = NULL;
+		l_ctx.irq_bh_started = false;
+	}
+	if (l_ctx.irq_requested) {
+		free_irq(l_ctx.irq, NULL);
+		l_ctx.irq_requested = false;
+	}
+	mc_clock_disable();
+	return ret;
 }
 
 void nq_stop(void)
@@ -1386,19 +1421,31 @@ void nq_stop(void)
 	l_ctx.tee_scheduler_run = false;
 	wake_up_all(&l_ctx.workers_wq);
 
-	for (worker = 0; worker < NQ_TEE_WORKER_THREADS; worker++)
-		kthread_stop(l_ctx.tee_worker[worker]);
+	for (worker = 0; worker < l_ctx.tee_workers_created; worker++) {
+		if (l_ctx.tee_worker[worker])
+			kthread_stop(l_ctx.tee_worker[worker]);
+		l_ctx.tee_worker[worker] = NULL;
+	}
+	l_ctx.tee_workers_created = 0;
 
 	/* NQ */
-	l_ctx.irq_bh_thread_run = false;
-	complete(&l_ctx.irq_bh_complete);
-	kthread_stop(l_ctx.irq_bh_thread);
-	free_irq(l_ctx.irq, NULL);
+	if (l_ctx.irq_bh_started) {
+		l_ctx.irq_bh_thread_run = false;
+		complete(&l_ctx.irq_bh_complete);
+		kthread_stop(l_ctx.irq_bh_thread);
+		l_ctx.irq_bh_thread = NULL;
+		l_ctx.irq_bh_started = false;
+	}
+	if (l_ctx.irq_requested) {
+		free_irq(l_ctx.irq, NULL);
+		l_ctx.irq_requested = false;
+	}
 
 	/* Destroy NWd VM */
 	fc_vm_destroy();
 	fc_nsiq(0, 0);
 	fc_yield(0, 0, NULL);
+	mc_clock_disable();
 }
 
 static ssize_t debug_tee_affinity_write(struct file *file,
@@ -1496,8 +1543,9 @@ static const struct file_operations mc_debug_tee_affinity_stats_ops = {
 static int tee_sched_init(void)
 {
 	unsigned long tee_sched;
-	size_t page_count = PAGE_ALIGN(sizeof(struct tee_sched)) / PAGE_SIZE;
-	size_t order = get_order(page_count);
+	size_t size = PAGE_ALIGN(sizeof(struct tee_sched));
+	size_t page_count = size / PAGE_SIZE;
+	size_t order = get_order(size);
 
 	tee_sched = __get_free_pages(GFP_USER | __GFP_ZERO, order);
 	if (!tee_sched)
@@ -1505,6 +1553,7 @@ static int tee_sched_init(void)
 
 	l_ctx.tee_sched = (struct tee_sched *)tee_sched;
 	l_ctx.tee_sched_page_count = page_count;
+	l_ctx.tee_sched_order = order;
 
 	return 0;
 }
@@ -1605,8 +1654,12 @@ int nq_init(void)
 		goto err_mci;
 
 	ret = mci_init();
-	if (ret)
+	if (ret) {
+		free_pages((unsigned long)l_ctx.tee_sched,
+			   l_ctx.tee_sched_order);
+		l_ctx.tee_sched = NULL;
 		goto err_mci;
+	}
 
 	#if defined(PLAT_DEFAULT_TEE_AFFINITY_MASK)
 	l_ctx.default_affinity_mask = PLAT_DEFAULT_TEE_AFFINITY_MASK;
@@ -1636,7 +1689,16 @@ void nq_exit(void)
 	if (l_ctx.dump.off)
 		kfree(l_ctx.dump.buf);
 
-	free_pages((unsigned long)l_ctx.mci, l_ctx.mci_order);
+	if (l_ctx.mci)
+		free_pages((unsigned long)l_ctx.mci, l_ctx.mci_order);
+	if (l_ctx.tee_sched)
+		free_pages((unsigned long)l_ctx.tee_sched,
+			   l_ctx.tee_sched_order);
+	l_ctx.mci = NULL;
+	l_ctx.mci_header = NULL;
+	l_ctx.tee_sched = NULL;
+	l_ctx.dump.buf = NULL;
+	l_ctx.dump.off = 0;
 	logging_exit(l_ctx.log_buffer_busy);
 	mc_clock_exit();
 }

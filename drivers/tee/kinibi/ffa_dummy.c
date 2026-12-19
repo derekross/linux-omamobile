@@ -39,7 +39,7 @@ int ffa_reclaim_buffer(struct tee_mmu *mmu)
 	return 0;
 }
 
-inline int ffa_fastcall(union fc_common *fc)
+int ffa_fastcall(union fc_common *fc)
 {
 	return 0;
 }

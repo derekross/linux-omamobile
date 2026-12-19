@@ -23,7 +23,7 @@
 #include "mmu.h"
 #include "fastcall.h"
 
-inline int ffa_fastcall(union fc_common *fc);
+int ffa_fastcall(union fc_common *fc);
 
 int ffa_register_module(void);
 void ffa_unregister_module(void);

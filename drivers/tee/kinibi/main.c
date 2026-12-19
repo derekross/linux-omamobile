@@ -62,6 +62,20 @@ struct mc_device_ctx g_ctx = {
 static struct {
 	/* Device tree compatibility */
 	bool use_platform_driver;
+	/* Platform device bound to this driver */
+	struct platform_device *pdev;
+	/* Initialisation/lifecycle state (probe, remove and module exit) */
+	bool nq_inited;
+	bool mcp_inited;
+	bool iwp_inited;
+	bool common_ready;
+	bool admin_ready;
+	bool user_ready;
+	bool started;
+	bool protocol_ready;
+#ifdef MC_FFA_FASTCALL
+	bool ffa_registered;
+#endif
 	/* TEE start return code mutex */
 	struct mutex start_mutex;
 	/* TEE start return code
@@ -256,13 +270,13 @@ static inline int device_user_init(void)
 	main_ctx.user_dev = MKDEV(MAJOR(main_ctx.device), 1);
 	/* Create the user node */
 	mc_user_init(&main_ctx.user_cdev);
+	main_ctx.user_cdev.owner = THIS_MODULE;
 	ret = cdev_add(&main_ctx.user_cdev, main_ctx.user_dev, 1);
 	if (ret) {
 		mc_dev_err(ret, "user cdev_add failed");
 		return ret;
 	}
 
-	main_ctx.user_cdev.owner = THIS_MODULE;
 	dev = device_create(main_ctx.class, NULL, main_ctx.user_dev, NULL,
 			    MC_USER_DEVNODE);
 	if (IS_ERR(dev)) {
@@ -275,12 +289,17 @@ static inline int device_user_init(void)
 	/* Create debugfs structs entry */
 	debugfs_create_file("structs", 0400, g_ctx.debug_dir, NULL,
 			    &debug_structs_ops);
+	main_ctx.user_ready = true;
 
 	return 0;
 }
 
 static inline void device_user_exit(void)
 {
+	if (!main_ctx.user_ready)
+		return;
+
+	main_ctx.user_ready = false;
 	device_destroy(main_ctx.class, main_ctx.user_dev);
 	cdev_del(&main_ctx.user_cdev);
 }
@@ -458,6 +477,7 @@ static int mobicore_start(void)
 	if (ret)
 		goto err_device_user;
 
+	main_ctx.started = true;
 	main_ctx.start_ret = 0;
 	goto got_ret;
 
@@ -484,7 +504,13 @@ got_ret:
 
 static void mobicore_stop(void)
 {
-	device_user_exit();
+	if (!main_ctx.started)
+		return;
+
+	main_ctx.started = false;
+	main_ctx.start_ret = TEE_START_NOT_TRIGGERED;
+	if (main_ctx.user_ready)
+		device_user_exit();
 	protocol_stop();
 
 	if (!protocol_is_fe()) {
@@ -567,6 +593,7 @@ static inline int device_admin_init(void)
 		goto err_device;
 	}
 
+	main_ctx.admin_ready = true;
 	return 0;
 
 err_device:
@@ -579,17 +606,60 @@ err_init:
 
 static inline void device_admin_exit(void)
 {
+	if (!main_ctx.admin_ready)
+		return;
+
+	main_ctx.admin_ready = false;
 	device_destroy(main_ctx.class, main_ctx.device);
 	cdev_del(&main_ctx.admin_cdev);
 	mc_admin_exit();
+}
+
+static void mobicore_release_all(void)
+{
+	if (main_ctx.started)
+		mobicore_stop();
+
+	if (main_ctx.protocol_ready) {
+		protocol_exit();
+		main_ctx.protocol_ready = false;
+	}
+	if (main_ctx.admin_ready)
+		device_admin_exit();
+	if (main_ctx.common_ready) {
+		device_common_exit();
+		main_ctx.common_ready = false;
+	}
+	if (main_ctx.iwp_inited) {
+		iwp_exit();
+		main_ctx.iwp_inited = false;
+	}
+	if (main_ctx.mcp_inited) {
+		mcp_exit();
+		main_ctx.mcp_inited = false;
+	}
+	if (main_ctx.nq_inited) {
+		nq_exit();
+		main_ctx.nq_inited = false;
+	}
+	debugfs_remove_recursive(g_ctx.debug_dir);
+	g_ctx.debug_dir = NULL;
+
+	g_ctx.mcd->of_node = NULL;
+	g_ctx.dma_dev = NULL;
+	main_ctx.pdev = NULL;
+	main_ctx.start_ret = TEE_START_NOT_TRIGGERED;
 }
 
 static int mobicore_probe(struct platform_device *pdev)
 {
 	int ret = 0;
 
-	if (pdev)
+	if (pdev) {
 		g_ctx.mcd->of_node = pdev->dev.of_node;
+		g_ctx.dma_dev = &pdev->dev;
+		main_ctx.pdev = pdev;
+	}
 
 #ifdef MOBICORE_COMPONENT_BUILD_TAG
 	mc_dev_info("MobiCore %s", MOBICORE_COMPONENT_BUILD_TAG);
@@ -603,7 +673,18 @@ static int mobicore_probe(struct platform_device *pdev)
 #ifdef MC_FFA_FASTCALL
 	ret = ffa_module_probe();
 	if (ret) {
+		if (ret == -EPROBE_DEFER) {
+			/*
+			 * Keep main_ctx.pdev so mobicore_ffa_ready() can
+			 * retry the probe from the FF-A bus probe.
+			 */
+			mc_dev_info("FF-A partition not ready, deferring probe");
+			return ret;
+		}
 		mc_dev_err(ret, "FFA probe failed");
+		g_ctx.mcd->of_node = NULL;
+		g_ctx.dma_dev = NULL;
+		main_ctx.pdev = NULL;
 		return ret;
 	}
 #endif
@@ -635,64 +716,78 @@ static int mobicore_probe(struct platform_device *pdev)
 	ret = nq_init();
 	if (ret) {
 		mc_dev_err(ret, "NQ init failed");
-		goto fail_nq_init;
+		goto err;
 	}
+	main_ctx.nq_inited = true;
 
 	ret = mcp_init();
 	if (ret) {
 		mc_dev_err(ret, "MCP init failed");
-		goto err_mcp;
+		goto err;
 	}
+	main_ctx.mcp_inited = true;
 
 	ret = iwp_init();
 	if (ret) {
 		mc_dev_err(ret, "IWP init failed");
-		goto err_iwp;
+		goto err;
 	}
+	main_ctx.iwp_inited = true;
 
 	ret = device_common_init();
 	if (ret)
-		goto err_common;
+		goto err;
+	main_ctx.common_ready = true;
 
 	if (!protocol_is_fe()) {
 		/* Admin dev is for the daemon to communicate with the driver */
 		ret = device_admin_init();
 		if (ret)
-			goto err_admin;
+			goto err;
 
 		ret = mobicore_start();
 		if (ret)
-			goto err_start;
+			goto err;
 	}
 
 	ret = protocol_init();
 	if (ret) {
 		mc_dev_err(ret, "protocol init failed");
-		goto err_protocol;
+		goto err;
 	}
+	main_ctx.protocol_ready = true;
 
+	mc_dev_info("ready: /dev/%s, /dev/%s", MC_ADMIN_DEVNODE,
+		    MC_USER_DEVNODE);
 	return 0;
 
-err_protocol:
-err_start:
-	if (!protocol_is_fe())
-		device_admin_exit();
-err_admin:
-	device_common_exit();
-err_common:
-	iwp_exit();
-err_iwp:
-	mcp_exit();
-err_mcp:
-	nq_exit();
-fail_nq_init:
-	debugfs_remove_recursive(g_ctx.debug_dir);
+err:
+	mc_dev_err(ret, "probe failed");
+	mobicore_release_all();
 	return ret;
+}
+
+static void mobicore_remove(struct platform_device *pdev)
+{
+	mobicore_release_all();
 }
 
 static int mobicore_probe_not_of(void)
 {
 	return mobicore_probe(NULL);
+}
+
+void mobicore_ffa_ready(void)
+{
+	struct platform_device *pdev = main_ctx.pdev;
+	int ret;
+
+	if (!pdev)
+		return;
+
+	ret = device_attach(&pdev->dev);
+	if (ret < 0)
+		mc_dev_err(ret, "FF-A ready retry failed");
 }
 
 static const struct of_device_id of_match_table[] = {
@@ -702,10 +797,12 @@ static const struct of_device_id of_match_table[] = {
 
 static struct platform_driver mc_plat_driver = {
 	.probe = mobicore_probe,
+	.remove = mobicore_remove,
 	.driver = {
 		.name = "mcd",
 		.owner = THIS_MODULE,
 		.of_match_table = of_match_table,
+		.suppress_bind_attrs = true,
 	}
 };
 
@@ -739,6 +836,7 @@ static int __init mobicore_init(void)
 				mc_dev_err(ret, "FFA init failed");
 				return ret;
 			}
+			main_ctx.ffa_registered = true;
 #endif
 		}
 	} else {
@@ -753,51 +851,58 @@ static int __init mobicore_init(void)
 			mc_dev_devel("delayed init reported");
 			return 0;
 		}
-
-		return ret;
+		goto err_ffa;
 	}
 
 	if (main_ctx.use_platform_driver) {
 		ret = platform_driver_register(&mc_plat_driver);
+		if (ret)
+			goto err_ffa;
 	} else {
 #ifdef MC_PROBE_WITHOUT_DEVICE_TREE
 		/* load TEE even if not declared in Device Tree */
 		ret = mobicore_probe_not_of();
+		if (ret)
+			goto err_ffa;
 #else
 		mc_dev_devel("not found in Device Tree");
 		ret = 0;
 #endif
 	}
+	return 0;
+
+err_ffa:
+#ifdef MC_FFA_FASTCALL
+	if (main_ctx.ffa_registered) {
+		ffa_unregister_module();
+		main_ctx.ffa_registered = false;
+	}
+#endif
 	return ret;
 }
 
 static void __exit mobicore_exit(void)
 {
-	if (g_ctx.real_drv) {
-#ifdef MC_FFA_FASTCALL
-		ffa_unregister_module();
+	if (main_ctx.use_platform_driver) {
+		/* ->remove() tears down everything the probe created */
+		platform_driver_unregister(&mc_plat_driver);
+	} else {
+#ifndef MC_PROBE_WITHOUT_DEVICE_TREE
+		/* if !MC_PROBE_WITHOUT_DEVICE_TREE then
+		 * not in DeviceTree means no clean required, just return.
+		 */
+		if (!main_ctx.ffa_registered)
+			return;
 #endif
+		mobicore_release_all();
 	}
 
-	if (main_ctx.use_platform_driver)
-		platform_driver_unregister(&mc_plat_driver);
-#ifndef MC_PROBE_WITHOUT_DEVICE_TREE
-	/* if !MC_PROBE_WITHOUT_DEVICE_TREE then
-	 * not in DeviceTree means no clean required, just return.
-	 */
-	else
-		return;
+#ifdef MC_FFA_FASTCALL
+	if (main_ctx.ffa_registered) {
+		ffa_unregister_module();
+		main_ctx.ffa_registered = false;
+	}
 #endif
-
-	if (!protocol_is_fe())
-		device_admin_exit();
-
-	device_common_exit();
-	protocol_exit();
-	iwp_exit();
-	mcp_exit();
-	nq_exit();
-	debugfs_remove_recursive(g_ctx.debug_dir);
 }
 
 module_init(mobicore_init);

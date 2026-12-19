@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Moto Edge 2025 (oulu, MT6878) charging, battery and Type-C fragment
+ *
+ * Copyright (c) 2026
+ *
+ * The MT6375 SubPMIC at i2c5 0x34 provides the switching charger, BC1.2
+ * detection, auxiliary ADC and TCPCI Type-C port controller. The active
+ * fuel gauge on oulu is the external HXZY NFG1000 at i2c9 0x55: the stock
+ * DTBO disables the internal MT6375 gauge (mtk_gauge), so the mt6375-gauge
+ * node here stays disabled too. The fast-charge pumps (SC8541D, NU2115)
+ * and wireless charger (SC9624) have no public driver source and are kept
+ * as disabled skeletons.
+ *
+ * All nodes are disabled by default: nothing here has been tested on oulu
+ * hardware yet. Bring them up one change per boot with a bring-up
+ * overlay: first mt6375 + ADC + charger at 5 V only, then the NFG1000
+ * gauge with the battery NTC, and only after thermal validation consider
+ * Type-C PD sink contracts beyond 5 V. The charger's initial battery
+ * limits are deliberately conservative (500 mA, 4.35 V, 150 mA EoC).
+ *
+ * Shared labels required from the SoC/PMIC board DTS:
+ *   i2c5, i2c9, pio, thermal_zones, mt6375_adc (exported here)
+ */
+
+#include <dt-bindings/iio/adc/mediatek,mt6375_adc.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/mfd/mt6375.h>
+
+&i2c5 {
+	status = "okay";
+
+	mt6375: pmic@34 {
+		compatible = "mediatek,mt6375";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <15 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		wakeup-source;
+		status = "disabled";
+
+		mt6375_adc: adc {
+			compatible = "mediatek,mt6375-adc";
+			#io-channel-cells = <1>;
+		};
+
+		charger {
+			compatible = "mediatek,mt6375-charger";
+			interrupts = <MT6375_FL_PWR_RDY>,
+				     <MT6375_FL_DETACH>,
+				     <MT6375_FL_BC12_DN>;
+			interrupt-names = "attach", "detach", "bc12_done";
+			monitored-battery = <&battery>;
+
+			mt6375_otg_vbus: usb-otg-vbus-regulator {
+				regulator-name = "mt6375-usb-otg-vbus";
+				regulator-min-microvolt = <4850000>;
+				regulator-max-microvolt = <5500000>;
+				regulator-min-microamp = <500000>;
+				regulator-max-microamp = <2400000>;
+			};
+		};
+
+		/*
+		 * Stock DTBO disables the internal MT6375 gauge; keep this
+		 * off. It is left described as a fallback path if the NFG1000
+		 * cannot be brought up. If enabled, the gauge looks up the
+		 * "battery-thermal" zone by name.
+		 */
+		gauge {
+			compatible = "mediatek,mt6375-gauge";
+			status = "disabled";
+			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
+			io-channel-names = "vbat";
+			monitored-battery = <&battery>;
+		};
+
+		/*
+		 * Type-C only, sink, no PD for the first gate: BC1.2 through
+		 * the MT6375 charger gives 5 V charging without negotiating a
+		 * high-voltage contract. 9 V PD may be added after the
+		 * thermal and current limits are validated on the phone.
+		 */
+		tcpc {
+			compatible = "mediatek,mt6375-tcpc";
+			interrupts = <MT6375_PD_EVT>;
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				power-role = "sink";
+				data-role = "device";
+				try-power-role = "sink";
+				typec-power-opmode = "default";
+				pd-disable;
+			};
+		};
+	};
+};
+
+&i2c9 {
+	status = "okay";
+
+	/*
+	 * Active oulu gauge (stock DTBO disables the MT6375 one).
+	 * The NFG1000 register map is not public; the driver only reads
+	 * MT6375 ADC channels and does not perform I2C transfers.
+	 * NTC: 100 kOhm battery pack thermistor from the stock oulu-ntc
+	 * table, pulled up with 24 kOhm to the 1.84 V reference
+	 * (uirbat_pull_up_r_full = <24000>, rbat-pull-up-volt = <1840>).
+	 * The lookup table is sampled every 5 degC from the stock table
+	 * for mt6363_thermistor4; verify the pack NTC curve on hardware.
+	 */
+	nfg1000: fuel-gauge@55 {
+		compatible = "HXZY,nfg1000";
+		reg = <0x55>;
+		status = "disabled";
+		io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+			      <&mt6375_adc MT6375_ADC_VBAT>;
+		io-channel-names = "bat_temp", "vbat";
+		monitored-battery = <&battery>;
+		pullup-uv = <1840000>;
+		pullup-ohm = <24000>;
+		#thermal-sensor-cells = <0>;
+		temperature-lookup-table =
+			<(-40000) 4397119>,
+			<(-35000) 3088599>,
+			<(-30000) 2197225>,
+			<(-25000) 1581881>,
+			<(-20000) 1151037>,
+			<(-15000) 846579>,
+			<(-10000) 628988>,
+			<(-5000) 471632>,
+			<0 357012>,
+			<5000 272500>,
+			<10000 209710>,
+			<15000 162651>,
+			<20000 127080>,
+			<25000 100000>,
+			<30000 79222>,
+			<35000 63167>,
+			<40000 50677>,
+			<45000 40904>,
+			<50000 33195>,
+			<55000 27091>,
+			<60000 22224>,
+			<65000 18322>,
+			<70000 15184>,
+			<75000 12635>,
+			<80000 10565>,
+			<85000 8872>,
+			<90000 7481>,
+			<95000 6337>,
+			<100000 5384>,
+			<105000 4594>,
+			<110000 3934>,
+			<115000 3380>,
+			<120000 2916>,
+			<125000 2522>;
+	};
+
+	/*
+	 * Fast-charge and wireless parts: no public register map or GPL
+	 * source found. Skeleton drivers refuse to probe; nodes stay off.
+	 */
+	sc_wls_charger@60 {
+		compatible = "sc9624-wls-chg";
+		reg = <0x60>;
+		wireless-fw-name = "sc9624.bin";
+		status = "disabled";
+	};
+
+	nu2115_master@6e {
+		compatible = "ti,nu2115-master";
+		reg = <0x6e>;
+		status = "disabled";
+	};
+
+	nu2115_slave@6f {
+		compatible = "ti,nu2115-slave";
+		reg = <0x6f>;
+		status = "disabled";
+	};
+
+	sc8541d_master@61 {
+		compatible = "southchip,sc8541d-master";
+		reg = <0x61>;
+		charger-name = "primary_dvchg";
+		status = "disabled";
+	};
+
+	sc8541d_slave@63 {
+		compatible = "southchip,sc8541d-slave";
+		reg = <0x63>;
+		charger-name = "secondary_dvchg";
+		status = "disabled";
+	};
+};
+
+/ {
+	/*
+	 * OCV/capacity table sampled every 5% from the stock MT6878
+	 * battery0-profile-t1 (25 degC) curve; full capacity 3022 mAh.
+	 * Charging is capped well below stock fast-charge limits until
+	 * validated on oulu: 500 mA input/charge, 4.35 V CV, 150 mA EoC.
+	 * Temperature zones follow the stock policy: stop outside 0..55 C,
+	 * reduced 300 mA outside the 10..45 C alert range.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <3022000>;
+		voltage-max-design-microvolt = <4500000>;
+		voltage-min-design-microvolt = <3400000>;
+		constant-charge-current-max-microamp = <500000>;
+		constant-charge-voltage-max-microvolt = <4350000>;
+		charge-term-current-microamp = <150000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4322000 100>, <4258900 95>,
+			<4200100 90>, <4146300 85>, <4093200 80>,
+			<4048900 75>, <3994200 70>, <3961100 65>,
+			<3908700 60>, <3864100 55>, <3843300 50>,
+			<3821000 45>, <3802700 40>, <3790600 35>,
+			<3775900 30>, <3756600 25>, <3739600 20>,
+			<3711600 15>, <3691300 10>, <3622400 5>,
+			<2803000 0>;
+		operating-range-celsius = <0 55>;
+		alert-celsius = <10 45>;
+		alert-low-temp-charge-current-microamp = <300000>;
+		alert-low-temp-charge-voltage-microvolt = <4350000>;
+		alert-high-temp-charge-current-microamp = <300000>;
+		alert-high-temp-charge-voltage-microvolt = <4100000>;
+	};
+};
+
+&thermal_zones {
+	battery-thermal {
+		polling-delay = <5000>;
+		polling-delay-passive = <0>;
+		thermal-sensors = <&nfg1000>;
+
+		trips {
+			battery_trip_hot: battery-trip-hot {
+				temperature = <55000>;
+				hysteresis = <3000>;
+				type = "hot";
+			};
+
+			battery_trip_crit: battery-trip-crit {
+				temperature = <60000>;
+				hysteresis = <1000>;
+				type = "critical";
+			};
+		};
+	};
+};

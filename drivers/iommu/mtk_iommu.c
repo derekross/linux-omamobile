@@ -60,6 +60,8 @@
 #define F_MMU_WR_THROT_DIS_MASK			(BIT(5) | BIT(21))
 
 #define REG_MMU_CTRL_REG			0x110
+#define F_MMU_MON_EN				BIT(1)
+#define F_MMU_SYNC_INVLDT_EN			BIT(3)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR		(2 << 4)
 #define F_MMU_PREFETCH_RT_REPLACE_MOD		BIT(4)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173	(2 << 5)
@@ -156,6 +158,10 @@
  * table on request, so every map/unmap must be followed by a sync call.
  */
 #define HYP_MMU_TYPE2			BIT(22)
+/* APU M4U needs explicit CPE_DONE polling after full TLB invalidation */
+#define TLB_SYNC_EN			BIT(23)
+/* Port IDs carry the IOVA domain in bits [19:16] instead of a LARB mask */
+#define GET_DOM_ID_LEGACY		BIT(24)
 
 #define MTK_SIP_HYPMMU_TYPE2_ENABLED	0xbb00ffa4
 #define MTK_SIP_HYPMMU_TYPE2_INV	0xbb00ffa7
@@ -180,6 +186,10 @@
 							MTK_IOMMU_TYPE_MASK)
 
 #define MTK_INVALID_LARBID		MTK_LARB_NR_MAX
+
+/* Vendor/stock port-ID encoding: tab[21:20] | dom[19:16] | larb[10:5] | port[4:0] */
+#define MTK_M4U_TO_DOM(id)		(((id) >> 16) & 0xf)
+#define MTK_M4U_TO_TAB(id)		(((id) >> 20) & 0x3)
 
 #define MTK_LARB_COM_MAX	8
 #define MTK_LARB_SUBCOM_MAX	8
@@ -423,11 +433,22 @@ static void mtk_iommu_tlb_flush_all(struct mtk_iommu_data *data)
 	struct mtk_iommu_bank_data *bank = &data->bank[0];
 	void __iomem *base = bank->base;
 	unsigned long flags;
+	u32 tmp;
+	int ret;
 
 	spin_lock_irqsave(&bank->tlb_lock, flags);
 	writel_relaxed(F_INVLD_EN1 | F_INVLD_EN0, base + data->plat_data->inv_sel_reg);
 	writel_relaxed(F_ALL_INVLD, base + REG_MMU_INVALIDATE);
 	wmb(); /* Make sure the tlb flush all done */
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN) &&
+	    (readl_relaxed(base + REG_MMU_CTRL_REG) & F_MMU_SYNC_INVLDT_EN)) {
+		ret = readl_poll_timeout_atomic(base + REG_MMU_CPE_DONE,
+						tmp, tmp != 0, 10, 1000);
+		if (ret)
+			dev_warn_ratelimited(data->dev,
+					     "TLB flush all timed out\n");
+		writel_relaxed(0, base + REG_MMU_CPE_DONE);
+	}
 	spin_unlock_irqrestore(&bank->tlb_lock, flags);
 }
 
@@ -599,6 +620,23 @@ static int mtk_iommu_get_iova_region_id(struct device *dev,
 	unsigned int portidmsk = 0, larbid;
 	const u32 *rgn_larb_msk;
 	int i;
+
+	if (MTK_IOMMU_HAS_FLAG(plat_data, GET_DOM_ID_LEGACY)) {
+		unsigned int domid;
+
+		if (!fwspec || !fwspec->num_ids) {
+			dev_err(dev, "missing IOMMU port ID for legacy domain\n");
+			return -EINVAL;
+		}
+		domid = MTK_M4U_TO_DOM(fwspec->ids[0]);
+		if (domid >= plat_data->iova_region_nr) {
+			dev_err(dev,
+				"invalid legacy IOMMU domain %u (regions %u)\n",
+				domid, plat_data->iova_region_nr);
+			return -EINVAL;
+		}
+		return domid;
+	}
 
 	if (plat_data->iova_region_nr == 1)
 		return 0;
@@ -1151,7 +1189,7 @@ static void mtk_iommu_get_resv_regions(struct device *dev,
 		resv = data->plat_data->iova_region + i;
 
 		/* Only reserve when the region is inside the current domain */
-		if (resv->iova_base <= curdom->iova_base ||
+		if (resv->iova_base < curdom->iova_base ||
 		    resv->iova_base + resv->size >= curdom->iova_base + curdom->size)
 			continue;
 
@@ -1213,7 +1251,10 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 			 F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173;
 	} else {
 		regval = readl_relaxed(bank0->base + REG_MMU_CTRL_REG);
-		regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN))
+			regval |= F_MMU_SYNC_INVLDT_EN | F_MMU_MON_EN;
+		else
+			regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
 	}
 	writel_relaxed(regval, bank0->base + REG_MMU_CTRL_REG);
 
@@ -1845,23 +1886,34 @@ static const struct mtk_iommu_plat_data mt6878_data = {
 };
 
 /*
- * MT6878 APU M4U: only the firmware code/data aperture (1 GB .. 4 GB) the APU
- * microprocessor boots from is used. Hypervisor owned like the display one,
- * with its own table.
+ * MT6878 APU M4U IOVA regions (vendor multi-domain model, bank0 normal):
+ *  0 APU_DATA    16GB data aperture
+ *  1 APU_SECURE  512MB ATF reserved rows / secure mblock (same base as DATA)
+ *  2 APU_CODE    1GB..4GB RV33/MDLA code and descriptors
+ *  3 LK_RESV     ATF reserved rows 0..3
+ *  4 APU_INVALID 512MB hole (must not be allocated)
+ * Banks 1..4 are protected/secure banks owned by TF-A and are not handled
+ * by this single-bank driver. GET_DOM_ID_LEGACY decodes the domain from the
+ * stock port-ID encoding (dom bits [19:16]) so stock IDs 0x100540/0x120541
+ * map to APU_DATA/APU_CODE without a LARB mask table.
  */
-static const struct mtk_iommu_iova_region mt6878_apu_code[] = {
-	{ .iova_base = SZ_1G,	.size = 0xc0000000ULL - SZ_8M },
+static const struct mtk_iommu_iova_region mt6878_multi_dom_apu[] = {
+	{ .iova_base = SZ_4K,		.size = (SZ_4G * 4ULL - SZ_4K) }, /* 0 APU_DATA */
+	{ .iova_base = SZ_4K,		.size = (SZ_512M - SZ_4K) },     /* 1 APU_SECURE */
+	{ .iova_base = SZ_1G,		.size = (SZ_1G * 3ULL) },        /* 2 APU_CODE */
+	{ .iova_base = 0x106000000ULL,	.size = SZ_32M },                /* 3 LK_RESV */
+	{ .iova_base = SZ_512M,		.size = SZ_512M },               /* 4 APU_INVALID */
 };
 
 static const struct mtk_iommu_plat_data mt6878_data_apu = {
 	.m4u_plat       = M4U_MT6878,
-	.flags          = IOVA_34_EN | MTK_IOMMU_TYPE_APU | PGTABLE_PA_35_EN |
-			  HYP_MMU_TYPE2,
+	.flags          = TLB_SYNC_EN | MTK_IOMMU_TYPE_APU | PGTABLE_PA_35_EN |
+			  IOVA_34_EN | HYP_MMU_TYPE2 | GET_DOM_ID_LEGACY,
 	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
 	.banks_num      = 1,
 	.banks_enable   = {true},
-	.iova_region    = mt6878_apu_code,
-	.iova_region_nr = ARRAY_SIZE(mt6878_apu_code),
+	.iova_region    = mt6878_multi_dom_apu,
+	.iova_region_nr = ARRAY_SIZE(mt6878_multi_dom_apu),
 	.hyp_tab_id     = 1,
 	.sec_type       = 1,
 	.larbid_remap   = {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}},

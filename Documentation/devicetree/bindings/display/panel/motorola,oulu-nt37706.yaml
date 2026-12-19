@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/motorola,oulu-nt37706.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: CSOT/Tianma NT37706 1220x2712 AMOLED DSI video mode panel
+
+maintainers:
+  - Omamobile maintainers <maintainers@omamobile.org>
+
+description:
+  CSOT or Tianma NT37706 6.67 inch 1220x2712 AMOLED panel used on the
+  Motorola Edge 2025 (oulu). The panel is driven in 4-lane D-PHY video mode
+  at 120 Hz with 10 bpc DSC 1.1 (2 slices of 610x12, 8 bpp).
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    enum:
+      - csot,nt37706,vdo,667
+      - tianma,nt37706,vdo,667
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel
+
+  vio-supply:
+    description: 1.8 V I/O supply (GPIO188 enable on oulu)
+
+  dvdd-supply:
+    description: Positive analog supply (GPIO28 enable on oulu)
+
+  vci-supply:
+    description: Panel core supply (GPIO185 enable on oulu)
+
+  reset-gpios:
+    description: Active-high LCM reset (GPIO90 on oulu)
+
+  panel-version:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Panel revision programmed by the bootloader or board (1-4, default 3).
+      Selects the vendor register init variant.
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - vio-supply
+  - dvdd-supply
+  - vci-supply
+  - reset-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi0 {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "csot,nt37706,vdo,667";
+            reg = <0>;
+
+            vio-supply = <&panel_vio>;
+            dvdd-supply = <&panel_dvdd>;
+            vci-supply = <&panel_vci>;
+            reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...

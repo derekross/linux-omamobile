@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * Copyright (c) 2023 MediaTek Inc.
- * Author: Chuan-wen Chen <chuan-wen.chen@mediatek.com>
- *
- * MT6878 display mux/gate clocks. Adapted from the Motorola GPL
- * kernel-kernel_device_modules-6.1 clk-mt6878-mmsys.c (tag
- * MMI-W1V35.63-38-4-1-2) to mainline clk-mtk helpers. The GCE
- * mminfra_config gates are left to the hardware-voter clock driver.
- */
+//
+// Copyright (c) 2026 MediaTek Inc.
+// Copyright (c) 2026 Jan Benedikt <karagos01@gmail.com>
 
 #include <linux/clk-provider.h>
-#include <linux/module.h>
-#include <linux/of_device.h>
 #include <linux/platform_device.h>
 
-#include <dt-bindings/clock/mediatek,mt6878-clock.h>
-
-#include "clk-gate.h"
 #include "clk-mtk.h"
+#include "clk-gate.h"
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
 
 static const struct mtk_gate_regs mm0_cg_regs = {
 	.set_ofs = 0x104,
@@ -31,13 +23,11 @@ static const struct mtk_gate_regs mm1_cg_regs = {
 	.sta_ofs = 0x110,
 };
 
-#define GATE_MM0(_id, _name, _parent, _shift)			\
-	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift,	\
-		 &mtk_clk_gate_ops_setclr)
+#define GATE_MM0(_id, _name, _parent, _shift)	\
+	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
 
-#define GATE_MM1(_id, _name, _parent, _shift)			\
-	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift,	\
-		 &mtk_clk_gate_ops_setclr)
+#define GATE_MM1(_id, _name, _parent, _shift)	\
+	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
 
 static const struct mtk_gate mm_clks[] = {
 	/* MM0 */
@@ -84,25 +74,21 @@ static const struct mtk_clk_desc mm_desc = {
 	.num_clks = ARRAY_SIZE(mm_clks),
 };
 
-static const struct of_device_id of_match_clk_mt6878_mmsys[] = {
-	{
-		.compatible = "mediatek,mt6878-mmsys0",
-		.data = &mm_desc,
-	}, {
-		/* sentinel */
-	}
+static const struct platform_device_id clk_mt6878_mm_id_table[] = {
+	{ .name = "clk-mt6878-mm", .driver_data = (kernel_ulong_t)&mm_desc },
+	{ /* sentinel */ }
 };
-MODULE_DEVICE_TABLE(of, of_match_clk_mt6878_mmsys);
+MODULE_DEVICE_TABLE(platform, clk_mt6878_mm_id_table);
 
-static struct platform_driver clk_mt6878_mmsys_drv = {
-	.probe = mtk_clk_simple_probe,
-	.remove = mtk_clk_simple_remove,
+static struct platform_driver clk_mt6878_mm_drv = {
+	.probe = mtk_clk_pdev_probe,
+	.remove = mtk_clk_pdev_remove,
 	.driver = {
-		.name = "clk-mt6878-mmsys",
-		.of_match_table = of_match_clk_mt6878_mmsys,
+		.name = "clk-mt6878-mm",
 	},
+	.id_table = clk_mt6878_mm_id_table,
 };
-module_platform_driver(clk_mt6878_mmsys_drv);
+module_platform_driver(clk_mt6878_mm_drv);
 
-MODULE_DESCRIPTION("MediaTek MT6878 MMSYS clocks driver");
+MODULE_DESCRIPTION("MediaTek MT6878 MultiMedia clocks driver");
 MODULE_LICENSE("GPL");

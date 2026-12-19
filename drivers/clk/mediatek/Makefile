@@ -181,6 +181,6 @@ obj-$(CONFIG_COMMON_CLK_MT8516_AUDSYS) += clk-mt8516-aud.o
 obj-$(CONFIG_COMMON_CLK_MT6878_VCODEC) += clk-mt6878-vcodec.o
 obj-$(CONFIG_COMMON_CLK_MT6878_MDPSYS) += clk-mt6878-mdpsys.o
 obj-$(CONFIG_COMMON_CLK_MT6878_CCU) += clk-mt6878-ccu.o
-obj-$(CONFIG_COMMON_CLK_MT6878_MMSYS) += clk-mt6878-mmsys.o
+obj-$(CONFIG_COMMON_CLK_MT6878_MMSYS) += clk-mt6878-mm.o
 obj-$(CONFIG_COMMON_CLK_MT6685_CLKBUF) += clk-mt6685-clkbuf.o
 obj-$(CONFIG_COMMON_CLK_MT6685_AUDCLK) += clk-mt6685-audclk.o

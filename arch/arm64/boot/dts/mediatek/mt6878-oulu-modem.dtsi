@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Moto Edge 2025 (oulu, MT6878) modem / CCCI foundation
+ *
+ * Facts from the Motorola GPL release tag MMI-V2VDS35.63-38-4-1-2
+ * (arch/arm64/boot/dts/mediatek/mt6878.dts) and the MT6878 mainline CCCI
+ * port (karagos01/linux plinius, GPL-2.0-only). The oulu modem is loaded
+ * and certificate-checked by the stock bootloader from modem_a
+ * (md1rom/md1dsp/md1drdi); Linux must never write modem_a/b, mcf_ota_a/b,
+ * nvram, nvcfg, nvdata, md_sec, persist, prodpersist or protect1/2.
+ *
+ * The bootloader appends the AP/MD shared-memory and tag carveouts to
+ * /reserved-memory as mblock nodes with the compatibles
+ * "mediatek,ccci_tag_mem", "mediatek,ap_md_nc_smem",
+ * "mediatek,ap_md_c_smem" and "mediatek,md_mem_usage". Their addresses are
+ * allocated at boot (they differ with the DRAM size: the stock oulu LK
+ * carries both a below-4-GiB and a high-DRAM layout table), so they are
+ * intentionally not hardcoded here; the driver finds them by compatible
+ * or uses memory-region phandles if a board provides them.
+ *
+ * Disabled by default: enable only through a bring-up overlay after the
+ * core clocks, PMIC rails, storage guard and backups are verified. The
+ * driver takes the modem power domain, topckgen and SPM registers directly
+ * (the bootloader leaves them programmed); reconcile with the scpsys/clock
+ * drivers when those land.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&soc {
+	modem@10209000 {
+		compatible = "mediatek,mt6878-ccci";
+		reg = <0x0 0x10209000 0x1000>,	/* AP CCIF0 */
+		      <0x0 0x1020a000 0x1000>,	/* MD CCIF0 */
+		      <0x0 0x1020e000 0x1000>,	/* INFRACFG */
+		      <0x0 0x1c001000 0x1000>,	/* SPM MD power controls */
+		      <0x0 0x10000000 0x1000>,	/* TOPCKGEN MD clock mode */
+		      <0x0 0x10001000 0x1000>,	/* INFRACFG AO bus protection */
+		      <0x0 0x10270000 0x1000>,	/* NEMICFG bus protection */
+		      <0x0 0x10014000 0x1000>,	/* DPMAIF AO */
+		      <0x0 0x1022d000 0x1000>;	/* DPMAIF PD */
+		reg-names = "ap-ccif", "md-ccif", "infracfg", "spm", "topckgen",
+			    "infracfg-ao", "nemicfg", "dpmaif-ao", "dpmaif-pd";
+		interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "ccif", "ccif-ex", "dpmaif";
+		/*
+		 * Note: the stock DT also has the MD watchdog (GIC_SPI 491)
+		 * and the second DPMAIF queue (GIC_SPI 259); the foundation
+		 * driver does not use them yet.
+		 */
+		status = "disabled";
+	};
+};

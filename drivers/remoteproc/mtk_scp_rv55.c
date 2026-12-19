@@ -1484,16 +1484,6 @@ static irqreturn_t scp_mbox_isr(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t scp_ipc_isr(int irq, void *data)
-{
-	struct mt6878_scp *scp = data;
-
-	/* IPC doorbells are not wired to a decoder yet; mask on first fire. */
-	disable_irq_nosync(irq);
-	dev_info(scp->dev, "SCP IPC doorbell IRQ %d (masked)\n", irq);
-	return IRQ_HANDLED;
-}
-
 static void mt6878_scp_report(struct work_struct *work)
 {
 	struct mt6878_scp *scp =
@@ -1529,6 +1519,15 @@ static int mt6878_scp_request_mbox(struct platform_device *pdev,
 			return dev_err_probe(dev, PTR_ERR(scp->mbox[i].base),
 					     "cannot map %s\n", name);
 
+		/*
+		 * Only mailbox 1 carries the sensorhub protocol. Mailboxes
+		 * 0/2/3/4 and the IPC doorbells belong to other SCP services
+		 * (audio/VOW, connsys, CCCI); leave their IRQs unclaimed so
+		 * those drivers can co-exist on the same staged firmware.
+		 */
+		if (i != SCP_SENSOR_MBOX)
+			continue;
+
 		irq = platform_get_irq_byname(pdev, name);
 		if (irq < 0)
 			return irq;
@@ -1536,18 +1535,6 @@ static int mt6878_scp_request_mbox(struct platform_device *pdev,
 				       dev_name(dev), &scp->mbox[i]);
 		if (ret)
 			return dev_err_probe(dev, ret, "request %s irq\n", name);
-	}
-
-	/* IPC doorbells (optional, masked on first fire) */
-	for (i = 0; i < 2; i++) {
-		snprintf(name, sizeof(name), "ipc%d", i);
-		irq = platform_get_irq_byname(pdev, name);
-		if (irq < 0)
-			continue;
-		ret = devm_request_irq(dev, irq, scp_ipc_isr, 0,
-				       dev_name(dev), scp);
-		if (ret)
-			dev_warn(dev, "cannot request %s irq: %d\n", name, ret);
 	}
 
 	return 0;

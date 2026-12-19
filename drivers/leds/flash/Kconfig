@@ -145,6 +145,20 @@ config LEDS_SGM3140
 	  This option enables support for the SGM3140 500mA Buck/Boost Charge
 	  Pump LED Driver.
 
+config LEDS_SGM37864
+	tristate "LED support for the SGM37864 flash LED driver (torch mode)"
+	depends on I2C && OF
+	depends on GPIOLIB || COMPILE_TEST
+	select REGMAP_I2C
+	help
+	  This option enables torch mode of the SGM37864 single-channel
+	  flash LED controller as an LED class device, as used for the rear
+	  flash LED of the Motorola Edge 2025 (oulu). Flash/strobe mode and
+	  thermal cooling are not implemented.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-sgm37864.
+
 config LEDS_SY7802
 	tristate "LED support for the Silergy SY7802"
 	depends on I2C && OF

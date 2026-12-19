@@ -394,6 +394,26 @@ static int mt6685_rtc_probe(struct platform_device *pdev)
 	return devm_rtc_register_device(rtc->rtc_dev);
 }
 
+static void mt6685_rtc_shutdown(struct platform_device *pdev)
+{
+	struct mt6685_rtc *rtc = platform_get_drvdata(pdev);
+	int ret;
+
+	if (system_state != SYSTEM_POWER_OFF)
+		return;
+
+	mutex_lock(&rtc->lock);
+	ret = mt6685_rtc_al_irq_set(rtc, false);
+	if (!ret)
+		ret = mt6685_rtc_write(rtc, RTC_BBPU, RTC_BBPU_KEY);
+	if (!ret)
+		ret = mt6685_rtc_write_trigger(rtc);
+	mutex_unlock(&rtc->lock);
+
+	if (ret)
+		dev_err(&pdev->dev, "Cannot clear PWREN: %d\n", ret);
+}
+
 static const struct of_device_id mt6685_rtc_of_match[] = {
 	{ .compatible = "mediatek,mt6685-rtc" },
 	{ /* sentinel */ }
@@ -406,6 +426,7 @@ static struct platform_driver mt6685_rtc_driver = {
 		.of_match_table = mt6685_rtc_of_match,
 	},
 	.probe = mt6685_rtc_probe,
+	.shutdown = mt6685_rtc_shutdown,
 };
 module_platform_driver(mt6685_rtc_driver);
 

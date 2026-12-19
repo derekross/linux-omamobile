@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/mediatek,sgm37864.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SG Micro SGM37864 flash LED driver
+
+maintainers:
+  - Robert Z <robertzas@gmail.com>
+
+description: |
+  The SGM37864 is an I2C-controlled single-channel flash LED driver with
+  a boost converter and separate flash and torch current registers. The
+  chip is held in shutdown while its HWEN pin is low and its device ID
+  register 0x0c reads 0x11. This driver only implements torch mode as an
+  LED class device.
+
+properties:
+  compatible:
+    const: mediatek,sgm37864
+
+  reg:
+    maxItems: 1
+
+  enable-gpios:
+    maxItems: 1
+    description: GPIO connected to the HWEN pin.
+
+  led:
+    type: object
+    $ref: common.yaml#
+    unevaluatedProperties: false
+
+    properties:
+      led-max-microamp:
+        description: Maximum torch current in microamperes.
+        minimum: 7330
+        maximum: 510000
+
+    required:
+      - led-max-microamp
+
+required:
+  - compatible
+  - reg
+  - enable-gpios
+  - led
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/leds/common.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        flash@63 {
+            compatible = "mediatek,sgm37864";
+            reg = <0x63>;
+            enable-gpios = <&gpio 153 GPIO_ACTIVE_HIGH>;
+
+            led {
+                function = LED_FUNCTION_TORCH;
+                color = <LED_COLOR_ID_WHITE>;
+                led-max-microamp = <100000>;
+            };
+        };
+    };

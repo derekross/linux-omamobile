@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,seninf.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 ISP7.x SENINF CSI-2 receiver
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description:
+  The SENINF block receives MIPI CSI-2 streams from the camera sensors,
+  applies the CSI PHY 3.1 D-PHY/C-PHY settings and routes frames through
+  its muxes to the CAMSV capture units. The core node has one child node
+  per CSI port, each with an endpoint to the sensor.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-seninf-core
+      - mediatek,mt6878-seninf
+
+  reg:
+    maxItems: 2
+
+  reg-names:
+    items:
+      - const: base
+      - const: ana-rx
+
+  interrupts:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 2
+
+  clocks:
+    minItems: 8
+
+  clock-names:
+    minItems: 8
+
+  assigned-clocks: true
+  assigned-clock-parents: true
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0
+
+  csi-port:
+    $ref: /schemas/types.yaml#/definitions/string
+    enum: ["0", "1", "2", "3"]
+
+  cphy-settle-delay-dt:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  dphy-settle-delay-dt:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  settle-delay-ck:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  hs-trail-parameter:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    items:
+      - const: rg_csi
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: true
+
+examples:
+  - |
+    seninf@1a00e000 {
+        compatible = "mediatek,mt6878-seninf-core";
+        reg = <0x1a00e000 0x18000>, <0x11c80000 0x30000>;
+        reg-names = "base", "ana-rx";
+        interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH>;
+
+        seninf-csi-port-0 {
+            compatible = "mediatek,mt6878-seninf";
+            csi-port = "0";
+            dphy-settle-delay-dt = <17>;
+        };
+    };

@@ -348,6 +348,9 @@
 		dvdd-supply = <&cam_rm_dvdd_ldo>;
 		afvdd-supply = <&cam_rm_afdd_ldo>;
 		firmware-name = "omamobile/camera/imx896-main.bin";
+		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		orientation = <1>;
+		rotation = <90>;
 		status = "disabled";
 
 		port {
@@ -373,6 +376,9 @@
 		dvdd-supply = <&cam_f_dvdd_ldo>;
 		avdd-supply = <&cam_f_avdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
+		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: front, 270 degrees */
+		orientation = <0>;
+		rotation = <270>;
 		status = "disabled";
 
 		port {
@@ -398,6 +404,9 @@
 		avdd-supply = <&cam_rw_avdd_ldo>;
 		dvdd-supply = <&cam_rw_dvdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
+		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		orientation = <1>;
+		rotation = <90>;
 		status = "disabled";
 
 		port {
@@ -423,6 +432,9 @@
 		avdd-supply = <&cam_rt_avdd_ldo>;
 		dvdd-supply = <&cam_rt_dvdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
+		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		orientation = <1>;
+		rotation = <90>;
 		status = "disabled";
 
 		port {

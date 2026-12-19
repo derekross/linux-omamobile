@@ -92,6 +92,13 @@ static const char *drm_sched_fence_get_driver_name(struct dma_fence *fence)
 static const char *drm_sched_fence_get_timeline_name(struct dma_fence *f)
 {
 	struct drm_sched_fence *fence = to_drm_sched_fence(f);
+
+	/*
+	 * A signaled fence can outlive its scheduler (Panthor frees one with
+	 * each group), and sync_file's FENCE_INFO still asks for the name.
+	 */
+	if (dma_fence_test_signaled_flag(f))
+		return "signaled-timeline";
 	return (const char *)fence->sched->name;
 }
 

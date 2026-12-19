@@ -69,7 +69,7 @@ struct pmif_bus {
 };
 
 struct pmif {
-	struct pmif_bus bus[PMIF_MAX_BUSES];
+	struct pmif_bus *bus[PMIF_MAX_BUSES];
 	struct ch_reg	chan;
 	const struct pmif_data *data;
 };
@@ -493,7 +493,7 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 
 		while (val) {
 			u8 bit = __ffs(val);
-			u8 bank = bit / 7;
+			u8 bank = bit / 8;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
 
 			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
@@ -630,6 +630,13 @@ static const struct pmif_data mt6873_pmif_arb = {
 	.soc_chan = 2,
 };
 
+static const struct pmif_data mt6878_pmif_arb = {
+	.regs = mt8195_regs,
+	.spmimst_regs = mt8195_spmi_regs,
+	.soc_chan = 2,
+	.spmi_ver = 2,
+};
+
 static const struct pmif_data mt8195_pmif_arb = {
 	.regs = mt8195_regs,
 	.spmimst_regs = mt8195_spmi_regs,
@@ -657,7 +664,17 @@ static int mtk_spmi_irq_init(struct device_node *node,
 		return 0;
 	}
 
+	/*
+	 * MT6878 nodes name the SPMI slave interrupt "rcs_irq" (from the
+	 * downstream DTS) or "rcs"; older bindings use a single unnamed
+	 * interrupt. Only the RCS interrupt is used by this driver: the
+	 * optional PMIF and NACK interrupts are left unrequested.
+	 */
 	pbus->irq = of_irq_get_byname(node, "rcs");
+	if (pbus->irq == -ENOENT)
+		pbus->irq = of_irq_get_byname(node, "rcs_irq");
+	if (pbus->irq == -ENOENT)
+		pbus->irq = of_irq_get(node, 0);
 	if (pbus->irq <= 0)
 		return pbus->irq ? : -ENXIO;
 
@@ -685,9 +702,10 @@ static void mtk_spmi_irq_remove(struct pmif_bus *pbus)
 static int mtk_spmi_bus_probe(struct platform_device *pdev,
 			      struct device_node *node,
 			      const struct pmif_data *pdata,
-			      struct pmif_bus *pbus)
+			      struct pmif_bus **bus)
 {
 	struct spmi_controller *ctrl;
+	struct pmif_bus *pbus;
 	int err, idx, bus_id, i;
 
 	if (pdata->num_spmi_buses > 1)
@@ -722,19 +740,27 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
 	if (IS_ERR(pbus->spmimst_base))
 		return PTR_ERR(pbus->spmimst_base);
 
-	pbus->nclks = ARRAY_SIZE(pmif_clock_names);
-	for (i = 0; i < pbus->nclks; i++) {
-		pbus->clks[i].id = pmif_clock_names[i];
-		pbus->clks[i].clk = of_clk_get_by_name(node, pbus->clks[i].id);
-		if (IS_ERR(pbus->clks[i].clk))
-			return dev_err_probe(&pdev->dev, PTR_ERR(pbus->clks[i].clk),
-					     "Failed to get clocks\n");
-	}
+	/*
+	 * Clocks are optional: the MT6878 downstream DTS leaves the PMIF
+	 * clocks ungated by the bootloader and describes no clocks at all.
+	 * When clocks are described, require the full standard set.
+	 */
+	pbus->nclks = 0;
+	if (of_property_count_strings(node, "clock-names") > 0) {
+		pbus->nclks = ARRAY_SIZE(pmif_clock_names);
+		for (i = 0; i < pbus->nclks; i++) {
+			pbus->clks[i].id = pmif_clock_names[i];
+			pbus->clks[i].clk = of_clk_get_by_name(node, pbus->clks[i].id);
+			if (IS_ERR(pbus->clks[i].clk))
+				return dev_err_probe(&pdev->dev, PTR_ERR(pbus->clks[i].clk),
+						     "Failed to get clocks\n");
+		}
 
-	err = clk_bulk_prepare_enable(pbus->nclks, pbus->clks);
-	if (err) {
-		dev_err_probe(&pdev->dev, err, "Failed to enable clocks\n");
-		goto err_put_clks;
+		err = clk_bulk_prepare_enable(pbus->nclks, pbus->clks);
+		if (err) {
+			dev_err_probe(&pdev->dev, err, "Failed to enable clocks\n");
+			goto err_put_clks;
+		}
 	}
 
 	err = mtk_spmi_irq_init(node, pdata, pbus);
@@ -758,15 +784,41 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
 	if (pbus->dom)
 		irq_set_chained_handler_and_data(pbus->irq, mtk_spmi_handle_chained_irq, pbus);
 
+	*bus = pbus;
 	return 0;
 
 err_remove_irq:
 	mtk_spmi_irq_remove(pbus);
 err_disable_clks:
-	clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);
+	if (pbus->nclks)
+		clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);
 err_put_clks:
-	clk_bulk_put(pbus->nclks, pbus->clks);
+	if (pbus->nclks)
+		clk_bulk_put(pbus->nclks, pbus->clks);
 	return err;
+}
+
+static void mtk_spmi_remove_buses(struct pmif *arb)
+{
+	int i;
+
+	for (i = PMIF_MAX_BUSES - 1; i >= 0; i--) {
+		struct pmif_bus *pbus = arb->bus[i];
+
+		if (!pbus)
+			continue;
+
+		if (pbus->dom)
+			irq_set_chained_handler_and_data(pbus->irq, NULL, NULL);
+		spmi_controller_remove(pbus->ctrl);
+		if (pbus->dom)
+			irq_domain_remove(pbus->dom);
+		if (pbus->nclks) {
+			clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);
+			clk_bulk_put(pbus->nclks, pbus->clks);
+		}
+		arb->bus[i] = NULL;
+	}
 }
 
 static int mtk_spmi_probe(struct platform_device *pdev)
@@ -789,6 +841,18 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, arb);
 
+	/*
+	 * Child SPMI devices are probed synchronously by
+	 * spmi_controller_add(), so the channel offsets have to be ready
+	 * before the bus is registered.
+	 */
+	chan_offset = PMIF_CHAN_OFFSET * arb->data->soc_chan;
+	arb->chan.ch_sta = PMIF_SWINF_0_STA + chan_offset;
+	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + chan_offset;
+	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + chan_offset;
+	arb->chan.ch_send = PMIF_SWINF_0_ACC + chan_offset;
+	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + chan_offset;
+
 	if (!arb->data->num_spmi_buses) {
 		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
 		if (ret)
@@ -798,46 +862,40 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 			if (!of_node_name_eq(child, "spmi"))
 				continue;
 
+			if (cur_bus >= PMIF_MAX_BUSES) {
+				ret = -EINVAL;
+				goto err_remove_buses;
+			}
+
 			ret = mtk_spmi_bus_probe(pdev, child, arb->data,
 						 &arb->bus[cur_bus]);
 			if (ret)
-				return ret;
+				goto err_remove_buses;
 			cur_bus++;
 		}
 	}
 
-	chan_offset = PMIF_CHAN_OFFSET * arb->data->soc_chan;
-	arb->chan.ch_sta = PMIF_SWINF_0_STA + chan_offset;
-	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + chan_offset;
-	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + chan_offset;
-	arb->chan.ch_send = PMIF_SWINF_0_ACC + chan_offset;
-	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + chan_offset;
-
 	return 0;
+
+err_remove_buses:
+	mtk_spmi_remove_buses(arb);
+	return ret;
 }
 
 static void mtk_spmi_remove(struct platform_device *pdev)
 {
 	struct pmif *arb = platform_get_drvdata(pdev);
-	int i;
 
-	for (i = 0; i < PMIF_MAX_BUSES; i++) {
-		struct pmif_bus *pbus = &arb->bus[i];
-
-		if (!pbus->ctrl)
-			continue;
-
-		mtk_spmi_irq_remove(pbus);
-		spmi_controller_remove(pbus->ctrl);
-		clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);
-		clk_bulk_put(pbus->nclks, pbus->clks);
-	}
+	mtk_spmi_remove_buses(arb);
 }
 
 static const struct of_device_id mtk_spmi_match_table[] = {
 	{
 		.compatible = "mediatek,mt6873-spmi",
 		.data = &mt6873_pmif_arb,
+	}, {
+		.compatible = "mediatek,mt6878-spmi",
+		.data = &mt6878_pmif_arb,
 	}, {
 		.compatible = "mediatek,mt8195-spmi",
 		.data = &mt8195_pmif_arb,

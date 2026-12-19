@@ -8,6 +8,7 @@
 #include "msm8953.dtsi"
 #include "pm8953.dtsi"
 #include "pmi8950.dtsi"
+#include <dt-bindings/input/qcom,spmi-haptics.h>
 #include <dt-bindings/leds/common.h>
 
 /delete-node/ &adsp_fw_mem;
@@ -181,6 +182,17 @@
 	qcom,num-strings = <2>;
 	qcom,external-pfet;
 	qcom,cabc;
+
+	status = "okay";
+};
+
+&pmi8950_haptics {
+	qcom,play-mode = <HAP_PLAY_DIRECT>;
+	qcom,actuator-type = <HAP_TYPE_ERM>;
+	qcom,vmax-microvolt = <3000000>;
+	qcom,wave-play-rate-us = <4165>;
+	qcom,wave-shape = <HAP_WAVE_SQUARE>;
+	qcom,brake-pattern = [03 03 00 00];
 
 	status = "okay";
 };

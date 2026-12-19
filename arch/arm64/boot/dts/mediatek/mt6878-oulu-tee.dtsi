@@ -28,13 +28,16 @@
 / {
 	/*
 	 * Kinibi scheduling interrupt is GIC_SPI 112 (Linux IRQ 144 =
-	 * 32 + 112 in the stock DTS).
+	 * 32 + 112 in the stock DTS).  Disabled by default: enable it with a
+	 * bring-up overlay only after the core kernel is stable, because the
+	 * FF-A probe talks to the secure world that stock LK/GZ started.
 	 */
 	mobicore: mobicore {
 		compatible = "trustonic,mobicore";
 		trustonic,real-drv = <1>;
 		interrupt-parent = <&gic>;
 		interrupts = <GIC_SPI 112 IRQ_TYPE_EDGE_RISING 0>;
+		status = "disabled";
 	};
 
 	/*

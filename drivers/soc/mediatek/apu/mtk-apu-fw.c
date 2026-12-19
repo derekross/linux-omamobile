@@ -12,6 +12,8 @@
 #include <linux/firmware.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 
@@ -129,4 +131,55 @@ void mtk_apu_fw_release(struct mtk_apu_dev *apu)
 	apu->fw.segments = 0;
 	apu->fw.size = 0;
 	apu->fw.magic = 0;
+}
+
+/*
+ * LK adds the APU mblock reserved-memory nodes at boot fixup time:
+ *   compatible = "mediatek,apu_apusys-rv_secure"
+ *   compatible = "mediatek,apu_apusys-rv_aee-coredump"
+ * The vendor probe (apu_rproc.c) requires the coredump node and, in the
+ * non-secure boot path only, the secure code node. Record what is present so
+ * the validation interface and debugfs can show the LK handoff, without
+ * mapping or modifying those pages.
+ */
+int mtk_apu_fw_parse_mblocks(struct mtk_apu_dev *apu)
+{
+	struct device_node *np;
+	u64 start, size;
+	int ret = 0;
+
+	np = of_find_compatible_node(NULL, NULL,
+				     "mediatek,apu_apusys-rv_secure");
+	if (np) {
+		if (!of_property_read_u64_index(np, "reg", 0, &start) &&
+		    !of_property_read_u64_index(np, "reg", 1, &size)) {
+			apu->has_sec_mblk = true;
+			apu->sec_mblk_start = start;
+			apu->sec_mblk_size = size;
+			dev_info(apu->dev,
+				 "LK mblock secure: 0x%llx+0x%llx\n",
+				 start, size);
+		}
+		of_node_put(np);
+	}
+
+	np = of_find_compatible_node(NULL, NULL,
+				     "mediatek,apu_apusys-rv_aee-coredump");
+	if (np) {
+		if (!of_property_read_u64_index(np, "reg", 0, &start) &&
+		    !of_property_read_u64_index(np, "reg", 1, &size)) {
+			apu->has_aee_mblk = true;
+			apu->aee_mblk_start = start;
+			apu->aee_mblk_size = size;
+			dev_info(apu->dev,
+				 "LK mblock aee-coredump: 0x%llx+0x%llx\n",
+				 start, size);
+		}
+		of_node_put(np);
+	}
+
+	if (!apu->has_aee_mblk)
+		dev_warn(apu->dev,
+			 "no mediatek,apu_apusys-rv_aee-coredump mblock in DT (LK fixup missing?)\n");
+	return ret;
 }

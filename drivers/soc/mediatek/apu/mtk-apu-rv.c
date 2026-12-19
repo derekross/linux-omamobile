@@ -44,7 +44,13 @@
 #include "mtk-apu-config.h"
 
 #define APU_BOOT_TIMEOUT_MS	10000
-#define APU_DMA_MASK		DMA_BIT_MASK(34)
+/*
+ * The RV33/MDW wire formats pass 32-bit device addresses (vendor mdw
+ * rejects addresses with upper bits in MDW_IS_HIGHADDR). Vendor APU uses a
+ * 34-bit mask because APUMMU provides 32-bit IOVAs; without APUMMU here a
+ * 32-bit coherent mask keeps both physical and future IOVA addresses legal.
+ */
+#define APU_DMA_MASK		DMA_BIT_MASK(32)
 
 static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
 {
@@ -322,6 +328,13 @@ static void mtk_apu_fill_uapi_info(struct mtk_apu_dev *apu,
 			info->rpmsg_ready |= BIT(1);
 	}
 	info->iommu_banks = apu->iommu_dev ? 4 : 0;
+	/* Reserved extension: bit0 mdw rpmsg ready, bit1 handshake done. */
+	info->reserved[0] = (READ_ONCE(apu->mdw.ready) ? BIT(0) : 0) |
+			    (READ_ONCE(apu->mdw.handshake_done) ? BIT(1) : 0);
+	info->reserved[1] = apu->mdw.rv_version;
+	info->reserved[2] = (apu->has_sec_mblk ? BIT(0) : 0) |
+			    (apu->has_aee_mblk ? BIT(1) : 0);
+	info->reserved[3] = apu->mdw.dev_mask;
 }
 
 static long mtk_apu_ioctl(struct file *file, unsigned int cmd,
@@ -333,6 +346,9 @@ static long mtk_apu_ioctl(struct file *file, unsigned int cmd,
 
 	if (!apu)
 		return -ENODEV;
+
+	if (_IOC_TYPE(cmd) == APUSYS_MAGICNO)
+		return mtk_apu_mdw_ioctl(apu, cmd, arg);
 
 	switch (cmd) {
 	case APU_IOC_GET_INFO: {
@@ -540,6 +556,19 @@ static int mtk_apu_dbg_info(struct seq_file *s, void *data)
 	seq_printf(s, "power_dev: %s iommu_dev: %s\n",
 		   apu->power_dev ? dev_name(apu->power_dev) : "none",
 		   apu->iommu_dev ? dev_name(apu->iommu_dev) : "none");
+	seq_printf(s, "mdw: ready=%s handshake=%s rv_version=%u dev_mask=0x%llx mem_mask=0x%llx\n",
+		   str_yes_no(apu->mdw.ready),
+		   str_yes_no(apu->mdw.handshake_done),
+		   apu->mdw.rv_version, apu->mdw.dev_mask,
+		   apu->mdw.mem_mask);
+	seq_printf(s, "mdw stats: tx=%u rx=%u errors=%u timeouts=%u bad=%u\n",
+		   apu->mdw.tx_count, apu->mdw.rx_count,
+		   apu->mdw.tx_errors, apu->mdw.timeouts,
+		   apu->mdw.bad_msgs);
+	seq_printf(s, "mblocks: secure=%s(0x%llx+0x%llx) aee=%s(0x%llx+0x%llx)\n",
+		   str_yes_no(apu->has_sec_mblk), apu->sec_mblk_start,
+		   apu->sec_mblk_size, str_yes_no(apu->has_aee_mblk),
+		   apu->aee_mblk_start, apu->aee_mblk_size);
 	if (!mtk_mdla_get_info(&mdla_ver, &mdla_cores, &mdla_ready))
 		seq_printf(s, "mdla: version=0x%08x cores=%u rpmsg_ready=%s\n",
 			   mdla_ver, mdla_cores, str_yes_no(mdla_ready));
@@ -788,16 +817,19 @@ static int mtk_apu_probe(struct platform_device *pdev)
 
 	ret = dma_set_mask_and_coherent(dev, APU_DMA_MASK);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to set 34-bit DMA mask\n");
+		return dev_err_probe(dev, ret, "failed to set 32-bit DMA mask\n");
+
+	mtk_apu_fw_parse_mblocks(apu);
 
 	apu->conf_buf = dma_alloc_coherent(dev, APU_CONFIG_SIZE, &apu->conf_da,
 					   GFP_KERNEL);
 	if (!apu->conf_buf)
 		return -ENOMEM;
 
+	mtk_apu_mdw_init(apu);
 	ret = mtk_apu_ipi_init(apu);
 	if (ret)
-		return ret;
+		goto err_mdw;
 
 	if (apu->wdt_irq > 0) {
 		ret = devm_request_threaded_irq(dev, apu->wdt_irq, NULL,
@@ -848,6 +880,8 @@ static int mtk_apu_probe(struct platform_device *pdev)
 
 err_ipi:
 	mtk_apu_ipi_remove(apu);
+err_mdw:
+	mtk_apu_mdw_remove(apu);
 	dma_free_coherent(dev, APU_CONFIG_SIZE, apu->conf_buf, apu->conf_da);
 	return ret;
 }
@@ -862,6 +896,7 @@ static void mtk_apu_remove(struct platform_device *pdev)
 	mtk_apu_fw_release(apu);
 	debugfs_remove_recursive(apu->dbg_root);
 	misc_deregister(&apu->misc);
+	mtk_apu_mdw_remove(apu);
 	mtk_apu_ipi_remove(apu);
 	if (apu->iommu_dev)
 		put_device(apu->iommu_dev);

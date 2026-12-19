@@ -14,9 +14,13 @@
 #define _MTK_APU_INTERNAL_H
 
 #include <linux/arm-smccc.h>
+#include <linux/atomic.h>
+#include <linux/completion.h>
+#include <linux/list.h>
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/rpmsg.h>
+#include <linux/spinlock.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/dma-mapping.h>
@@ -187,8 +191,56 @@ struct mtk_apu_mem_alloc {
 
 #define APU_MEM_HANDLE_MAX 64
 
+/* Vendor APUSYS middle-layer limits (midware/2.0/mdw.h). */
+#define APU_MDW_DEV_MAX		64
+#define APU_MDW_MEM_TYPE_MAX	6
+#define APU_MDW_META_SIZE	32
+#define APU_MDW_SUBCMD_MAX	64
+#define APU_MDW_LINK_MAX	64
+#define APU_MDW_PRIORITY_MAX	32
+#define APU_MDW_BOOST_MAX	100
+
 typedef void (*apu_ipi_handler_t)(void *data, unsigned int len, void *priv);
 typedef int (*apu_ipi_top_handler_t)(void *data, unsigned int len, void *priv);
+
+/*
+ * APUSYS middleware (apu-mdw-rpmsg) state. The RV33 firmware implements the
+ * command scheduler/MDLA driver; Linux forwards vendor mdw_ipi_msg requests
+ * and manages memory, completion and fences.
+ */
+struct mtk_apu_mdw {
+	bool ready;
+	bool handshake_done;
+	bool handshake_failed;
+	u32 rv_version;
+	u32 uapi_version;
+	u64 dev_mask;
+	u64 mem_mask;
+	u32 dev_num[APU_MDW_DEV_MAX];
+	u8 dev_meta[APU_MDW_DEV_MAX][APU_MDW_META_SIZE];
+	u64 mem_start[APU_MDW_MEM_TYPE_MAX];
+	u32 mem_size[APU_MDW_MEM_TYPE_MAX];
+	void *stat_buf;
+	dma_addr_t stat_da;
+	struct rpmsg_device *rpdev;
+	struct rpmsg_endpoint *ept;
+	struct work_struct init_work;
+	struct completion init_done;
+	/* serializes rpmsg sends */
+	struct mutex msg_lock;
+	/* protects the pending sync-message list */
+	spinlock_t pending_lock;
+	struct list_head pending;
+	u64 next_sync_id;
+	/* protects the mdw memory list */
+	struct mutex mem_lock;
+	struct list_head mems;
+	u32 tx_count;
+	u32 rx_count;
+	u32 tx_errors;
+	u32 timeouts;
+	u32 bad_msgs;
+};
 
 struct mtk_apu_dev {
 	struct device *dev;
@@ -215,9 +267,13 @@ struct mtk_apu_dev {
 	int mbox1_irq;
 	int ce_exp_irq;
 
+	/* protects register windows in IRQ context */
 	spinlock_t reg_lock;
+	/* serializes IPI mailbox sends */
 	struct mutex send_lock;
+	/* serializes power/boot state transitions */
 	struct mutex state_lock;
+	/* protects mem_allocs */
 	struct mutex mem_lock;
 	struct list_head mem_allocs;
 	u32 next_handle;
@@ -231,6 +287,18 @@ struct mtk_apu_dev {
 	u32 up_coredump_buf_sz;
 	u32 ce_coredump_buf_sz;
 	u32 regdump_buf_sz;
+
+	/* LK-added mblock DT nodes (mediatek,apu_apusys-rv_*), optional. */
+	bool has_sec_mblk;
+	u64 sec_mblk_start;
+	u64 sec_mblk_size;
+	bool has_aee_mblk;
+	u64 aee_mblk_start;
+	u64 aee_mblk_size;
+	u64 aee_mblk_mapped;
+
+	struct mtk_apu_mdw mdw;
+
 	u64 conf_da;
 	void *conf_buf;
 	u64 ipi_buf_da;
@@ -241,6 +309,7 @@ struct mtk_apu_dev {
 
 	/* IPI dispatch. */
 	struct {
+		/* protects handler/priv during dispatch */
 		struct mutex lock;
 		apu_ipi_top_handler_t top_handler;
 		apu_ipi_handler_t handler;
@@ -293,11 +362,25 @@ int mtk_mdla_init(void);
 void mtk_mdla_exit(void);
 const char *mtk_apu_ipi_name(u32 id);
 
-/* Firmware parsing (mtk-apu-fw.c). */
+/* Firmware/mblock helpers (mtk-apu-fw.c). */
 int mtk_apu_fw_validate(struct mtk_apu_fw_info *info, const u8 *buf,
 			size_t len);
 int mtk_apu_fw_request(struct mtk_apu_dev *apu);
 void mtk_apu_fw_release(struct mtk_apu_dev *apu);
+int mtk_apu_fw_parse_mblocks(struct mtk_apu_dev *apu);
+
+/* APUSYS middleware / MDW (mtk-apu-mdw.c). */
+int mtk_apu_mdw_rpmsg_register(void);
+void mtk_apu_mdw_rpmsg_unregister(void);
+int mtk_apu_mdw_init(struct mtk_apu_dev *apu);
+void mtk_apu_mdw_remove(struct mtk_apu_dev *apu);
+bool mtk_apu_mdw_ready(struct mtk_apu_dev *apu);
+int mtk_apu_mdw_wait_handshake(struct mtk_apu_dev *apu, u32 timeout_ms);
+long mtk_apu_mdw_ioctl(struct mtk_apu_dev *apu, unsigned int cmd,
+		       unsigned long arg);
+int mtk_apu_mdw_run_single(struct mtk_apu_dev *apu, u32 dev_type,
+			   u64 device_va, u32 size, u32 priority, u32 boost,
+			   u32 *cmd_id, u64 *busy_ns, s32 *sc_ret);
 
 /* Memory allocation helpers (mtk-apu-mem.c). */
 int mtk_apu_mem_alloc(struct mtk_apu_dev *apu, u64 size, u64 alignment,

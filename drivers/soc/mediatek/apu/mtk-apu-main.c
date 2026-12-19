@@ -26,13 +26,18 @@ static int __init mtk_apusys_init(void)
 	ret = mtk_apu_rv_init();
 	if (ret)
 		goto err_top;
-	ret = mtk_mdla_init();
+	ret = mtk_apu_mdw_rpmsg_register();
 	if (ret)
 		goto err_rv;
+	ret = mtk_mdla_init();
+	if (ret)
+		goto err_mdw;
 
-	pr_info("mtk_apusys: initial MT6878 APU/MDLA port loaded\n");
+	pr_info("mtk_apusys: MT6878 APU/MDLA stack loaded\n");
 	return 0;
 
+err_mdw:
+	mtk_apu_mdw_rpmsg_unregister();
 err_rv:
 	mtk_apu_rv_exit();
 err_top:
@@ -43,6 +48,7 @@ err_top:
 static void __exit mtk_apusys_exit(void)
 {
 	mtk_mdla_exit();
+	mtk_apu_mdw_rpmsg_unregister();
 	mtk_apu_rv_exit();
 	mtk_apu_top_exit();
 }

@@ -168,7 +168,6 @@ static irqreturn_t mtk_apu_mbox_int_handler(int irq, void *priv)
 	struct mtk_apu_dev *apu = priv;
 	struct apu_mbox_hdr hdr;
 	u32 len, calc_csum;
-	int ret;
 
 	if (!apu->powered)
 		return IRQ_NONE;
@@ -201,12 +200,7 @@ static irqreturn_t mtk_apu_mbox_int_handler(int irq, void *priv)
 
 	apu->ipi_id = hdr.id;
 	apu->ipi_id_ack[hdr.id] = false;
-	ret = mutex_trylock(&apu->ipi_desc[hdr.id].lock);
-	if (!ret) {
-		dev_warn_ratelimited(apu->dev,
-				     "IPI id=%u handler busy\n", hdr.id);
-		return IRQ_HANDLED;
-	}
+	mutex_lock(&apu->ipi_desc[hdr.id].lock);
 
 	if (apu->ipi_desc[hdr.id].top_handler) {
 		apu->ipi_desc[hdr.id].top_handler(apu->rx_buf, len,
@@ -333,11 +327,12 @@ static int mtk_apu_ipi_power_cb(struct platform_device *pdev, u32 id,
 				u32 on, u32 off)
 {
 	/*
-	 * The stock rpmsg drivers use rpmsg_sendto(...,1,0)/(...,0,1) as
-	 * power reference hints. Our power state is owned by the APU
-	 * controller/test interface; keep the hint as a no-op for now.
+	 * mt6878_platdata does not set F_FAST_ON_OFF and has no hw
+	 * power_on_off op, so vendor apu_power_on_off() returns -EOPNOTSUPP.
+	 * mdw_rv_dev_power_onoff() relies on that value to disable the fast
+	 * power hints; returning 0 would make it believe they succeeded.
 	 */
-	return 0;
+	return -EOPNOTSUPP;
 }
 
 static struct mtk_apu_rpmsg_info mtk_apu_rpmsg_info = {

@@ -7,5 +7,6 @@ mtk_apusys-y := mtk-apu-main.o \
 		mtk-apu-mailbox.o \
 		mtk-apu-fw.o \
 		mtk-apu-mem.o \
+		mtk-apu-mdw.o \
 		mtk-apu-rv.o \
 		mtk-mdla.o

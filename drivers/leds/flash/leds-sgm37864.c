@@ -64,7 +64,7 @@ struct sgm37864 {
 static const struct regmap_config sgm37864_regmap = {
 	.reg_bits = 8,
 	.val_bits = 8,
-	.max_register = SGM37864_REG_FLAG2,
+	.max_register = SGM37864_REG_DEVICE_ID,
 	.cache_type = REGCACHE_NONE,
 };
 

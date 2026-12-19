@@ -314,7 +314,7 @@ static int s5k3k1_enable_streams(struct v4l2_subdev *sd,
 				 ARRAY_SIZE(s5k3k1_init_regs1));
 	if (ret)
 		goto err_power;
-	msleep(5);
+	usleep_range(5000, 6000);
 	ret = s5k3k1_write_table(s, s5k3k1_init_regs2,
 				 ARRAY_SIZE(s5k3k1_init_regs2));
 	if (!ret)

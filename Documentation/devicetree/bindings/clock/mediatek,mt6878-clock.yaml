@@ -8,6 +8,7 @@ title: MediaTek MT6878 Clock Controllers
 
 maintainers:
   - Igor Belwon <igor.belwon@mentallysanemainliners.org>
+  - MediaTek Inc.
 
 description: |
   The clock architecture in MediaTek SoCs is structured like below:
@@ -22,20 +23,32 @@ description: |
   infrastructure blocks.  The remaining controllers provide the clock gates
   of their respective IP blocks.
 
+  The MT6878 multimedia subsystems (video codec, MDP/MML, MMSYS and camera
+  CCU) expose their gate registers through clock controllers described by
+  the second set of compatibles below. Clock IDs are defined in
+  include/dt-bindings/clock/mediatek,mt6878-clock.h.
+
 properties:
   compatible:
-    items:
+    oneOf:
+      - items:
+          - enum:
+              - mediatek,mt6878-apmixedsys
+              - mediatek,mt6878-imp_iic_wrap-cs
+              - mediatek,mt6878-imp_iic_wrap-es
+              - mediatek,mt6878-imp_iic_wrap-ess
+              - mediatek,mt6878-imp_iic_wrap-ws
+              - mediatek,mt6878-pericfg-ao
+              - mediatek,mt6878-topckgen
+              - mediatek,mt6878-ufscfg-ao
+              - mediatek,mt6878-ufscfg-pdn
+          - const: syscon
       - enum:
-          - mediatek,mt6878-apmixedsys
-          - mediatek,mt6878-imp_iic_wrap-cs
-          - mediatek,mt6878-imp_iic_wrap-es
-          - mediatek,mt6878-imp_iic_wrap-ess
-          - mediatek,mt6878-imp_iic_wrap-ws
-          - mediatek,mt6878-pericfg-ao
-          - mediatek,mt6878-topckgen
-          - mediatek,mt6878-ufscfg-ao
-          - mediatek,mt6878-ufscfg-pdn
-      - const: syscon
+          - mediatek,mt6878-vdecsys
+          - mediatek,mt6878-vencsys
+          - mediatek,mt6878-mdpsys
+          - mediatek,mt6878-mmsys0
+          - mediatek,mt6878-ccu
 
   reg:
     maxItems: 1
@@ -64,6 +77,39 @@ examples:
     imp_iic_wrap_es: syscon@11c25000 {
         compatible = "mediatek,mt6878-imp_iic_wrap-es", "syscon";
         reg = <0x11c25000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+
+    vdecsys: clock-controller@1602f000 {
+        compatible = "mediatek,mt6878-vdecsys";
+        reg = <0x1602f000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    vencsys: clock-controller@17000000 {
+        compatible = "mediatek,mt6878-vencsys";
+        reg = <0x17000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    mdpsys: clock-controller@1f000000 {
+        compatible = "mediatek,mt6878-mdpsys";
+        reg = <0x1f000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    mmsys0: clock-controller@14000000 {
+        compatible = "mediatek,mt6878-mmsys0";
+        reg = <0x14000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    ccu: clock-controller@1b200000 {
+        compatible = "mediatek,mt6878-ccu";
+        reg = <0x1b200000 0x1000>;
         #clock-cells = <1>;
     };
 ...

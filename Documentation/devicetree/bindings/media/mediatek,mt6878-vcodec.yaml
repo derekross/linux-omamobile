@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6878-vcodec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Video Decode/Encode Accelerator (VCP firmware)
+
+maintainers:
+  - MediaTek Inc.
+
+description:
+  The MT6878 VDEC and VENC hardware are controlled by firmware running on
+  the MT6878 Video Codec Processor (VCP, an RV55 tinysys). The register
+  layout and firmware protocol differ from the older VPU/SCP based MediaTek
+  codecs, so the DT nodes use dedicated MT6878 compatibles.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-vcodec-dec
+      - mediatek,mt6878-vcodec-enc
+
+  reg:
+    minItems: 1
+    maxItems: 6
+
+  reg-names:
+    items:
+      enum:
+        - VDEC_BASE
+        - VDEC_SYS
+        - VDEC_VLD
+        - VDEC_MC
+        - VDEC_MV
+        - VDEC_MISC
+        - VENC_SYS
+        - VENC_C1_SYS
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 4
+
+  clock-names:
+    minItems: 1
+    maxItems: 4
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    minItems: 1
+    maxItems: 16
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: MediaTek platform string, e.g. "platform:mt6878".
+
+  mediatek,ipm:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Inter-processor message protocol version (1 on MT6878).
+
+  mediatek,vcp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the VCP coprocessor that runs vcp.img firmware.
+
+  firmware-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Optional firmware image path; defaults to the VCP image.
+
+  dma-ranges:
+    description: DMA address range of the codec masters.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+  - clock-names
+  - power-domains
+  - iommus
+  - mediatek,vcp
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
+    #include <dt-bindings/power/mediatek,mt6878-power.h>
+
+    vcodec_dec: vcodec@16000000 {
+        compatible = "mediatek,mt6878-vcodec-dec";
+        mediatek,platform = "platform:mt6878";
+        mediatek,ipm = <1>;
+        reg = <0x16000000 0x1000>, <0x1602f000 0x1000>,
+              <0x16020000 0x1000>, <0x16021000 0x1000>,
+              <0x16023000 0x1000>, <0x16025000 0x4000>;
+        reg-names = "VDEC_BASE", "VDEC_SYS", "VDEC_VLD",
+                    "VDEC_MC", "VDEC_MV", "VDEC_MISC";
+        interrupts = <GIC_SPI 488 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&vdecsys CLK_VDE2_VDEC_CKEN>;
+        clock-names = "CORE_MT_CG_VDEC0";
+        power-domains = <&scpsys MT6878_POWER_DOMAIN_VDE0>;
+        iommus = <&disp_iommu M4U_L4_P0_HW_VDEC_MC_EXT>;
+        mediatek,vcp = <&vcp>;
+    };
+
+    vcodec_enc: vcodec@17000000 {
+        compatible = "mediatek,mt6878-vcodec-enc";
+        mediatek,platform = "platform:mt6878";
+        mediatek,ipm = <1>;
+        reg = <0x17020000 0x6000>, <0x17820000 0x20000>;
+        reg-names = "VENC_SYS", "VENC_C1_SYS";
+        interrupts = <GIC_SPI 494 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&vencsys CLK_VEN1_CKE1_VENC>;
+        clock-names = "MT_CG_VENC0";
+        power-domains = <&scpsys MT6878_POWER_DOMAIN_VEN0>;
+        iommus = <&disp_iommu M4U_L7_P0_VENC_RCPU>;
+        mediatek,vcp = <&vcp>;
+    };

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Edge 2025 (oulu, MT6878) media accelerators.
+ *
+ * Include this fragment from the oulu board DTS. It expects the base
+ * mt6878.dtsi to provide the following labels/nodes:
+ *   - soc:       the /soc simple-bus
+ *   - spm:       MT6878 power controller ("mediatek,mt6878-power-controller")
+ *                with power-domain@9 (VEN0) and power-domain@19 (VDE0)
+ *   - disp_iommu: MT6878 display IOMMU ("mediatek,mt6878-disp-iommu")
+ *   - smi_larb4, smi_larb7: SMI larbs used by VDEC/VENC
+ *   - vcp:       MT6878 VCP coprocessor that runs vcp.img firmware
+ *
+ * The VDEC/VENC nodes stay disabled until the VCP firmware transport and
+ * the MMDVFS/MMQOS integration are available in mainline; enable them only
+ * through an attended bring-up overlay (one change per boot).
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+
+&soc {
+	vdec_gcon_base_clk: clock-controller@1602f000 {
+		compatible = "mediatek,mt6878-vdecsys";
+		reg = <0 0x1602f000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	venc_gcon_clk: clock-controller@17000000 {
+		compatible = "mediatek,mt6878-vencsys";
+		reg = <0 0x17000000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	mdpsys_config_clk: clock-controller@1f000000 {
+		compatible = "mediatek,mt6878-mdpsys";
+		reg = <0 0x1f000000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	ccu_main_clk: clock-controller@1b200000 {
+		compatible = "mediatek,mt6878-ccu";
+		reg = <0 0x1b200000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	vcodec_dec: vcodec@16000000 {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "mediatek,mt6878-vcodec-dec";
+		mediatek,platform = "platform:mt6878";
+		mediatek,ipm = <1>;
+		reg = <0 0x16000000 0 0x1000>,	/* VDEC_BASE */
+		      <0 0x1602f000 0 0x1000>,	/* VDEC_SYS */
+		      <0 0x16020000 0 0x1000>,	/* VDEC_VLD */
+		      <0 0x16021000 0 0x1000>,	/* VDEC_MC */
+		      <0 0x16023000 0 0x1000>,	/* VDEC_MV */
+		      <0 0x16025000 0 0x4000>;	/* VDEC_MISC */
+		reg-names = "VDEC_BASE", "VDEC_SYS", "VDEC_VLD",
+			    "VDEC_MC", "VDEC_MV", "VDEC_MISC";
+		interrupts = <GIC_SPI 488 IRQ_TYPE_LEVEL_HIGH>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_VDE0>;
+		clocks = <&vdec_gcon_base_clk CLK_VDE2_VDEC_CKEN>;
+		clock-names = "CORE_MT_CG_VDEC0";
+		dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+		iommus = <&disp_iommu M4U_L4_P0_HW_VDEC_MC_EXT>,
+			 <&disp_iommu M4U_L4_P1_HW_VDEC_UFO_EXT>,
+			 <&disp_iommu M4U_L4_P2_HW_VDEC_PP_EXT>,
+			 <&disp_iommu M4U_L4_P3_HW_VDEC_PRED_RD_EXT>,
+			 <&disp_iommu M4U_L4_P4_HW_VDEC_PRED_WR_EXT>,
+			 <&disp_iommu M4U_L4_P5_HW_VDEC_PPWRAP_EXT>,
+			 <&disp_iommu M4U_L4_P6_HW_VDEC_TILE_EXT>,
+			 <&disp_iommu M4U_L4_P7_HW_VDEC_VLD_EXT>,
+			 <&disp_iommu M4U_L4_P8_HW_VDEC_VLD2_EXT>,
+			 <&disp_iommu M4U_L4_P9_HW_VDEC_AVC_MV_EXT>,
+			 <&disp_iommu M4U_L4_P10_HW_VDEC_RG_CTRL_DMA_EXT>,
+			 <&disp_iommu M4U_L4_P11_HW_VDEC_UFO_ENC_EXT>;
+		mediatek,vcp = <&vcp>;
+		status = "disabled";
+	};
+
+	vcodec_enc: vcodec@17020000 {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "mediatek,mt6878-vcodec-enc";
+		mediatek,platform = "platform:mt6878";
+		mediatek,ipm = <1>;
+		reg = <0 0x17020000 0 0x6000>,	/* VENC_SYS */
+		      <0 0x17820000 0 0x20000>;	/* VENC_C1_SYS */
+		reg-names = "VENC_SYS", "VENC_C1_SYS";
+		interrupts = <GIC_SPI 494 IRQ_TYPE_LEVEL_HIGH>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_VEN0>;
+		clocks = <&venc_gcon_clk CLK_VEN1_CKE1_VENC>;
+		clock-names = "MT_CG_VENC0";
+		dma-ranges = <0x0 0x0 0x0 0x0 0x4 0x0>;
+		iommus = <&disp_iommu M4U_L7_P0_VENC_RCPU>,
+			 <&disp_iommu M4U_L7_P1_VENC_REC>,
+			 <&disp_iommu M4U_L7_P2_VENC_BSDMA>,
+			 <&disp_iommu M4U_L7_P3_VENC_SV_COMV>,
+			 <&disp_iommu M4U_L7_P4_VENC_RD_COMV>,
+			 <&disp_iommu M4U_L7_P8_VENC_SUB_W_LUMA>,
+			 <&disp_iommu M4U_L7_P10_VENC_CUR_LUMA>,
+			 <&disp_iommu M4U_L7_P11_VENC_CUR_CHROMA>,
+			 <&disp_iommu M4U_L7_P12_VENC_REF_LUMA>,
+			 <&disp_iommu M4U_L7_P13_VENC_REF_CHROMA>,
+			 <&disp_iommu M4U_L7_P14_VENC_SUB_R_LUMA>;
+		mediatek,vcp = <&vcp>;
+		status = "disabled";
+	};
+};

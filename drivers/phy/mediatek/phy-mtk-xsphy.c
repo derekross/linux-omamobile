@@ -13,6 +13,7 @@
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of_address.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
@@ -101,6 +102,7 @@ struct xsphy_instance {
 	u32 type_sw_index;
 	/* only for HQA test */
 	int efuse_intr;
+	int efuse_term;
 	int efuse_tx_imp;
 	int efuse_rx_imp;
 	/* u2 eye diagram */
@@ -241,6 +243,25 @@ static void u2_phy_instance_set_mode(struct mtk_xsphy *xsphy,
 	writel(tmp, inst->port_base + XSP_U2PHYDTM1);
 }
 
+static void u2_phy_efuse_read(struct device *dev,
+			      struct xsphy_instance *inst)
+{
+	u32 val;
+
+	if (!device_property_present(dev, "nvmem-cells"))
+		return;
+
+	if (!nvmem_cell_read_variable_le_u32(dev, "intr_cal", &val))
+		inst->efuse_intr = val & GENMASK(5, 0);
+	else
+		dev_warn(dev, "failed to read intr_cal efuse\n");
+
+	if (!nvmem_cell_read_variable_le_u32(dev, "term_cal", &val))
+		inst->efuse_term = (val & GENMASK(11, 8)) >> 8;
+	else
+		dev_warn(dev, "failed to read term_cal efuse\n");
+}
+
 static void phy_parse_property(struct mtk_xsphy *xsphy,
 				struct xsphy_instance *inst)
 {
@@ -256,8 +277,9 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
 					 &inst->eye_vrt);
 		device_property_read_u32(dev, "mediatek,eye-term",
 					 &inst->eye_term);
-		dev_dbg(dev, "intr:%d, src:%d, vrt:%d, term:%d\n",
-			inst->efuse_intr, inst->eye_src,
+		u2_phy_efuse_read(dev, inst);
+		dev_dbg(dev, "intr:%d, efuse_term:%d, src:%d, vrt:%d, eye_term:%d\n",
+			inst->efuse_intr, inst->efuse_term, inst->eye_src,
 			inst->eye_vrt, inst->eye_term);
 		break;
 	case PHY_TYPE_USB3:
@@ -289,6 +311,10 @@ static void u2_phy_props_set(struct mtk_xsphy *xsphy,
 	if (inst->efuse_intr)
 		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_INTR_CAL,
 				     inst->efuse_intr);
+
+	if (inst->efuse_term && inst->efuse_term <= 7)
+		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_TERM_SEL,
+				     inst->efuse_term);
 
 	if (inst->eye_src)
 		mtk_phy_update_field(pbase + XSP_USBPHYACR5, P2A5_RG_HSTX_SRCTRL,

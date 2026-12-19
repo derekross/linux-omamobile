@@ -49,7 +49,7 @@
 	};
 };
 
-&{/soc} {
+&soc {
 	/* CPU DVFS: one performance domain per CPU cluster */
 	performance: performance-controller@11bc10 {
 		compatible = "mediatek,cpufreq-hw";

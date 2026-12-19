@@ -6,6 +6,8 @@
 /dts-v1/;
 
 #include "mt6878.dtsi"
+#include "mt6878-oulu-soc.dtsi"
+#include "mt6878-oulu-media.dtsi"
 
 / {
 	model = "Motorola Edge 2025 (XT2519V)";

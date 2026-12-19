@@ -2,18 +2,19 @@
 /*
  * Motorola Edge 2025 (oulu, MT6878) media accelerators.
  *
- * Include this fragment from the oulu board DTS. It expects the base
- * mt6878.dtsi to provide the following labels/nodes:
- *   - soc:       the /soc simple-bus
- *   - spm:       MT6878 power controller ("mediatek,mt6878-power-controller")
- *                with power-domain@9 (VEN0) and power-domain@19 (VDE0)
+ * Include this fragment from the oulu board DTS after mt6878.dtsi and
+ * mt6878-oulu-soc.dtsi, which provide:
+ *   - soc:        the /soc simple-bus
+ *   - spm:        MT6878 power controller ("mediatek,mt6878-power-controller")
+ *   - hwv_spm:    hardware-voter MM_INFRA power controller
  *   - disp_iommu: MT6878 display IOMMU ("mediatek,mt6878-disp-iommu")
- *   - smi_larb4, smi_larb7: SMI larbs used by VDEC/VENC
- *   - vcp:       MT6878 VCP coprocessor that runs vcp.img firmware
+ *   - smi_common_disp: MT6878 display SMI common
  *
- * The VDEC/VENC nodes stay disabled until the VCP firmware transport and
- * the MMDVFS/MMQOS integration are available in mainline; enable them only
- * through an attended bring-up overlay (one change per boot).
+ * This fragment adds the VEN0/VDE0 power domains and the SMI larbs (4, 7)
+ * the codecs use, plus a disabled VCP node placeholder. All nodes stay
+ * disabled: VDEC/VENC need the VCP firmware transport and MMDVFS/MMQOS
+ * integration before they can be enabled through an attended bring-up
+ * overlay (one change per boot).
  */
 
 #include <dt-bindings/clock/mediatek,mt6878-clock.h>
@@ -21,29 +22,89 @@
 #include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 
+&spm {
+	/* VDE0 and VEN0 sit below the hardware-voted MM_INFRA domain */
+	power-domain@MT6878_POWER_DOMAIN_VEN0 {
+		reg = <MT6878_POWER_DOMAIN_VEN0>;
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		#power-domain-cells = <0>;
+	};
+
+	power-domain@MT6878_POWER_DOMAIN_VDE0 {
+		reg = <MT6878_POWER_DOMAIN_VDE0>;
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		#power-domain-cells = <0>;
+	};
+};
+
 &soc {
 	vdec_gcon_base_clk: clock-controller@1602f000 {
 		compatible = "mediatek,mt6878-vdecsys";
 		reg = <0 0x1602f000 0 0x1000>;
 		#clock-cells = <1>;
+		status = "disabled";
 	};
 
 	venc_gcon_clk: clock-controller@17000000 {
 		compatible = "mediatek,mt6878-vencsys";
 		reg = <0 0x17000000 0 0x1000>;
 		#clock-cells = <1>;
+		status = "disabled";
 	};
 
 	mdpsys_config_clk: clock-controller@1f000000 {
 		compatible = "mediatek,mt6878-mdpsys";
 		reg = <0 0x1f000000 0 0x1000>;
 		#clock-cells = <1>;
+		status = "disabled";
+	};
+
+	mmsys0_config_clk: clock-controller@14000000 {
+		compatible = "mediatek,mt6878-mmsys0";
+		reg = <0 0x14000000 0 0x1000>;
+		#clock-cells = <1>;
+		status = "disabled";
 	};
 
 	ccu_main_clk: clock-controller@1b200000 {
 		compatible = "mediatek,mt6878-ccu";
 		reg = <0 0x1b200000 0 0x1000>;
 		#clock-cells = <1>;
+		status = "disabled";
+	};
+
+	/* Codec SMI larbs (stock mt6878.dts: larb4 at 0x1602e000, larb7 at 0x17010000) */
+	smi_larb4: smi@1602e000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1602e000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <4>;
+		clocks = <&vdec_gcon_base_clk CLK_VDE2_LARB_CKEN>;
+		clock-names = "apb";
+		power-domains = <&spm MT6878_POWER_DOMAIN_VDE0>;
+		status = "disabled";
+	};
+
+	smi_larb7: smi@17010000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x17010000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <7>;
+		clocks = <&venc_gcon_clk CLK_VEN1_CKE0_LARB>,
+			 <&venc_gcon_clk CLK_VEN1_CKE1_VENC>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6878_POWER_DOMAIN_VEN0>;
+		status = "disabled";
+	};
+
+	/*
+	 * Placeholder for the RV55 VCP (stock vcp@1ea00000, RV55 TCM window).
+	 * No mainline driver or binding exists yet; VDEC/VENC reference it.
+	 */
+	vcp: vcp@1ea00000 {
+		compatible = "mediatek,mt6878-vcp";
+		reg = <0 0x1ea00000 0 0x40000>;
+		status = "disabled";
 	};
 
 	vcodec_dec: vcodec@16000000 {
@@ -60,7 +121,7 @@
 		      <0 0x16025000 0 0x4000>;	/* VDEC_MISC */
 		reg-names = "VDEC_BASE", "VDEC_SYS", "VDEC_VLD",
 			    "VDEC_MC", "VDEC_MV", "VDEC_MISC";
-		interrupts = <GIC_SPI 488 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts = <GIC_SPI 488 IRQ_TYPE_LEVEL_HIGH 0>;
 		power-domains = <&spm MT6878_POWER_DOMAIN_VDE0>;
 		clocks = <&vdec_gcon_base_clk CLK_VDE2_VDEC_CKEN>;
 		clock-names = "CORE_MT_CG_VDEC0";
@@ -90,7 +151,7 @@
 		reg = <0 0x17020000 0 0x6000>,	/* VENC_SYS */
 		      <0 0x17820000 0 0x20000>;	/* VENC_C1_SYS */
 		reg-names = "VENC_SYS", "VENC_C1_SYS";
-		interrupts = <GIC_SPI 494 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts = <GIC_SPI 494 IRQ_TYPE_LEVEL_HIGH 0>;
 		power-domains = <&spm MT6878_POWER_DOMAIN_VEN0>;
 		clocks = <&venc_gcon_clk CLK_VEN1_CKE1_VENC>;
 		clock-names = "MT_CG_VENC0";

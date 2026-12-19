@@ -108,9 +108,9 @@ examples:
         #address-cells = <1>;
         #size-cells = <0>;
 
-        sensor@20 {
+        sensor@10 {
             compatible = "sony,imx896";
-            reg = <0x20>;
+            reg = <0x10>;
             clocks = <&topckgen 9>;
             reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
             dovdd-supply = <&cam_iovdd_ldo>;
@@ -124,7 +124,7 @@ examples:
                 endpoint {
                     bus-type = <1>;
                     data-lanes = <1 2 3>;
-                    link-frequencies = /bits/ 64 <1983333333>;
+                    link-frequencies = /bits/ 64 <1200000000>;
                     remote-endpoint = <&seninf_csi_port_1_in>;
                 };
             };

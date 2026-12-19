@@ -440,7 +440,7 @@ static int imx896_set_builtin_mode(struct imx896 *s,
 	m->frame_length = frame_length;
 	m->min_frame_length = frame_length;
 	m->pixel_rate = 1360000000;
-	m->link_freq = 1983333333;
+	m->link_freq = 1200000000;
 	m->crop = (struct v4l2_rect){ 0, 0, width, height };
 	ret = imx896_parse_builtin(s, pairs, count, &m->regs);
 	if (ret)
@@ -802,7 +802,13 @@ static int imx896_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_TEST_PATTERN:
 		if (basic_ctrls && !ctrl->val)
 			break;
-		cci_write(s->regmap, IMX896_REG_TEST_PATTERN, ctrl->val, &ret);
+		cci_write(s->regmap, IMX896_REG_TEST_PATTERN, ctrl->val ? 1 : 0, &ret);
+		if (ctrl->val && !ret) {
+			cci_write(s->regmap, CCI_REG8(0xa281), 0x01, &ret);
+			cci_write(s->regmap, CCI_REG8(0xa282), 0x01, &ret);
+			cci_write(s->regmap, CCI_REG8(0xa283), 0x01, &ret);
+			cci_write(s->regmap, CCI_REG8(0xa284), 0x01, &ret);
+		}
 		break;
 	default:
 		ret = -EINVAL;

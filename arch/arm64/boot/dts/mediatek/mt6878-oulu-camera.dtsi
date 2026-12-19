@@ -335,9 +335,9 @@
 
 &i2c8 {
 	/* Main: Sony IMX896, C-PHY 3-lane on SENINF port 1 */
-	sensor0: sensor@20 {
+	sensor0: sensor@10 {
 		compatible = "sony,imx896";
-		reg = <0x20>;
+		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
 		reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
@@ -354,7 +354,7 @@
 			sensor0_out: endpoint {
 				bus-type = <1>;
 				data-lanes = <1 2 3>;
-				link-frequencies = /bits/ 64 <1983333333>;
+				link-frequencies = /bits/ 64 <1200000000>;
 				remote-endpoint = <&seninf_csi_port_1_in>;
 			};
 		};

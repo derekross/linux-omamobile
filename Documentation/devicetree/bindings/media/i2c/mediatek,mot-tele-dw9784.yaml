@@ -4,18 +4,20 @@
 $id: http://devicetree.org/schemas/media/i2c/mediatek,mot-tele-dw9784.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Dongwoon DW9784 OIS controller on the oulu telephoto camera
+title: Dongwoon DW9784 OIS/AF controller on the oulu telephoto camera
 
 maintainers:
   - Derek Ross <derekross@gmail.com>
 
 description:
-  DW9784 optical image stabilisation controller at I2C7 0x2a. The vendor
-  compatible and node name (mediatek,mot_tele_dw9784, camera-ois-tele@2a)
-  are kept as aliases; the mainline-style names are listed first. The
-  firmware program (mot_tele_dw9784.prog) is taken from the user's own
-  phone firmware; no firmware is committed. The driver is currently a
-  probe/identify foundation.
+  DW9784 optical image stabilisation and autofocus controller at I2C7 0x2a
+  on the Motorola Edge 2025 (oulu) telephoto camera. The vendor compatible
+  and node name (mediatek,mot_tele_dw9784, camera-ois-tele@2a) are kept as
+  aliases. The driver boots the controller's factory-flashed DSP firmware,
+  centers the OIS servo and exposes the 12-bit AF target as
+  V4L2_CID_FOCUS_ABSOLUTE. It never erases or writes the controller's MTP
+  flash; the optional firmware-name property is kept for DT compatibility
+  and is not consumed.
 
 properties:
   compatible:
@@ -28,23 +30,53 @@ properties:
     maxItems: 1
 
   rst-supply:
-    description: I/O supply, 1.8 V (cam_iovdd_ldo).
+    description: I/O supply, 1.8 V (cam_iovdd_ldo); oulu compatibles.
 
   vdd-supply:
-    description: OIS supply, 2.8 V (cam_oisvdd_ldo).
+    description: OIS supply, 2.8 V (cam_oisvdd_ldo) on oulu, 3.3 V on generic.
 
   vin-supply:
-    description: OIS input supply, 2.8 V (cam_oidvin_ldo).
+    description: OIS input supply, 2.8 V (cam_oidvin_ldo); oulu compatibles.
+
+  vio-supply:
+    description: Digital I/O supply, 1.8 V; dongwoon,dw9784.
+
+  avdd-supply:
+    description: Module analog supply, 1.8 V; dongwoon,dw9784.
+
+  vaf-supply:
+    description: AF coil supply, 3.3 V; dongwoon,dw9784.
 
   firmware-name:
     maxItems: 1
+    description:
+      Optional firmware program name kept for compatibility with the vendor
+      node; the driver boots the factory-flashed firmware and does not upload
+      this file or write MTP flash.
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mot-tele-dw9784
+              - mediatek,mot_tele_dw9784
+    then:
+      required:
+        - rst-supply
+        - vdd-supply
+        - vin-supply
+    else:
+      required:
+        - vio-supply
+        - avdd-supply
+        - vdd-supply
+        - vaf-supply
 
 required:
   - compatible
   - reg
-  - rst-supply
-  - vdd-supply
-  - vin-supply
 
 additionalProperties: false
 

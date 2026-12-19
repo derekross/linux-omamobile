@@ -773,6 +773,19 @@ config CHARGER_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370-charger".
 
+config CHARGER_MT6375
+	tristate "MediaTek MT6375 Charger Driver"
+	depends on MFD_MT6375
+	select REGULATOR
+	help
+	  Say Y here to enable the switching battery charger embedded in the
+	  MediaTek MT6375 SubPMIC. It reports the charging status and detected
+	  BC1.2 USB port type and lets userspace tune the input and charge
+	  current/voltage limits through the power_supply framework.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375-charger".
+
 config CHARGER_QCOM_SMBB
 	tristate "Qualcomm Switch-Mode Battery Charger and Boost"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST

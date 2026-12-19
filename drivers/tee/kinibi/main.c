@@ -724,6 +724,10 @@ static int __init mobicore_init(void)
 		    MCDRVMODULEAPI_VERSION_MINOR);
 
 	node = of_find_compatible_node(NULL, NULL, MC_DEVICE_PROPNAME);
+	if (node && !of_device_is_available(node)) {
+		of_node_put(node);
+		node = NULL;
+	}
 	if (node) {
 		main_ctx.use_platform_driver = true;
 		ret = of_property_read_u32(node, "trustonic,real-drv", &g_ctx.real_drv);

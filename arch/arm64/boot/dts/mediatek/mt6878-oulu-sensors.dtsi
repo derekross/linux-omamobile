@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Edge 2025 (XT2519V, oulu, MT6878) sensors board fragment.
+ *
+ * Modular fragment for the AP-attached SX937x SAR/proximity sensor on i2c10
+ * and the hall/phone-case GPIO, plus the MT6878 SCP RV55 sensor hub that owns
+ * the SCP-internal ICM456xy accelerometer/gyroscope, MMC5603
+ * magnetometer, STK3BFX ALS/proximity and BMP580 pressure sensors. The SCP
+ * firmware (stock scp.img from the scp_a partition, staged by the bootloader)
+ * is not a DT node here and no firmware blob is shipped.
+ *
+ * Requires from the base/SoC/PMIC fragments:
+ *   - pio, i2c10 and the reserved-memory mblock-28 scp_share window
+ *     (0x8e000000, 0x11c8000) from mt6878.dtsi;
+ *   - infracfg_ao (0x10001000 syscon) from mt6878-oulu-soc.dtsi;
+ *   - mt6363_vio18 (1.8 V SAR supply) from the PMIC fragment.
+ *
+ * Register values, GPIOs, IRQ flags and the 59-entry SX937x init table come
+ * from the stock oulu DT/DTBO (mt6878-oulu-common-overlay.dtsi, DTBO frag@81
+ * and frag@85) and the Motorola GPL-2.0 kernel_device_modules-6.1 source
+ * (e247395aa6017b7c7ed19ab7d3ffaa107075e9f2). All nodes stay disabled by
+ * default until their bring-up gate passes on the phone; enable one at a time
+ * with a board overlay.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&pio {
+	/* SAR NIRQ: GPIO114, input, pull-up, drive 2 (stock sar_int_default/sleep) */
+	sar_int_default: sar-int-default-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO114__FUNC_GPIO114>;
+			input-enable;
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	sar_int_sleep: sar-int-sleep-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO114__FUNC_GPIO114>;
+			input-enable;
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	/* Hall/phone-case detect interrupt: GPIO31 input, bias disabled */
+	phone_case_int_default: phone-case-int-default-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO31__FUNC_GPIO31>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	phone_case_int_sleep: phone-case-int-sleep-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO31__FUNC_GPIO31>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
+/* SX937x SAR/proximity on i2c10@0x2c (stock frag@81) */
+&i2c10 {
+	sx937x: proximity@2c {
+		compatible = "semtech,sx937x";
+		reg = <0x2c>;
+		status = "disabled";
+
+		vdd-supply = <&mt6363_vio18>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&sar_int_default>;
+		pinctrl-1 = <&sar_int_sleep>;
+
+		interrupt-parent = <&pio>;
+		interrupts = <114 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "sx937x_irq";
+
+		/* PH5/PH6 are the reference phases; 0xff marks an unused one */
+		semtech,ref-phases-a = <5>;
+		semtech,ref-phases-b = <6>;
+		semtech,ref-phases-c = <0xff>;
+		semtech,button-flag = <0x1f>;
+		semtech,reg-num = <59>;
+		semtech,reg-init = <
+			0x8024 0x00007F00
+			0x4004 0x00000070
+			0x4008 0x00000008
+			0x8020 0x00000032
+			0x8028 0x00000856
+			0x8034 0x00000856
+			0x8040 0x00000856
+			0x804C 0x00000856
+			0x8058 0x00000856
+			0x8064 0x00000856
+			0x8070 0x00000856
+			0x807C 0x0000085E
+			0x8030 0x00924925
+			0x803C 0x00B24924
+			0x8048 0x0092C924
+			0x8054 0x00925924
+			0x8060 0x00964924
+			0x806C 0x0092492C
+			0x8078 0x00924964
+			0x8084 0x00FFF9FF
+			0x8098 0x00007878
+			0x80B8 0x00007A38
+			0x80D8 0x00006446
+			0x80F8 0x00003838
+			0x8118 0x00005555
+			0x8138 0x00005A40
+			0x8158 0x00005A40
+			0x8178 0x00005A40
+			0x80A0 0x22220001
+			0x80C0 0x32320002
+			0x80E0 0x20200001
+			0x8100 0x45450002
+			0x8120 0x19190002
+			0x8188 0x08000005
+			0x818C 0x08000006
+			0x8090 0x14005000
+			0x80B0 0x44C45001
+			0x80D0 0x16005000
+			0x80F0 0x44C45001
+			0x8110 0x7F905001
+			0x8130 0x54AC5000
+			0x8150 0x54AC5000
+			0x8170 0x54AC5000
+			0x8088 0x00300000
+			0x80A8 0x00300000
+			0x80C8 0x00300000
+			0x80E8 0x00300000
+			0x8108 0x00300000
+			0x8128 0x00300000
+			0x8148 0x00300000
+			0x8168 0x00300000
+			0x808C 0x60200030
+			0x80AC 0x60200030
+			0x80CC 0x60200030
+			0x80EC 0x60200030
+			0x810C 0x60200030
+			0x812C 0x60200030
+			0x814C 0x60200030
+			0x816C 0x60200030
+		>;
+	};
+};
+
+/* Hall/phone-case detect on GPIO31 (stock DTBO frag@85); exposed as SW_LID */
+/ {
+	hall_phone_case_detect: hall-case-detect {
+		compatible = "gpio-keys";
+		status = "disabled";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&phone_case_int_default>;
+		pinctrl-1 = <&phone_case_int_sleep>;
+
+		event-hall {
+			label = "phone_case_hall_sensor";
+			gpios = <&pio 31 GPIO_ACTIVE_HIGH>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+		};
+	};
+};
+
+/*
+ * MT6878 SCP RV55 sensor hub (stock /soc/scp@1c400000, mailbox 1).
+ * Firmware: the user's own stock scp.img (scp_a partition) staged by the
+ * bootloader; the driver only validates TCM+0x4 region_info and releases the
+ * core through TF-A. proximity-near-level is a placeholder until the
+ * STK3BFX PS near threshold is calibrated on oulu; mount-matrix is identity
+ * until the ICM456xy mounting orientation is measured on the device.
+ */
+&soc {
+	scp: scp@1c400000 {
+		compatible = "mediatek,mt6878-scp";
+		status = "disabled";
+
+		reg = <0x1c400000 0x100000>,
+		      <0x1cb24000 0x1000>,
+		      <0x1cb30000 0x1000>,
+		      <0x1cb40000 0x1000>,
+		      <0x1cba0000 0x1000>,
+		      <0x1cbb0000 0x1000>,
+		      <0x1cbc0000 0x1000>,
+		      <0x1cbd0000 0x1000>,
+		      <0x1cbe0000 0x1000>,
+		      <0x1cb50000 0x1000>;
+		reg-names = "sram", "cfg", "cfg_core0", "cfg_core1",
+			    "mbox0", "mbox1", "mbox2", "mbox3", "mbox4",
+			    "cfg_ap";
+
+		interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 517 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 518 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 519 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 521 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 522 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "ipc0", "ipc1", "mbox0", "mbox1",
+				  "mbox2", "mbox3", "mbox4";
+
+		mediatek,infracfg = <&infracfg_ao>;
+		proximity-near-level = <550>;
+		mount-matrix = "1", "0", "0",
+			       "0", "1", "0",
+			       "0", "0", "1";
+	};
+};

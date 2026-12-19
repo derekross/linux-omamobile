@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/mediatek,kp-keypad.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MTK keypad (KPD) controller
+
+maintainers:
+  - Robert Z <robertzas@gmail.com>
+
+description: |
+  The MediaTek KPD controller scans up to 72 key positions and exposes them
+  as an evdev keyboard through a hardware-keycode to Linux-keycode table.
+  This binding describes the "mediatek,kp" node used on MT6878 boards,
+  including the Motorola Edge 2025 (oulu).
+
+allOf:
+  - $ref: input.yaml#
+
+properties:
+  compatible:
+    const: mediatek,kp
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    items:
+      - const: kpd
+
+  mediatek,key-debounce-ms:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Debounce time written to the keypad debounce register.
+
+  mediatek,hw-map-num:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 72
+    description: Number of entries in mediatek,hw-init-map.
+
+  mediatek,hw-init-map:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 72
+    description:
+      Linux keycodes for the hardware key positions, zero for unused
+      positions.
+
+  mediatek,use-extend-type:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+    default: 0
+    description: Enable the controller's double-key (extended) mode when 1.
+
+  wakeup-source: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - mediatek,key-debounce-ms
+  - mediatek,hw-map-num
+  - mediatek,hw-init-map
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/input/input.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    keypad@1c00e000 {
+        compatible = "mediatek,kp";
+        reg = <0x1c00e000 0x1000>;
+        interrupts = <GIC_SPI 110 IRQ_TYPE_EDGE_RISING>;
+        clocks = <&topckgen 0>;
+        clock-names = "kpd";
+        mediatek,key-debounce-ms = <1024>;
+        mediatek,hw-map-num = <72>;
+        mediatek,hw-init-map = <KEY_VOLUMEUP 0 0 0 0 0 0 0 0 0 0 0
+                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+                               0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0>;
+        mediatek,use-extend-type = <0>;
+    };

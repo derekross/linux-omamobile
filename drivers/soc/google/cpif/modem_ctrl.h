@@ -10,6 +10,11 @@
 #define MIF_INIT_TIMEOUT	(15 * HZ)
 
 #if IS_ENABLED(CONFIG_SEC_MODEM_S5100)
+extern struct device_attribute dev_attr_s5100_wake_lock;
+extern struct device_attribute dev_attr_s5100_wrst_wake_lock;
+extern const struct attribute_group s5100_sim_group;
+void s5100_set_global_mc(struct modem_ctl *mc);
+int s5100_get_ds_detect(void);
 struct msi_reg_type {
 	u32 msi_data;
 	u32 msi_check;
@@ -19,28 +24,63 @@ struct msi_reg_type {
 	u32 img_addr_lo;
 	u32 img_addr_hi;
 	u32 img_size;
+	u32 otp_version;
+	u32 unused[3];
+	u32 flag_cafe;
+	u32 sub_boot_stage;
+	u32 db_loop_cnt;
+	u32 db_received;
+	u32 boot_size;
 };
 
-enum boot_stage_bit {
-	BOOT_STAGE_ROM_BIT,
-	BOOT_STAGE_PCI_LINKUP_START_BIT,
-	BOOT_STAGE_PCI_PHY_INIT_DONE_BIT,
-	BOOT_STAGE_PCI_DBI_DONE_BIT,
-	BOOT_STAGE_PCI_LTSSM_DISABLE_BIT,
-	BOOT_STAGE_PCI_LTSSM_ENABLE_BIT,
-	BOOT_STAGE_PCI_MSI_START_BIT,
-	BOOT_STAGE_PCI_WAIT_DOORBELL_BIT,
-	BOOT_STAGE_DOWNLOAD_PBL_BIT,
-	BOOT_STAGE_DOWNLOAD_PBL_DONE_BIT,
-	BOOT_STAGE_SECURITY_START_BIT,
-	BOOT_STAGE_CHECK_BL1_ID_BIT,
-	BOOT_STAGE_JUMP_BL1_BIT,
-	/* Not documented but the it is the last stage */
-	BOOT_STAGE_DONE_BIT,
+enum boot_stage_bit_s5400 {
+	BOOT_STAGE_5400_ROM_BIT,
+	BOOT_STAGE_5400_PCI_LINKUP_START_BIT,
+	BOOT_STAGE_5400_PCI_LTSSM_DISABLE_BIT,
+	BOOT_STAGE_5400_PCI_PHY_INIT_DONE_BIT,
+	BOOT_STAGE_5400_PCI_DBI_DONE_BIT,
+	BOOT_STAGE_5400_PCI_MSI_START_BIT,
+	BOOT_STAGE_5400_PCI_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PSP_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_HOST_BL1B_DONE_BIT,
+	BOOT_STAGE_5400_DOWNLOAD_PBL_DONE_BIT,
+	BOOT_STAGE_5400_BL1_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT,
+	BOOT_STAGE_5400_RESERVED_BIT,
+	/* Not documented, but this is the last stage */
+	BOOT_STAGE_5400_DONE_BIT,
+};
+
+enum boot_stage_bit_s5300 {
+	BOOT_STAGE_5300_ROM_BIT,
+	BOOT_STAGE_5300_PCI_LINKUP_START_BIT,
+	BOOT_STAGE_5300_PCI_PHY_INIT_DONE_BIT,
+	BOOT_STAGE_5300_PCI_DBI_DONE_BIT,
+	BOOT_STAGE_5300_PCI_LTSSM_DISABLE_BIT,
+	BOOT_STAGE_5300_PCI_LTSSM_ENABLE_BIT,
+	BOOT_STAGE_5300_PCI_MSI_START_BIT,
+	BOOT_STAGE_5300_PCI_WAIT_DOORBELL_BIT,
+	BOOT_STAGE_5300_DOWNLOAD_PBL_BIT,
+	BOOT_STAGE_5300_DOWNLOAD_PBL_DONE_BIT,
+	BOOT_STAGE_5300_SECURITY_START_BIT,
+	BOOT_STAGE_5300_CHECK_BL1_ID_BIT,
+	BOOT_STAGE_5300_JUMP_BL1_BIT,
+	/* Not documented but it is the last stage */
+	BOOT_STAGE_5300_DONE_BIT,
 };
 
 /* Every bits of boot_stage_bit are filled */
-#define BOOT_STAGE_DONE_MASK	(BIT(BOOT_STAGE_DONE_BIT + 1) - 1)
+#define BOOT_STAGE_5400_DONE_MASK		(BIT(BOOT_STAGE_5400_DONE_BIT + 1) - 1)
+#define BOOT_STAGE_5300_DONE_MASK		(BIT(BOOT_STAGE_5300_DONE_BIT + 1) - 1)
+#define BOOT_STAGE_DONE_MASK			BOOT_STAGE_5300_DONE_MASK
+#define BOOT_STAGE_BL1_DOWNLOAD_DONE_MASK	(BIT(BOOT_STAGE_5400_BL1_DOWNLOAD_DONE_BIT + 1) - 1)
+
+#define CLEAR_MSI_REG_FIELD(mld, field) \
+	do { \
+		iowrite32(0, (mld)->msi_reg_base + offsetof(struct msi_reg_type, field)); \
+	} while (0)
 #endif
 
 void modem_ctrl_set_kerneltime(struct modem_ctl *mc);

@@ -37,6 +37,7 @@
 #include "link_device.h"
 #include "link_device_memory.h"
 #include "s51xx_pcie.h"
+#include "modem_ctrl_s5400.h"
 #include "modem_variation.h"
 
 #if IS_ENABLED(CONFIG_EXYNOS_BUSMONITOR)
@@ -573,7 +574,7 @@ static struct attribute *sim_attrs[] = {
 	NULL,
 };
 
-static const struct attribute_group sim_group = {
+const struct attribute_group s5100_sim_group = {
 	.attrs = sim_attrs,
 	.name = "sim",
 };
@@ -630,7 +631,7 @@ static ssize_t s5100_wrst_wake_lock_store(struct device *dev,
 DEVICE_ATTR_RW(s5100_wake_lock);
 DEVICE_ATTR_RW(s5100_wrst_wake_lock);
 
-static int get_ds_detect(void)
+int s5100_get_ds_detect(void)
 {
 	if (ds_detect > 2 || ds_detect < 1)
 		ds_detect = 2;
@@ -665,7 +666,7 @@ static int init_control_messages(struct modem_ctl *mc)
 		}
 	}
 
-	ds_det = get_ds_detect();
+	ds_det = s5100_get_ds_detect();
 	if (ds_det < 0) {
 		mif_err("ds_det error:%d\n", ds_det);
 		return -EINVAL;
@@ -1626,14 +1627,21 @@ static int trigger_cp_crash(struct modem_ctl *mc)
 	return 0;
 }
 
+void s5100_set_global_mc(struct modem_ctl *mc)
+{
+	g_mc = mc;
+}
+
 int s5100_force_crash_exit_ext(enum crash_type type)
 {
-	struct link_device *ld = get_current_link(g_mc->bootd);
+	struct link_device *ld;
 
+	if (!g_mc || !g_mc->bootd)
+		return -ENODEV;
+
+	ld = get_current_link(g_mc->bootd);
 	ld->crash_reason.type = type;
-
-	if (g_mc)
-		g_mc->ops.trigger_cp_crash(g_mc);
+	g_mc->ops.trigger_cp_crash(g_mc);
 
 	return 0;
 }
@@ -2246,6 +2254,8 @@ static int s5100_get_pdata(struct modem_ctl *mc, struct modem_data *pdata)
 
 	/* validate */
 	for (i = 0; i < CP_GPIO_MAX; i++) {
+		if (i == CP_GPIO_AP2CP_PARTIAL_RST_N)
+			continue;
 		if (!mc->cp_gpio[i].valid) {
 			mif_err("Missing some of GPIOs\n");
 			return -EINVAL;
@@ -2342,6 +2352,9 @@ int s5100_init_modemctl_device(struct modem_ctl *mc, struct modem_data *pdata)
 {
 	int ret = 0;
 	struct platform_device *pdev = to_platform_device(mc->dev);
+
+	if (mc->variant == MODEM_SEC_5400)
+		return s5400_init_modemctl_device(mc, pdata);
 
 	g_mc = mc;
 
@@ -2453,7 +2466,7 @@ int s5100_init_modemctl_device(struct modem_ctl *mc, struct modem_data *pdata)
 		goto err_force_crash_notifier;
 	}
 
-	if (sysfs_create_group(&pdev->dev.kobj, &sim_group))
+	if (sysfs_create_group(&pdev->dev.kobj, &s5100_sim_group))
 		mif_err("failed to create sysfs node related sim\n");
 
 	if (sysfs_create_group(&pdev->dev.kobj, &modem_group))
@@ -2475,7 +2488,7 @@ int s5100_init_modemctl_device(struct modem_ctl *mc, struct modem_data *pdata)
 
 err_dev_create_file:
 	sysfs_remove_group(&pdev->dev.kobj, &modem_group);
-	sysfs_remove_group(&pdev->dev.kobj, &sim_group);
+	sysfs_remove_group(&pdev->dev.kobj, &s5100_sim_group);
 	unregister_modem_force_crash_handler(&mc->force_crash_nb);
 err_force_crash_notifier:
 #if IS_ENABLED(CONFIG_CPIF_AP_SUSPEND_DURING_VOICE_CALL)
@@ -2504,9 +2517,14 @@ void s5100_uninit_modemctl_device(struct modem_ctl *mc, struct modem_data *pdata
 {
 	struct device *dev = mc->dev;
 
+	if (mc->variant == MODEM_SEC_5400) {
+		s5400_uninit_modemctl_device(mc, pdata);
+		return;
+	}
+
 	device_remove_file(dev, &dev_attr_s5100_wake_lock);
 	sysfs_remove_group(&dev->kobj, &modem_group);
-	sysfs_remove_group(&dev->kobj, &sim_group);
+	sysfs_remove_group(&dev->kobj, &s5100_sim_group);
 	unregister_modem_force_crash_handler(&mc->force_crash_nb);
 #if IS_ENABLED(CONFIG_CPIF_AP_SUSPEND_DURING_VOICE_CALL)
 	unregister_modem_voice_call_event_notifier(&mc->call_state_nb);

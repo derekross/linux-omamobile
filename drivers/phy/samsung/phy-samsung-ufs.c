@@ -238,6 +238,18 @@ static int samsung_ufs_phy_notify_state(struct phy *phy,
 	const struct samsung_ufs_phy_cfg *cfg;
 	int i, err = -EINVAL;
 
+	/*
+	 * The host needs clocks and isolation released before reset. Its
+	 * link startup path will power-cycle and initialize the PHY again.
+	 * Invalidate the old state until that explicit phy_init() call.
+	 */
+	if (state.ufs_state == PHY_UFS_PREPARE_LINK_RESET) {
+		if (ufs_phy->drvdata != &tensor_zumapro_ufs_phy)
+			return -EOPNOTSUPP;
+		ufs_phy->ufs_phy_state = CFG_TAG_MAX;
+		return 0;
+	}
+
 	if (!ufs_phy->cfgs_hibern8)
 		return 0;
 

@@ -254,6 +254,21 @@ config GOODIX_GW9558
 	  To compile this driver as a module, choose M here: the module will be
 	  called goodix-gw9558.
 
+config JIIOV_FP
+	tristate "JIIOV fingerprint sensor board control and SPI proxy"
+	depends on SPI && OF && GPIOLIB && NET
+	help
+	  Board control for JIIOV under-display fingerprint sensors whose
+	  secure world (Kinibi TA 0302 with DrSpi 031c) owns the SPI
+	  transfers, as on the Motorola Edge 2025 (MT6878).  Drives the
+	  sensor supply, reset line and interrupt, sends netlink protocol
+	  30 events, and exposes /dev/jiiov_fp with a small power/reset/IRQ
+	  and SPI transfer interface for bring-up before the TEE stack is
+	  available.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called jiiov-fp.
+
 config HI6421V600_IRQ
 	tristate "HiSilicon Hi6421v600 IRQ and powerkey"
 	depends on OF

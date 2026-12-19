@@ -1146,6 +1146,35 @@ config COMMON_CLK_MT8365_VENC
 	help
 	  This driver supports MediaTek MT8365 venc clocks.
 
+
+config COMMON_CLK_MT6878_VCODEC
+	tristate "Clock driver for MediaTek MT6878 video codec"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports the MediaTek MT6878 VDEC/VENC gate clocks.
+
+config COMMON_CLK_MT6878_MDPSYS
+	tristate "Clock driver for MediaTek MT6878 MDP/MML"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports the MediaTek MT6878 MDP/MML gate clocks.
+
+config COMMON_CLK_MT6878_CCU
+	tristate "Clock driver for MediaTek MT6878 CCU"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports the MediaTek MT6878 camera CCU gate clocks.
+
+config COMMON_CLK_MT6878_MMSYS
+	tristate "Clock driver for MediaTek MT6878 MMSYS"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  This driver supports the MediaTek MT6878 display MMSYS gate clocks.
+
 config COMMON_CLK_MT8516
 	tristate "Clock driver for MediaTek MT8516"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

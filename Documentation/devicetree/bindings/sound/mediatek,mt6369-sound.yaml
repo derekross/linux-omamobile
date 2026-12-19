@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6369-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6369 PMIC Audio Codec
+
+maintainers:
+  - Jan Benedikt <karagos01@gmail.com>
+
+description:
+  The MT6369 is an SPMI sub-PMIC that contains an audio codec connected to
+  the MT6878 AFE over the MTKAIF serial link. It provides the receiver,
+  headphone and line-out outputs and the microphone/ADC capture path. The
+  codec node is a child of the MT6369 MFD device and uses its register map.
+
+properties:
+  compatible:
+    const: mediatek,mt6369-sound
+
+  mediatek,dmic-mode:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: DMIC clock mode selection (0 = 1-wire, 1 = 2-wire).
+
+  mediatek,mic-type:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: Analog microphone bias configuration for the three mic inputs.
+    items:
+      minimum: 0
+      maximum: 7
+    minItems: 3
+    maxItems: 3
+
+  io-channels:
+    maxItems: 1
+    description: MT6369 auxadc channel used for headphone offset calibration.
+
+  io-channel-names:
+    items:
+      - const: pmic_hpofs_cal
+
+  nvmem:
+    maxItems: 1
+    description: MT6369 efuse nvmem device holding the headphone trim.
+
+  nvmem-cell-names:
+    items:
+      - const: pmic-hp-efuse
+
+  reg-vant18-supply:
+    description: 1.8 V analog supply (MT6369 VANT18).
+
+  mediatek,bypass-vant18:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Whether to bypass the VANT18 supply dependency (0 or 1).
+
+required:
+  - compatible
+
+additionalProperties: false

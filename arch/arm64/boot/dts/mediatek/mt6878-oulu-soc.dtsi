@@ -307,36 +307,6 @@
 	};
 
 	/*
-	 * APU power controller/IOMMU/host. The host driver (mtk-apu) still
-	 * depends on the plinius LPM resource manager (mtk_lpm_infra_sleep_allow);
-	 * keep the nodes disabled until that support lands.
-	 */
-	apu_iommu: iommu@19010000 {
-		compatible = "mediatek,mt6878-apu-iommu";
-		reg = <0 0x19010000 0 0x1000>;
-		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>;
-		power-domains = <&apu_top>;
-		#iommu-cells = <1>;
-		status = "disabled";
-	};
-
-	apu: remoteproc@190e1000 {
-		compatible = "mediatek,mt6878-apu";
-		reg = <0 0x190e1000 0 0x1000>;
-		interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>;
-		iommus = <&apu_iommu 0>;
-		power-domains = <&apu_top>;
-		status = "disabled";
-	};
-
-	apu_top: power-controller@190f0000 {
-		compatible = "mediatek,mt6878-apu-top";
-		reg = <0 0x190f0000 0 0x1000>;
-		#power-domain-cells = <0>;
-		status = "disabled";
-	};
-
-	/*
 	 * Not yet described here because mainline has no MT6878 binding/data:
 	 * - efuse@11f10000: vendor "mediatek,devinfo" bitfields (mtk-efuse has
 	 *   no MT6878 layout; LVTS calibration is fallback default).
@@ -344,4 +314,193 @@
 	 * - MT6363 auxadc/temp: lives under the SPMI PMIC (PMIC fragment).
 	 * - SCP/SSPM/MCUPM remoteprocs: separate remoteproc work.
 	 */
+
+	/*
+	 * MT6878 I2C controllers (SoC-level prerequisite for the camera and
+	 * audio board fragments; overlaid from the MT6878 mainline DTSI).
+	 * Disabled here; each bus is enabled only by its gated bring-up
+	 * overlay. Addresses, IRQs and clock IDs are the SoC's.
+	 */
+	i2c0: i2c@11c20000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c20000 0 0x1000>, <0 0x11300200 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C0_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c1: i2c@11c21000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c21000 0 0x1000>, <0 0x11300280 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C1_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c2: i2c@11c22000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c22000 0 0x1000>, <0 0x11300300 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C2_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c4: i2c@11c23000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c23000 0 0x1000>, <0 0x11300480 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C4_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c7: i2c@11e02000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11e02000 0 0x1000>, <0 0x11300680 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ws CLK_IMP_W_S_I3C7_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		scl-gpio-id = <139>;
+		sda-gpio-id = <140>;
+		status = "disabled";
+	};
+
+	i2c8: i2c@11e03000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11e03000 0 0x1000>, <0 0x11300780 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ws CLK_IMP_W_S_I3C8_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c11: i2c@11d71000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11d71000 0 0x1000>, <0 0x11300a00 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ess CLK_IMP_ES_S_I3C11_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	/*
+	 * Audio front-end (audiosys) and its AFE child, from the MT6878
+	 * mainline port (karagos01/linux plinius, GPL-2.0, Jan Benedikt).
+	 * Disabled here; the audio board fragment overrides &afe pin states.
+	 * The AFE keeps CLK_IGNORE_UNUSED gates until the AUDIO power domain
+	 * is enabled in a gated overlay.
+	 */
+	audiosys: syscon@11050000 {
+		compatible = "mediatek,mt6878-audiosys", "syscon";
+		reg = <0 0x11050000 0 0x9000>;
+		#clock-cells = <1>;
+		status = "disabled";
+
+		afe: audio-controller {
+			compatible = "mediatek,mt6878-sound";
+			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,infracfg = <&infracfg_ao>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+			clocks = <&audiosys CLK_AFE_AUDIO_HOPPING>,
+				 <&audiosys CLK_AFE_AUDIO_F26M>,
+				 <&audiosys CLK_AFE_DL0_DAC>,
+				 <&audiosys CLK_AFE_DL0_DAC_HIRES>,
+				 <&audiosys CLK_AFE_DL0_PREDIS>,
+				 <&audiosys CLK_AFE_UL0_ADC>,
+				 <&audiosys CLK_AFE_UL0_ADC_HIRES>,
+				 <&audiosys CLK_AFE_UL1_ADC>,
+				 <&audiosys CLK_AFE_UL1_ADC_HIRES>,
+				 <&audiosys CLK_AFE_APLL1>,
+				 <&audiosys CLK_AFE_APLL2>,
+				 <&audiosys CLK_AFE_APLL_TUNER1>,
+				 <&audiosys CLK_AFE_APLL_TUNER2>,
+				 <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+				 <&topckgen CLK_TOP_MAINPLL_D4_D4>,
+				 <&topckgen CLK_TOP_AUD_1_SEL>,
+				 <&topckgen CLK_TOP_APLL1>,
+				 <&topckgen CLK_TOP_AUD_2_SEL>,
+				 <&topckgen CLK_TOP_APLL2>,
+				 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+				 <&topckgen CLK_TOP_APLL1_D4>,
+				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+				 <&topckgen CLK_TOP_APLL2_D4>,
+				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+				 <&topckgen CLK_TOP_APLL1_D2>,
+				 <&topckgen CLK_TOP_APLL2_D2>,
+				 <&topckgen CLK_TOP_APLL_SI1_MCK_SEL>,
+				 <&topckgen CLK_TOP_APLL_FMI2S_MCK_SEL>,
+				 <&topckgen CLK_TOP_APLL12_DIV_SI1>,
+				 <&topckgen CLK_TOP_TCK_26M_MX9>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO2>;
+			clock-names = "aud_hopping_clk",
+				      "aud_f26m_clk",
+				      "aud_dl0_dac_clk",
+				      "aud_dl0_dac_hires_clk",
+				      "aud_dl0_dac_predis_clk",
+				      "aud_ul0_adc_clk",
+				      "aud_ul0_adc_hires_clk",
+				      "aud_ul1_adc_clk",
+				      "aud_ul1_adc_hires_clk",
+				      "aud_apll1_clk",
+				      "aud_apll2_clk",
+				      "aud_apll_tuner1_clk",
+				      "aud_apll_tuner2_clk",
+				      "top_mux_audio_int",
+				      "top_mainpll_d4_d4",
+				      "top_mux_aud_1",
+				      "top_apll1_ck",
+				      "top_mux_aud_2",
+				      "top_apll2_ck",
+				      "top_mux_aud_eng1",
+				      "top_apll1_d4",
+				      "top_mux_aud_eng2",
+				      "top_apll2_d4",
+				      "top_mux_audio_h",
+				      "top_apll1_d2",
+				      "top_apll2_d2",
+				      "top_i2sin1_m_sel",
+				      "top_fmi2s_m_sel",
+				      "top_apll12_div_i2sin1",
+				      "top_clk26m_clk",
+				      "aud_slv_ck_peri",
+				      "aud_mst_ck_peri",
+				      "aud_intbus_ck_peri";
+			status = "disabled";
+		};
+	};
 };

@@ -59,13 +59,6 @@
 		status = "disabled";
 	};
 
-	mmsys0_config_clk: clock-controller@14000000 {
-		compatible = "mediatek,mt6878-mmsys0";
-		reg = <0 0x14000000 0 0x1000>;
-		#clock-cells = <1>;
-		status = "disabled";
-	};
-
 	ccu_main_clk: clock-controller@1b200000 {
 		compatible = "mediatek,mt6878-ccu";
 		reg = <0 0x1b200000 0 0x1000>;

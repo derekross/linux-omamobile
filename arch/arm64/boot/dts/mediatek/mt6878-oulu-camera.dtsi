@@ -4,7 +4,7 @@
  *
  * Include this from the oulu board DTS once the MT6878 SoC DTSI provides
  * the labels used here: &soc, &topckgen, &pio, &spm, &gce, &i2c2/3/4/7/8/10
- * and &smi_common_disp. With the camera nodes disabled by default, an
+ * (added in mt6878-oulu-soc.dtsi) and &smi_common_disp. With the camera nodes disabled by default, an
  * overlay enables one gate at a time (see device/oulu/ports/camera.md).
  *
  * Node data (addresses, IRQs, supplies, GPIOs, clock IDs, mux ids) comes
@@ -26,78 +26,88 @@
  * Fixed GPIO camera rails (MT6369/GPIO switches, from cust_oulu_camera_v4l2)
  */
 
-cam_ext_1v35: regulator-cam-ext-1v35 {
-	compatible = "regulator-fixed";
-	regulator-name = "cam_ext_1v35";
-	regulator-min-microvolt = <1350000>;
-	regulator-max-microvolt = <1350000>;
-	gpio = <&pio 58 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-	regulator-always-on;
-	regulator-boot-on;
-};
+/ {
+	cam_ext_1v35: regulator-cam-ext-1v35 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_ext_1v35";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+		gpio = <&pio 58 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+		status = "disabled";
+	};
 
-cam_iovdd_ldo: regulator-cam-iovdd {
-	compatible = "regulator-fixed";
-	regulator-name = "cam_iovdd_gpio_regulator";
-	regulator-min-microvolt = <1800000>;
-	regulator-max-microvolt = <1800000>;
-	gpio = <&pio 193 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_iovdd_ldo: regulator-cam-iovdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_iovdd_gpio_regulator";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 193 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_rm_avdd_ldo: regulator-cam-rm-avdd {
-	compatible = "regulator-fixed";
-	regulator-name = "rm_avdd_gpio_regulator";
-	regulator-min-microvolt = <1800000>;
-	regulator-max-microvolt = <1800000>;
-	gpio = <&pio 18 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_rm_avdd_ldo: regulator-cam-rm-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rm_avdd_gpio_regulator";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 18 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_rm_afdd_ldo: regulator-cam-rm-afdd {
-	compatible = "regulator-fixed";
-	regulator-name = "rm_afdd_gpio_regulator";
-	regulator-min-microvolt = <2800000>;
-	regulator-max-microvolt = <2800000>;
-	gpio = <&pio 21 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_rm_afdd_ldo: regulator-cam-rm-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rm_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 21 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_ft_afdd_ldo: regulator-cam-ft-afdd {
-	compatible = "regulator-fixed";
-	regulator-name = "ft_afdd_gpio_regulator";
-	regulator-min-microvolt = <2800000>;
-	regulator-max-microvolt = <2800000>;
-	gpio = <&pio 20 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_ft_afdd_ldo: regulator-cam-ft-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "ft_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 20 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_rw_afdd_ldo: regulator-cam-rw-afdd {
-	compatible = "regulator-fixed";
-	regulator-name = "rw_afdd_gpio_regulator";
-	regulator-min-microvolt = <2800000>;
-	regulator-max-microvolt = <2800000>;
-	gpio = <&pio 22 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_rw_afdd_ldo: regulator-cam-rw-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rw_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 22 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_oisvdd_ldo: regulator-cam-oisvdd {
-	compatible = "regulator-fixed";
-	regulator-name = "cam_oisvdd_gpio_regulator";
-	regulator-min-microvolt = <2800000>;
-	regulator-max-microvolt = <2800000>;
-	gpio = <&pio 194 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
-};
+	cam_oisvdd_ldo: regulator-cam-oisvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_oisvdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 194 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 
-cam_oidvin_ldo: regulator-cam-oidvin {
-	compatible = "regulator-fixed";
-	regulator-name = "cam_oidvin_gpio_regulator";
-	regulator-min-microvolt = <2800000>;
-	regulator-max-microvolt = <2800000>;
-	gpio = <&pio 23 GPIO_ACTIVE_HIGH>;
-	enable-active-high;
+	cam_oidvin_ldo: regulator-cam-oidvin {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_oidvin_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 23 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
 };
 
 /* --------------------------------------------------------------------------
@@ -174,17 +184,10 @@ cam_oidvin_ldo: regulator-cam-oidvin {
  */
 
 &soc {
-	camsys_main: clock-controller@1a000000 {
-		compatible = "mediatek,mt6878-camsys-main";
-		reg = <0x1a000000 0x1000>;
-		#clock-cells = <1>;
-		status = "disabled";
-	};
-
 	seninf: seninf@1a00e000 {
 		compatible = "mediatek,mt6878-seninf-core";
-		reg = <0x1a00e000 0x18000>,
-		      <0x11c80000 0x30000>;
+		reg = <0 0x1a00e000 0 0x18000>,
+		      <0 0x11c80000 0 0x30000>;
 		reg-names = "base", "ana-rx";
 		interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH 0>;
 		power-domains = <&spm MT6878_POWER_DOMAIN_CAM_MAIN>,
@@ -271,11 +274,11 @@ cam_oidvin_ldo: regulator-cam-oidvin {
 	 */
 	camsv5: camsv@1a104000 {
 		compatible = "mediatek,mt6878-camsv";
-		reg = <0x1a104000 0x1000>,
-		      <0x1a10c000 0x1000>,
-		      <0x1a114000 0x1000>,
-		      <0x1a124000 0x1000>,
-		      <0x1a000000 0x1000>;
+		reg = <0 0x1a104000 0 0x1000>,
+		      <0 0x1a10c000 0 0x1000>,
+		      <0 0x1a114000 0 0x1000>,
+		      <0 0x1a124000 0 0x1000>,
+		      <0 0x1a000000 0 0x1000>;
 		reg-names = "base", "inner", "dma", "scq", "camsys";
 		interrupts = <GIC_SPI 663 IRQ_TYPE_LEVEL_HIGH 0>,
 			     <GIC_SPI 664 IRQ_TYPE_LEVEL_HIGH 0>,

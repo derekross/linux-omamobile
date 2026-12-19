@@ -4,7 +4,7 @@
  *
  * Include after the MT6878 SoC base DTSI and the soc/power-domain fragment:
  *   &scpsys, MT6878_POWER_DOMAIN_DISP and mt6878-power.h are supplied by the
- *   SoC branch (scpsys: syscon@1c001000, power-controller). The display SMI
+ *   SoC branch (scpsys: syscon@1c001000, spm: power-controller). The display SMI
  *   and display IOMMU nodes from the soc fragment can be wired in later via
  *   mediatek,larb / iommus once their port IDs are defined.
  *
@@ -24,12 +24,12 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 
-&{/soc} {
+&soc {
 	mmsys: syscon@14000000 {
 		compatible = "mediatek,mt6878-mmsys0", "syscon";
 		reg = <0 0x14000000 0 0x1000>;
 		#clock-cells = <1>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		port {
@@ -48,7 +48,7 @@
 		reg = <0 0x14001000 0 0x1000>;
 		interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 	};
 
@@ -58,7 +58,7 @@
 		reg = <0 0x14002000 0 0x1000>;
 		interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -87,7 +87,7 @@
 		reg = <0 0x1400b000 0 0x1000>;
 		interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_COLOR0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -116,7 +116,7 @@
 		reg = <0 0x1400c000 0 0x1000>;
 		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_CCORR0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -145,7 +145,7 @@
 		reg = <0 0x1400e000 0 0x1000>;
 		interrupts = <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_AAL0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -174,7 +174,7 @@
 		reg = <0 0x1400f000 0 0x1000>;
 		interrupts = <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_GAMMA0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -203,7 +203,7 @@
 		reg = <0 0x14010000 0 0x1000>;
 		interrupts = <GIC_SPI 317 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_POSTMASK0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -232,7 +232,7 @@
 		reg = <0 0x14011000 0 0x1000>;
 		interrupts = <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_DITHER0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -261,7 +261,7 @@
 		reg = <0 0x14019000 0 0x1000>;
 		interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		status = "disabled";
 
 		ports {
@@ -304,7 +304,7 @@
 		clock-names = "engine", "digital", "hs";
 		phys = <&mipi_tx_config0>;
 		phy-names = "dphy";
-		power-domains = <&scpsys MT6878_POWER_DOMAIN_DISP>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 		status = "disabled";
@@ -352,6 +352,7 @@
 		regulator-name = "panel-vio";
 		gpio = <&pio 188 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		status = "disabled";
 	};
 
 	panel_dvdd: regulator-panel-dvdd {
@@ -359,6 +360,7 @@
 		regulator-name = "panel-dvdd";
 		gpio = <&pio 28 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		status = "disabled";
 	};
 
 	panel_vci: regulator-panel-vci {
@@ -366,5 +368,6 @@
 		regulator-name = "panel-vci";
 		gpio = <&pio 185 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		status = "disabled";
 	};
 };

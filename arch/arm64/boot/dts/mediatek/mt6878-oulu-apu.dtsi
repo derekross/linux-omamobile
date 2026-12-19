@@ -53,17 +53,17 @@
 		status = "disabled";
 	};
 
+	/*
+	 * APU IOMMU: bound by mainline mtk_iommu MT6878 APU platform data
+	 * (one-bank APU aperture in the SoC branch). The APU branch's separate
+	 * mtk-apu-iommu scaffold driver was dropped as a duplicate match; the
+	 * four-bank SMMU1 wrapper remains a follow-up in mtk_iommu. Only the
+	 * main IRQ (597) is described until that driver supports four banks.
+	 */
 	apu_iommu: iommu@19010000 {
 		compatible = "mediatek,mt6878-apu-iommu";
 		reg = <0 0x19010000 0 0x5000>;
-		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 598 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 599 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
-		interrupt-names = "main", "bank1", "bank2", "bank3", "bank4";
-		mediatek,apu-power = <&apusys_rv>;
-		/* power-domains = <&scpsys MT6878_POWER_DOMAIN_APU>; */
+		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>;
 		#iommu-cells = <1>;
 		status = "disabled";
 	};

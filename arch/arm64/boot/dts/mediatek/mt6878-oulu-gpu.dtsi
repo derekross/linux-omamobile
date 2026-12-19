@@ -49,14 +49,14 @@
 	};
 };
 
-&{/soc} {
+&soc {
 	/*
 	 * GIC cells match the MT6878 SoC DTSI (#interrupt-cells = <4>).
 	 *
 	 * Stock has five Mali interrupts (JOB 271, MMU 270, GPU 269,
 	 * EVENT 272, PWR 273); Panthor uses the first three and pulls the
 	 * power state from the GPUEB. GIC_SPI 273 is also the GPUEB mailbox
-	 * interrupt and is owned by gpueb_mbox below.
+	 * interrupt and is owned by gpueb_mbox in mt6878-oulu-soc.dtsi.
 	 */
 	gpu: gpu@13000000 {
 		compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
@@ -82,16 +82,6 @@
 		 * a devfreq cooling device). The LVTS MT6878 support is a
 		 * separate series.
 		 */
-		status = "disabled";
-	};
-
-	gpueb_mbox: mailbox@13c3fd80 {
-		compatible = "mediatek,mt6878-gpueb-mbox";
-		reg = <0x0 0x13c3fd80 0x0 0x280>,
-		      <0x0 0x13c62000 0x0 0x7c>;
-		reg-names = "data", "ctl";
-		interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
-		#mbox-cells = <1>;
 		status = "disabled";
 	};
 

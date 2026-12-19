@@ -15,6 +15,17 @@
 #include "mt6878-oulu-input.dtsi"
 #include "mt6878-oulu-sensors.dtsi"
 #include "mt6878-oulu-nfc.dtsi"
+#include "mt6878-oulu-display.dtsi"
+#include "mt6878-oulu-gpu.dtsi"
+#include "mt6878-oulu-camera.dtsi"
+#include "mt6878-oulu-audio.dtsi"
+/*
+ * Blocked on the PMIC branch: needs mt6369, mt6369_adc, mt6369_efuse and
+ * mt6369_vant18 from mt6878-oulu-pmic.dtsi. Uncomment once that fragment is
+ * included by the board DTS:
+ * #include "mt6878-oulu-audio-pmic.dtsi"
+ */
+#include "mt6878-oulu-apu.dtsi"
 
 / {
 	model = "Motorola Edge 2025 (XT2519V)";

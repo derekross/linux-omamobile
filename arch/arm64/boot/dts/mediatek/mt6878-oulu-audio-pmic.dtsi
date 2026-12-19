@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Edge 2025 (oulu) MT6369 codec and sound-card nodes split out of
+ * mt6878-oulu-audio.dtsi during the multimedia integration: this part needs
+ * labels (mt6369, mt6369_adc, mt6369_efuse, mt6369_vant18) that the PMIC
+ * branch provides in mt6878-oulu-pmic.dtsi. Include this file after the PMIC
+ * fragment; until then the board DTS does not include it.
+ *
+ * Node values come from the stock oulu device tree (see
+ * device/oulu/ports/audio.md).
+ */
+
+&mt6369 {
+	mt6369_codec: codec {
+		compatible = "mediatek,mt6369-sound";
+		mediatek,dmic-mode = <0>;
+		mediatek,mic-type = <1 1 1>;
+		io-channels = <&mt6369_adc 0x0c>;
+		io-channel-names = "pmic_hpofs_cal";
+		nvmem = <&mt6369_efuse>;
+		nvmem-cell-names = "pmic-hp-efuse";
+		reg-vant18-supply = <&mt6369_vant18>;
+		mediatek,bypass-vant18 = <1>;
+	};
+
+	/*
+	 * Headset accessory detection. The mainline mt6369-accdet driver is
+	 * not ported yet (see device/oulu/ports/audio.md); keep the node
+	 * disabled until the driver lands so it does not defer or warn.
+	 */
+	accdet: accdet {
+		compatible = "mediatek,mt6369-accdet";
+		accdet-name = "mt63xx-accdet";
+		accdet-mic-vol = <7>;
+		accdet-plugout-debounce = <1>;
+		accdet-mic-mode = <1>;
+		eint_use_ext_res = <0>;
+		headset-mode-setting = <0x500 0x500 1 0x1f0
+					0x800 0x800 0x20 0x44
+					0x4 0x1
+					0x5 0x3 0x3 0x5 0xe>;
+		headset-use-ap-eint = <0>;
+		headset-eint-num = <0>;
+		headset-eint-trig-mode = <1>;
+		headset-key-mode = <0>;
+		headset-three-key-threshold = <0 80 220 400>;
+		headset-three-key-threshold-CDD = <0 121 192 600>;
+		headset-four-key-threshold = <0 58 121 192 400>;
+		io-channels = <&mt6369_adc 0x09>;
+		io-channel-names = "pmic_accdet";
+		nvmem = <&mt6369_efuse>;
+		nvmem-cell-names = "mt63xx-accdet-efuse";
+		status = "disabled";
+	};
+};
+
+/ {
+	sound: sound {
+		compatible = "mediatek,mt6878-mt6369-sound";
+		mediatek,platform = <&afe>;
+		mediatek,audio-codec = <&mt6369_codec>;
+		mediatek,ipm = <1>;
+		mediatek,spk-i2s = <25 24>;
+
+		/* Disabled by default; enable by overlay after audio bring-up. */
+		status = "disabled";
+
+		mediatek,speaker-codec {
+			sound-dai = <&aw882xx_smartpa_rcv &aw882xx_smartpa_spk>;
+		};
+	};
+};

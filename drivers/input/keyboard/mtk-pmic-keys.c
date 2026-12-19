@@ -144,11 +144,9 @@ static const struct mtk_pmic_regs mt6359_regs = {
  */
 static const struct mtk_pmic_regs mt6363_regs = {
 	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
-		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS,
-				   0x2, 0, 0, 0),
+		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS, 0x2, 0, 0, 0),
 	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
-		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS,
-				   0x8, 0, 0, 0),
+		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS, 0x8, 0, 0, 0),
 	.pmic_rst_reg = MT6363_STRUP_CON11,
 	.rst_lprst_mask = 0,
 	.key_release_irq = true,
@@ -249,11 +247,13 @@ static int mtk_pmic_key_setup(struct mtk_pmic_keys *keys,
 
 	info->keys = keys;
 
-	ret = regmap_update_bits(keys->regmap, info->regs->intsel_reg,
-				 info->regs->intsel_mask,
-				 info->regs->intsel_mask);
-	if (ret < 0)
-		return ret;
+	if (info->regs->intsel_mask) {
+		ret = regmap_update_bits(keys->regmap, info->regs->intsel_reg,
+					 info->regs->intsel_mask,
+					 info->regs->intsel_mask);
+		if (ret < 0)
+			return ret;
+	}
 
 	ret = devm_request_threaded_irq(keys->dev, info->irq, NULL,
 					mtk_pmic_keys_irq_handler_thread,
@@ -349,6 +349,7 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 {
 	int error, index = 0;
 	unsigned int keycount;
+	struct mt6397_chip *pmic_chip;
 	struct device_node *node = pdev->dev.of_node;
 	static const char *const irqnames[] = { "powerkey", "homekey" };
 	static const char *const irqnames_r[] = { "powerkey_r", "homekey_r" };
@@ -363,11 +364,12 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	keys->dev = &pdev->dev;
-	/* SPMI PMICs register their regmap on the parent device */
 	keys->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!keys->regmap) {
-		struct mt6397_chip *pmic_chip = dev_get_drvdata(pdev->dev.parent);
-
+		/* Older MFDs (MT6397 and siblings) keep the regmap in drvdata */
+		pmic_chip = dev_get_drvdata(pdev->dev.parent);
+		if (!pmic_chip)
+			return -EPROBE_DEFER;
 		keys->regmap = pmic_chip->regmap;
 	}
 	mtk_pmic_regs = of_id->data;
@@ -433,7 +435,8 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return error;
 	}
 
-	mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
+	if (mtk_pmic_regs->rst_lprst_mask)
+		mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
 
 	platform_set_drvdata(pdev, keys);
 

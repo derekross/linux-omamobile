@@ -10,6 +10,7 @@
 #include "mt6878-oulu-media.dtsi"
 #include "mt6878-oulu-pmic.dtsi"
 #include "mt6878-oulu-charge.dtsi"
+#include "mt6878-oulu-perf.dtsi"
 #include "mt6878-oulu-usb.dtsi"
 #include "mt6878-oulu-storage.dtsi"
 #include "mt6878-oulu-input.dtsi"

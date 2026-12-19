@@ -72,16 +72,6 @@
 		status = "disabled";
 	};
 
-	wifi: wifi@18000000 {
-		compatible = "mediatek,mt6878-wifi";
-		reg = <0x0 0x18000000 0x0 0x700000>;
-		interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
-			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
-		memory-region = <&wifi_dma>;
-		mediatek,connsys = <&consys>;
-		status = "disabled";
-	};
-
 	bluetooth: bluetooth@18800000 {
 		compatible = "mediatek,mt6878-bluetooth";
 		reg = <0x0 0x18000000 0x0 0x61000>,
@@ -115,6 +105,23 @@
 		/* Stock uses GPIO143/144 as external L1/L5 eLNA enables. */
 		pinctrl-names = "default";
 		pinctrl-0 = <&gps_elna_pins>;
+		status = "disabled";
+	};
+};
+
+/*
+ * Place the WiFi device on the SoC simple-bus: it shares the 0x18000000 base
+ * with connsys, so keeping both under the root node trips dtc's
+ * unique_unit_address warning even though only the WiFi block spans 0x700000.
+ */
+&soc {
+	wifi: wifi@18000000 {
+		compatible = "mediatek,mt6878-wifi";
+		reg = <0x0 0x18000000 0x0 0x700000>;
+		interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
+		memory-region = <&wifi_dma>;
+		mediatek,connsys = <&consys>;
 		status = "disabled";
 	};
 };

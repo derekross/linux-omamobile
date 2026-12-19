@@ -53,7 +53,6 @@ properties:
           - mediatek,mt6878-vdecsys
           - mediatek,mt6878-vencsys
           - mediatek,mt6878-mdpsys
-          - mediatek,mt6878-mmsys0
           - mediatek,mt6878-ccu
 
   reg:
@@ -108,12 +107,6 @@ examples:
     mdpsys: clock-controller@1f000000 {
         compatible = "mediatek,mt6878-mdpsys";
         reg = <0x1f000000 0x1000>;
-        #clock-cells = <1>;
-    };
-
-    mmsys0: clock-controller@14000000 {
-        compatible = "mediatek,mt6878-mmsys0";
-        reg = <0x14000000 0x1000>;
         #clock-cells = <1>;
     };
 

@@ -262,6 +262,7 @@ properties:
 
       - items:
           - enum:
+              - motorola,jeter
               - xiaomi,riva
               - xiaomi,rolex
               - xiaomi,tiare

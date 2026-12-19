@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Fingerprint sensor descriptions for the Motorola Edge 2025 (oulu,
+ * MT6878).  Stock DT (oulu-fps.dtsi, DTBO fragment@53/54) enables both a
+ * JiiOV sensor on SPI1 chip select 1 and a Goodix GF9578 on chip select 0
+ * because the overlay is shared across SKUs; the JiiOV stack is the one
+ * declared in VINTF, the Goodix one is the alternate.
+ *
+ * Both sensors are driven through the Trustonic Kinibi TEE in stock
+ * Android: JiiOV uses the ANC trustlet 0302 and DrSpi 031c, Goodix uses
+ * GF_TA 0506 and DrGoodixUtils 0507, all in /app/mcRegistry.  The normal
+ * world owns MT6369 VFP (3.3 V), reset GPIO155 and interrupt GPIO8.
+ * Nodes stay disabled here and are enabled by a bring-up overlay.
+ *
+ * SPI1 pins: GPIO60 CLK, GPIO61 CSB, GPIO62 MO, GPIO63 MI (SPI1_MI on 63).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "mt6878-pinfunc.h"
+
+&pio {
+	fingerfp_rst_high: fingerfp-rst-high {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	fingerfp_rst_low: fingerfp-rst-low {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	fingerfp_irq_active: fingerfp-irq-active {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	fingerfp_spi_active: fingerfp-spi-active {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO63__FUNC_SPI1_MI>,
+				 <PINMUX_GPIO61__FUNC_SPI1_CSB>,
+				 <PINMUX_GPIO62__FUNC_SPI1_MO>,
+				 <PINMUX_GPIO60__FUNC_SPI1_CLK>;
+			drive-strength = <2>;
+		};
+	};
+
+	fingerfp_spi_default: fingerfp-spi-default {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO63__FUNC_GPIO63>,
+				 <PINMUX_GPIO61__FUNC_GPIO61>,
+				 <PINMUX_GPIO62__FUNC_GPIO62>,
+				 <PINMUX_GPIO60__FUNC_GPIO60>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+};
+
+/*
+ * Stock marks SPI1 "tee-only" with mediatek,pad-select = <0>, <1>, because
+ * DrSpi performs the transfers from the secure world while Kinibi runs.
+ * SPI1 itself is described by the SoC DTSI; this fragment only adds the
+ * fingerprint children, disabled by default.
+ */
+&spi1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	jiiov_tee: fingerprint@1 {
+		compatible = "jiiov,fingerprint";
+		reg = <1>;
+		spi-max-frequency = <8000000>;
+		interrupt-parent = <&pio>;
+		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&mt6369_vfp>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fingerfp_spi_active>,
+			    <&fingerfp_rst_high>,
+			    <&fingerfp_irq_active>;
+		status = "disabled";
+	};
+
+	/*
+	 * The alternate Goodix GF9578 is on SPI1 chip select 0 in stock DT
+	 * (goodix_tee@0, a stub with no board-control properties).  It is
+	 * modelled below as a platform node because the secure world owns
+	 * the SPI bus; only one of the two fingerprint devices is fitted.
+	 */
+};
+
+/*
+ * Alternate Goodix GF9578 path: stock puts the board-control properties on
+ * the &odm/goodix_fp node (mediatek,fingerprint-goodix) rather than on
+ * goodix_tee@0, and uses SPI1 chip select 0.  Model it as a platform node
+ * for goodix-fp, which owns only the supply, reset and IRQ lines and
+ * exposes /dev/goodix_fp + netlink 30.  Enabling both fingerprint nodes at
+ * once is invalid.
+ */
+/ {
+	fingerprint_goodix: fingerprint-goodix {
+		compatible = "goodix,goodix-fp";
+		interrupt-parent = <&pio>;
+		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&mt6369_vfp>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fingerfp_rst_high>,
+			    <&fingerfp_irq_active>;
+		status = "disabled";
+	};
+};

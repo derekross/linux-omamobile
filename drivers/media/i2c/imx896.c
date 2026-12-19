@@ -41,6 +41,8 @@
 #include <media/v4l2-fwnode.h>
 #include <media/v4l2-mediabus.h>
 
+#include "imx896-regs.h"
+
 #define IMX896_REG_CHIP_ID		CCI_REG16(0x0016)
 #define IMX896_CHIP_ID			0x0896
 #define IMX896_REG_FRAME_COUNT		CCI_REG16(0x0005)
@@ -143,6 +145,8 @@ struct imx896_variant {
 	/* after delay_supply, after the supplies, after reset/clock, after the other */
 	u32 delays_us[4];
 	bool reset_before_clock;
+	bool clock_first;		/* MCLK before supplies, per stock oulu */
+	const u32 *supply_delays_us;	/* per-supply delay when clock_first */
 	bool direct_page;		/* standard registers through 0xfcfc */
 	bool clock_enable;		/* reset as the GN1, then enable the clock */
 	u32 soft_reset_us;
@@ -160,6 +164,10 @@ static const char * const imx896_supplies[] = {
 	"dovdd", "avdd", "avdd2", "dvdd", "afvdd",
 };
 
+static const u32 imx896_oulu_supply_delays_us[] = {
+	1000, 1000, 3000, 9000, 0,
+};
+
 static const struct imx896_variant imx896_variant = {
 	.name = "IMX896",
 	.model = "imx896",
@@ -170,6 +178,8 @@ static const struct imx896_variant imx896_variant = {
 	.delay_supply = -1,
 	.delays_us = { 0, 1000, 1000, 5000 },
 	.reset_before_clock = false,
+	.clock_first = true,
+	.supply_delays_us = imx896_oulu_supply_delays_us,
 	.crop_x_div = 1,
 };
 
@@ -207,6 +217,8 @@ struct imx896 {
 	const struct firmware *fw;
 	u32 code;
 	u32 exposure_margin;
+	u16 again_min;
+	u16 again_max;
 	const struct imx896_reg *init_regs;
 	unsigned int num_init_regs;
 	struct imx896_mode modes[IMX896_MAX_MODES];
@@ -393,6 +405,89 @@ static void imx896_limit_line_rate(struct imx896 *s, struct imx896_mode *mode)
 	mode->min_frame_length = min(fl, mode->frame_length);
 }
 
+static int imx896_parse_builtin(struct imx896 *s, const u16 (*pairs)[2],
+				unsigned int count,
+				const struct imx896_reg **out)
+{
+	struct imx896_reg *regs;
+	unsigned int i;
+
+	regs = devm_kcalloc(s->dev, count, sizeof(*regs), GFP_KERNEL);
+	if (!regs)
+		return -ENOMEM;
+	for (i = 0; i < count; i++) {
+		regs[i].addr = pairs[i][0];
+		regs[i].val = pairs[i][1];
+		regs[i].width = 1;
+	}
+	*out = regs;
+	return 0;
+}
+
+static int imx896_set_builtin_mode(struct imx896 *s,
+				   const u16 (*pairs)[2], unsigned int count,
+				   u32 width, u32 height, u32 line_length,
+				   u32 frame_length)
+{
+	struct imx896_mode *m = &s->modes[s->num_modes];
+	int ret;
+
+	memset(m, 0, sizeof(*m));
+	m->width = width;
+	m->height = height;
+	m->line_length = line_length;
+	m->table_line_length = line_length;
+	m->frame_length = frame_length;
+	m->min_frame_length = frame_length;
+	m->pixel_rate = 1360000000;
+	m->link_freq = 1983333333;
+	m->crop = (struct v4l2_rect){ 0, 0, width, height };
+	ret = imx896_parse_builtin(s, pairs, count, &m->regs);
+	if (ret)
+		return ret;
+	m->num_regs = count;
+	s->num_modes++;
+	return 0;
+}
+
+static int imx896_load_builtin(struct imx896 *s)
+{
+	int ret;
+
+	s->code = imx896_mbus_codes[3];	/* RAW_4CELL_HW_BAYER_B: BGGR */
+	s->exposure_margin = 48;
+	s->again_min = 0;
+	s->again_max = 0x3f00;
+
+	ret = imx896_parse_builtin(s, imx896_init_regs,
+				   ARRAY_SIZE(imx896_init_regs),
+				   &s->init_regs);
+	if (ret)
+		return ret;
+	s->num_init_regs = ARRAY_SIZE(imx896_init_regs);
+
+	ret = imx896_set_builtin_mode(s, imx896_preview_regs,
+				      ARRAY_SIZE(imx896_preview_regs),
+				      4096, 3072, 11904, 3791);
+	if (ret)
+		return ret;
+	ret = imx896_set_builtin_mode(s, imx896_hs_video_regs,
+				      ARRAY_SIZE(imx896_hs_video_regs),
+				      2048, 1152, 4264, 2630);
+	if (ret)
+		return ret;
+	ret = imx896_set_builtin_mode(s, imx896_custom1_regs,
+				      ARRAY_SIZE(imx896_custom1_regs),
+				      4096, 3072, 14032, 3225);
+	if (ret)
+		return ret;
+
+	s->native.width = 4096;
+	s->native.height = 3072;
+	dev_info(s->dev, "using built-in GPL IMX896 register tables\n");
+	return 0;
+}
+
 static int imx896_load_data(struct imx896 *s)
 {
 	const struct imx896_fw_header *h;
@@ -403,13 +498,14 @@ static int imx896_load_data(struct imx896 *s)
 
 	ret = device_property_read_string(s->dev, "firmware-name", &name);
 	if (ret)
-		return dev_err_probe(s->dev, ret, "no firmware-name\n");
+		return imx896_load_builtin(s);
 
 	ret = request_firmware(&s->fw, name, s->dev);
-	if (ret)
-		return dev_err_probe(s->dev, ret,
-				     "%s missing: generate it with tools/extract-camera-data\n",
-				     name);
+	if (ret) {
+		dev_info(s->dev, "%s not found (%d), using built-in GPL IMX896 tables\n",
+			 name, ret);
+		return imx896_load_builtin(s);
+	}
 
 	if (s->fw->size < sizeof(*h))
 		goto bad;
@@ -431,6 +527,8 @@ static int imx896_load_data(struct imx896 *s)
 	/* a vertical flip starts the readout on the other row pair */
 	s->code = imx896_mbus_codes[s->vflip ? bayer ^ 2 : bayer];
 	s->exposure_margin = le16_to_cpu(h->exposure_margin);
+	s->again_min = le16_to_cpu(h->again_min);
+	s->again_max = le16_to_cpu(h->again_max);
 
 	ret = imx896_parse_regs(s, le32_to_cpu(h->init_offset),
 				le32_to_cpu(h->init_count), &s->init_regs);
@@ -575,15 +673,33 @@ static int imx896_power_on(struct device *dev)
 
 	gpiod_set_value_cansleep(s->reset, 1);
 
+	if (v->clock_first) {
+		ret = clk_prepare_enable(s->mclk);
+		if (ret)
+			goto err_reset;
+		fsleep(1000);
+	}
+
 	for (i = 0; i < v->num_supplies; i++) {
 		if (!s->supplies[i])
 			continue;
 		ret = regulator_enable(s->supplies[i]);
 		if (ret)
 			goto err_supplies;
-		if (i == v->delay_supply)
+		if (v->clock_first) {
+			if (v->supply_delays_us && v->supply_delays_us[i])
+				fsleep(v->supply_delays_us[i]);
+		} else if (i == v->delay_supply) {
 			fsleep(s->delays_us[0]);
+		}
 	}
+
+	if (v->clock_first) {
+		gpiod_set_value_cansleep(s->reset, 0);
+		fsleep(s->delays_us[3]);
+		return 0;
+	}
+
 	fsleep(s->delays_us[1]);
 
 	if (v->reset_before_clock) {
@@ -592,8 +708,10 @@ static int imx896_power_on(struct device *dev)
 	}
 
 	ret = clk_prepare_enable(s->mclk);
-	if (ret)
-		goto err_reset;
+	if (ret) {
+		i = v->num_supplies;
+		goto err_supplies;
+	}
 
 	if (v->reset_before_clock) {
 		fsleep(s->delays_us[3]);
@@ -605,13 +723,14 @@ static int imx896_power_on(struct device *dev)
 
 	return 0;
 
-err_reset:
-	gpiod_set_value_cansleep(s->reset, 1);
-	i = v->num_supplies;
 err_supplies:
 	while (--i >= 0)
 		if (s->supplies[i])
 			regulator_disable(s->supplies[i]);
+	if (v->clock_first)
+		clk_disable_unprepare(s->mclk);
+err_reset:
+	gpiod_set_value_cansleep(s->reset, 1);
 	return ret;
 }
 
@@ -735,7 +854,6 @@ static void imx896_update_mode_ctrls(struct imx896 *s)
 
 static int imx896_init_controls(struct imx896 *s)
 {
-	const struct imx896_fw_header *h = (const void *)s->fw->data;
 	struct v4l2_ctrl_handler *hdl = &s->ctrls;
 	struct v4l2_fwnode_device_properties props;
 	const struct imx896_mode *m = s->mode;
@@ -765,9 +883,9 @@ static int imx896_init_controls(struct imx896 *s)
 					m->frame_length - s->exposure_margin, 1,
 					m->frame_length / 2);
 
-	again_min = clamp_t(u16, le16_to_cpu(h->again_min), IMX896_AGAIN_MIN,
+	again_min = clamp_t(u16, s->again_min, IMX896_AGAIN_MIN,
 			    IMX896_AGAIN_MAX);
-	again_max = clamp_t(u16, le16_to_cpu(h->again_max), again_min,
+	again_max = clamp_t(u16, s->again_max, again_min,
 			    IMX896_AGAIN_MAX);
 	v4l2_ctrl_new_std(hdl, &imx896_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  again_min, again_max, 1, again_min);
@@ -1226,7 +1344,8 @@ err_ctrls:
 err_power:
 	imx896_power_off(dev);
 err_fw:
-	release_firmware(s->fw);
+	if (s->fw)
+		release_firmware(s->fw);
 	return ret;
 }
 
@@ -1243,7 +1362,8 @@ static void imx896_remove(struct i2c_client *client)
 	if (!pm_runtime_status_suspended(s->dev))
 		imx896_power_off(s->dev);
 	pm_runtime_set_suspended(s->dev);
-	release_firmware(s->fw);
+	if (s->fw)
+		release_firmware(s->fw);
 }
 
 static DEFINE_RUNTIME_DEV_PM_OPS(imx896_pm_ops, imx896_power_off,
@@ -1266,5 +1386,5 @@ static struct i2c_driver imx896_driver = {
 };
 module_i2c_driver(imx896_driver);
 
-MODULE_DESCRIPTION("Samsung IMX896, S5K3J1, S5KGM5 and S5KGN8 sensor driver");
+MODULE_DESCRIPTION("Sony IMX896 image sensor driver");
 MODULE_LICENSE("GPL");

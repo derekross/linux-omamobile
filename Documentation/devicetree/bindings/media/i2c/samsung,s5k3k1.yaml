@@ -11,9 +11,8 @@ maintainers:
 
 description:
   Samsung S5K3K1 telephoto Bayer sensor of the Motorola Edge 2025 (oulu),
-  3648x2736 RAW10 over a 4-lane MIPI D-PHY link. The mainline driver is a
-  probe stub; it identifies the chip and powers the rails, and streaming
-  waits for a register-list loader.
+  3648x2736 RAW10 over a 4-lane MIPI D-PHY link. The driver streams with
+  built-in GPL-2.0 register tables from Motorola's mtkcam sensor source.
 
 properties:
   compatible:
@@ -48,6 +47,9 @@ properties:
         unevaluatedProperties: false
 
         properties:
+          bus-type:
+            const: 4
+
           data-lanes:
             items:
               - const: 1
@@ -56,6 +58,7 @@ properties:
               - const: 4
 
         required:
+          - bus-type
           - link-frequencies
 
 required:

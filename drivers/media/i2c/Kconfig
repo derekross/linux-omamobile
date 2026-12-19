@@ -855,32 +855,30 @@ config VIDEO_IMX896
 	help
 	  This is a V4L2 sensor driver for the Sony IMX896 50MP raw camera
 	  sensor, used as the main camera of the Motorola Edge 2025 (oulu).
-	  Initialisation and mode register lists are loaded from a data file
-	  generated from the user's own phone firmware (firmware-name).
+	  It runs from built-in GPL-2.0 register tables, optionally overridden
+	  by a data file generated from the user's own phone firmware.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called imx896.
 
 config VIDEO_S5KJN1S
-	tristate "Samsung S5KJNS sensor support (probe stub)"
+	tristate "Samsung S5KJNS/S5KJNS-UW sensor support"
 	select V4L2_CCI_I2C
 	help
-	  Probe-only V4L2 driver for the Samsung S5KJNS 50MP raw sensor used
-	  as the front and ultra-wide camera of the Motorola Edge 2025 (oulu).
-	  Chip identification and power sequencing work; streaming waits for
-	  a register-list loader.
+	  V4L2 driver for the Samsung S5KJNS 50MP raw sensor used as the front
+	  and ultra-wide camera of the Motorola Edge 2025 (oulu), with built-in
+	  GPL-2.0 power, init, mode and control sequences.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called s5kjn1s.
 
 config VIDEO_S5K3K1
-	tristate "Samsung S5K3K1 sensor support (probe stub)"
+	tristate "Samsung S5K3K1 sensor support"
 	select V4L2_CCI_I2C
 	help
-	  Probe-only V4L2 driver for the Samsung S5K3K1 12MP raw telephoto
-	  sensor used on the Motorola Edge 2025 (oulu). Chip identification
-	  and power sequencing work; streaming waits for a register-list
-	  loader.
+	  V4L2 driver for the Samsung S5K3K1 12MP raw telephoto sensor used on
+	  the Motorola Edge 2025 (oulu), with built-in GPL-2.0 power, init,
+	  mode and control sequences.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called s5k3k1.

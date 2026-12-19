@@ -11,9 +11,9 @@ maintainers:
 
 description:
   Sony IMX896 50 MP Bayer sensor, the main camera of the Motorola Edge
-  2025 (oulu). The register initialisation and readout modes are loaded
-  from a data file generated from the user's own phone firmware and named
-  by firmware-name (version 2 "OSCS" layout, see the imx896 driver).
+  2025 (oulu). Built-in GPL-2.0 register tables initialise the sensor and
+  provide the readout modes; an optional data file named by firmware-name
+  can override them (version 2 "OSCS" layout, see the imx896 driver).
 
 allOf:
   - $ref: /schemas/media/video-interface-devices.yaml#
@@ -50,7 +50,9 @@ properties:
 
   firmware-name:
     maxItems: 1
-    description: Sensor data file generated from the user's own firmware.
+    description:
+      Optional sensor data file generated from the user's own firmware. When
+      absent or missing, the driver uses its built-in GPL-2.0 register tables.
 
   sony,power-delays-us:
     $ref: /schemas/types.yaml#/definitions/uint32-array
@@ -75,7 +77,7 @@ properties:
 
         properties:
           bus-type:
-            enum: [2, 4]
+            enum: [1, 4]
 
           data-lanes:
             minItems: 1
@@ -95,7 +97,6 @@ required:
   - avdd2-supply
   - dvdd-supply
   - afvdd-supply
-  - firmware-name
   - port
 
 unevaluatedProperties: false
@@ -121,9 +122,9 @@ examples:
 
             port {
                 endpoint {
-                    bus-type = <4>;
+                    bus-type = <1>;
                     data-lanes = <1 2 3>;
-                    link-frequencies = /bits/ 64 <4533333333>;
+                    link-frequencies = /bits/ 64 <1983333333>;
                     remote-endpoint = <&seninf_csi_port_1_in>;
                 };
             };

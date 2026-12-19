@@ -10,14 +10,16 @@ maintainers:
   - Derek Ross <derekross@gmail.com>
 
 description:
-  Samsung S5KJNS front and ultra-wide Bayer sensor of the Motorola Edge 2025 (oulu),
-  4080x3060 RAW10 over a 4-lane MIPI D-PHY link. The mainline driver is a
-  probe stub; it identifies the chip and powers the rails, and streaming
-  waits for a register-list loader.
+  Samsung S5KJNS front (4080x3060) and S5KJNS-UW ultra-wide (3840x2880)
+  Bayer sensor of the Motorola Edge 2025 (oulu), RAW10 over a 4-lane MIPI
+  D-PHY link. The driver streams with built-in GPL-2.0 register tables from
+  Motorola's mtkcam sensor sources.
 
 properties:
   compatible:
-    const: samsung,s5kjn1s
+    enum:
+      - samsung,s5kjn1s
+      - samsung,s5kjns-uw
 
   reg:
     maxItems: 1
@@ -48,6 +50,9 @@ properties:
         unevaluatedProperties: false
 
         properties:
+          bus-type:
+            const: 4
+
           data-lanes:
             items:
               - const: 1
@@ -56,6 +61,7 @@ properties:
               - const: 4
 
         required:
+          - bus-type
           - link-frequencies
 
 required:

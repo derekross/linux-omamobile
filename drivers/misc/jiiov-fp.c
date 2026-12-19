@@ -16,11 +16,14 @@
  *  - counts interrupts and wakes poll()/read() waiters (threaded IRQ);
  *  - sends a one-byte event to the last netlink protocol 30 listener;
  *  - optionally proxies SPI transfers to /dev/jiiov_fp (JIIOV_FP_IOC_*)
- *    so the sensor can be probed from userspace before TEE works.
+ *    so the sensor can be probed from userspace before TEE works;
+ *  - accepts the stock anc_fps_mmi.ko 0x61xx ioctls that the vendor
+ *    anc.hal.so issues (magic 'a', including 0x40106112 and 0x80016113).
  *
- * It does not implement the vendor anc_fps_mmi ioctl/sysfs ABI; matching
- * that ABI needs either the vendor source or the vendor HAL in a sandbox
- * with a shim.  No images or templates pass through this driver.
+ * The stock sysfs attributes (pinctl_set, device_power, hw_reset, irq_set,
+ * netlink_event, resource_set) are not implemented; the observed vendor
+ * anc.hal.so uses only the ioctls.  No images or templates pass through
+ * this driver.
  */
 
 #include <linux/compat.h>
@@ -76,6 +79,8 @@ struct jiiov_fp {
 	u32 reset_count;
 	bool powered;
 	bool irq_enabled;
+	bool irq_masked;
+	char product_id[17];
 };
 
 /* One sensor per phone; the netlink input callback has no context pointer. */
@@ -134,6 +139,9 @@ static void jiiov_fp_nl_send(struct jiiov_fp *fp, u8 event)
 static irqreturn_t jiiov_fp_irq_thread(int irq, void *data)
 {
 	struct jiiov_fp *fp = data;
+
+	if (READ_ONCE(fp->irq_masked))
+		return IRQ_HANDLED;
 
 	WRITE_ONCE(fp->irq_count, READ_ONCE(fp->irq_count) + 1);
 	wake_up_interruptible(&fp->readq);
@@ -270,6 +278,68 @@ static int jiiov_fp_spi_xfer(struct jiiov_fp *fp,
 	return ret;
 }
 
+static long jiiov_fp_stock_ioctl(struct jiiov_fp *fp, unsigned int cmd,
+				 void __user *uarg)
+{
+	switch (cmd) {
+	case JIIOV_FP_STOCK_IOC_RESET:
+		jiiov_fp_reset_locked(fp);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_REQUEST_RESOURCE:
+	case JIIOV_FP_STOCK_IOC_RELEASE_RESOURCE:
+		return 0;
+	case JIIOV_FP_STOCK_IOC_ENABLE_IRQ:
+	case JIIOV_FP_STOCK_IOC_IRQ_INIT:
+		jiiov_fp_irq_enable(fp, true);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_DISABLE_IRQ:
+	case JIIOV_FP_STOCK_IOC_IRQ_DEINIT:
+		jiiov_fp_irq_enable(fp, false);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_SET_IRQ_MASK:
+		WRITE_ONCE(fp->irq_masked, true);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_CLEAR_IRQ_MASK:
+		WRITE_ONCE(fp->irq_masked, false);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_OPEN_SPI_CLK:
+	case JIIOV_FP_STOCK_IOC_CLOSE_SPI_CLK:
+	case JIIOV_FP_STOCK_IOC_CLEAR_TP_FLAG:
+	case JIIOV_FP_STOCK_IOC_WAKE_LOCK:
+	case JIIOV_FP_STOCK_IOC_WAKE_UNLOCK:
+		return 0;
+	case JIIOV_FP_STOCK_IOC_POWER_ON:
+		return jiiov_fp_power_on_locked(fp);
+	case JIIOV_FP_STOCK_IOC_POWER_OFF:
+		jiiov_fp_power_off_locked(fp);
+		return 0;
+	case JIIOV_FP_STOCK_IOC_SET_SPI_SPEED:
+	case JIIOV_FP_STOCK_IOC_REPORT_KEY_EVENT:
+		/* Also unimplemented in stock anc_fps_mmi.ko. */
+		return -EINVAL;
+	case JIIOV_FP_STOCK_IOC_SET_PRODUCT_ID: {
+		struct jiiov_fp_stock_product_id product;
+
+		if (copy_from_user(&product, uarg, sizeof(product)))
+			return -EFAULT;
+		memcpy(fp->product_id, product.id, sizeof(product.id));
+		fp->product_id[16] = '\0';
+		return 0;
+	}
+	case JIIOV_FP_STOCK_IOC_GET_IRQ_PIN_LEVEL: {
+		u8 level = 0;
+
+		/* No GPIO-level readout is wired; report low like an idle line. */
+		if (copy_to_user(uarg, &level, sizeof(level)))
+			return -EFAULT;
+		return 0;
+	}
+	default:
+		/* Stock accepts only the exact 0x61xx command values above. */
+		return -EINVAL;
+	}
+}
+
 static long jiiov_fp_ioctl(struct file *file, unsigned int cmd,
 			   unsigned long arg)
 {
@@ -280,6 +350,12 @@ static long jiiov_fp_ioctl(struct file *file, unsigned int cmd,
 	struct jiiov_fp_spi_xfer xfer;
 	long ret = 0;
 
+	if (_IOC_TYPE(cmd) == JIIOV_FP_STOCK_IOC_MAGIC) {
+		mutex_lock(&fp->lock);
+		ret = jiiov_fp_stock_ioctl(fp, cmd, uarg);
+		mutex_unlock(&fp->lock);
+		return ret;
+	}
 	if (_IOC_TYPE(cmd) != JIIOV_FP_IOC_MAGIC)
 		return -ENOTTY;
 

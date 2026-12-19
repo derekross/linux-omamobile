@@ -116,8 +116,16 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
 
 		mtk_gpueb_mbox_read_rx(buf, ch);
 		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
-		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
+		/*
+		 * The reply has been copied out, so the channel is free again.
+		 * Unblock it before handing the reply to the client: a client
+		 * waiting for this reply may send its next message right away,
+		 * from another CPU, and send_data() must not see the channel
+		 * as busy then. The mailbox core does not retry a message that
+		 * send_data() refused, so it would sit in the queue forever.
+		 */
 		atomic_set(&ch->rx_status, 0);
+		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
 		return IRQ_HANDLED;
 	}
 
@@ -164,7 +172,8 @@ static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
 	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
 
 	ret = devm_request_threaded_irq(ch->ebm->dev, ch->ebm->irq, mtk_gpueb_mbox_isr,
-					mtk_gpueb_mbox_thread, IRQF_SHARED | IRQF_ONESHOT,
+					mtk_gpueb_mbox_thread,
+					IRQF_SHARED | IRQF_ONESHOT | IRQF_NO_SUSPEND,
 					ch->full_name, ch);
 	if (ret) {
 		dev_err(ch->ebm->dev, "Failed to request IRQ: %pe\n",
@@ -282,6 +291,35 @@ static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
 	return devm_mbox_controller_register(ebm->dev, &ebm->mbox);
 }
 
+/*
+ * The GPU power domain is switched through this mailbox, and the PM core
+ * powers domains off and on in the noirq phases of system sleep, so the
+ * interrupt stays enabled through those (IRQF_NO_SUSPEND). It must not stay
+ * enabled while the system sleeps, though: the secure firmware talks to the
+ * GPUEB over the same mailbox then, and a pending interrupt aborts the sleep.
+ * This device suspends after, and resumes before, the mailbox users.
+ */
+static int mtk_gpueb_mbox_suspend_noirq(struct device *dev)
+{
+	struct mtk_gpueb_mbox *ebm = dev_get_drvdata(dev);
+
+	disable_irq(ebm->irq);
+	return 0;
+}
+
+static int mtk_gpueb_mbox_resume_noirq(struct device *dev)
+{
+	struct mtk_gpueb_mbox *ebm = dev_get_drvdata(dev);
+
+	enable_irq(ebm->irq);
+	return 0;
+}
+
+static const struct dev_pm_ops mtk_gpueb_mbox_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_gpueb_mbox_suspend_noirq,
+				  mtk_gpueb_mbox_resume_noirq)
+};
+
 static const struct mtk_gpueb_mbox_variant mtk_gpueb_mbox_mt8196 = {
 	.num_channels = 12,
 	.channels = {
@@ -329,6 +367,7 @@ static struct platform_driver mtk_gpueb_mbox_drv = {
 	.driver = {
 		.name = "mtk-gpueb-mbox",
 		.of_match_table = mtk_gpueb_mbox_of_ids,
+		.pm = pm_sleep_ptr(&mtk_gpueb_mbox_pm_ops),
 	}
 };
 module_platform_driver(mtk_gpueb_mbox_drv);

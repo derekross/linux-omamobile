@@ -48,6 +48,12 @@
 		/* OTG VBUS boost; registered once mt6375 is enabled */
 		vbus-supply = <&mt6375_otg_vbus>;
 		mediatek,hwrscs-vers = <1>;
+		/*
+		 * USB2-only hardware: single U2 PHY port (u2port0), no U3
+		 * port, so disable U3 in the controller and avoid polling
+		 * the U3 MAC reset status at probe.
+		 */
+		mediatek,u3p-dis-msk = <1>;
 		mediatek,syscon-wakeup = <&pericfg_ao 0x214 105>;
 		wakeup-source;
 		dr_mode = "otg";

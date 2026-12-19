@@ -368,6 +368,7 @@ static int mtu3_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct ssusb_mtk *ssusb;
 	int ret = -ENOMEM;
+	int i;
 
 	/* all elements are set to ZERO as default value */
 	ssusb = devm_kzalloc(dev, sizeof(*ssusb), GFP_KERNEL);
@@ -428,6 +429,23 @@ static int mtu3_probe(struct platform_device *pdev)
 	/* default as host */
 	ssusb->is_host = !(ssusb->dr_mode == USB_DR_MODE_PERIPHERAL);
 
+	/*
+	 * In peripheral-only mode there is no role-switch path to program
+	 * the PHY, so put it in device mode explicitly now that the PHYs
+	 * are powered on and the final dr_mode is known.
+	 */
+	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		for (i = 0; i < ssusb->num_phys; i++) {
+			ret = phy_set_mode(ssusb->phys[i], PHY_MODE_USB_DEVICE);
+			if (ret) {
+				dev_err_probe(dev, ret,
+					      "failed to set phy-%d to device mode\n",
+					      i);
+				goto comm_exit;
+			}
+		}
+	}
+
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
 		ret = ssusb_gadget_init(ssusb);
@@ -435,6 +453,11 @@ static int mtu3_probe(struct platform_device *pdev)
 			dev_err(dev, "failed to initialize gadget\n");
 			goto comm_exit;
 		}
+		/*
+		 * No role switch will run in this mode to force the device
+		 * role; do it after the IP reset and hardware init.
+		 */
+		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
 		break;
 	case USB_DR_MODE_HOST:
 		ret = ssusb_host_init(ssusb, node);
@@ -534,6 +557,7 @@ static void ssusb_ip_restore(struct ssusb_mtk *ssusb)
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
 		ssusb_ip_sw_reset(ssusb);
+		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
 		ssusb_gadget_restore(ssusb);
 		break;
 	case USB_DR_MODE_OTG:

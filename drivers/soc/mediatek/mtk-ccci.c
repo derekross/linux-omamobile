@@ -452,6 +452,9 @@ struct ccci_runtime_feature {
 } __packed;
 
 /* Bootloader tags */
+#define CCCI_TAG_MAX		64
+#define CCCI_TAG_ALIGN		8
+
 struct ccci_tag {
 	char name[64];
 	__le32 data_offset;
@@ -793,12 +796,45 @@ static bool ccci_md_mem_contains(struct mtk_ccci *ccci, phys_addr_t base,
 	return false;
 }
 
+/*
+ * The bootloader packs every tag data block directly after its 76 byte
+ * header and aligns the next tag header to 8 bytes. Its last tag still
+ * points at the first byte after the used tag area instead of storing a
+ * zero next offset, so this layout is how the fallback path finds the end
+ * of the table when ccci,modem_info_v2 is unavailable.
+ */
+static bool ccci_tag_dense_layout(const struct mtk_ccci *ccci, u32 off,
+				  const struct ccci_tag *tag)
+{
+	u32 data_off = le32_to_cpu(tag->data_offset);
+	u32 data_size = le32_to_cpu(tag->data_size);
+	u32 next = le32_to_cpu(tag->next_tag_offset);
+	u32 end;
+
+	if (!data_size || data_off != off + sizeof(*tag))
+		return false;
+	if (check_add_overflow(data_off, data_size, &end) ||
+	    end > ccci->tag_size)
+		return false;
+	return next == ALIGN(end, CCCI_TAG_ALIGN) && next > off &&
+	       next <= ccci->tag_size;
+}
+
 static int ccci_walk_tags(struct mtk_ccci *ccci, u32 *found)
 {
 	u32 off = 0, count = 0;
+	u32 tag_num = le32_to_cpu(ccci->lk_info.tag_num);
+	bool counted = ccci->lk_info_valid && tag_num;
+	u32 max_tags = counted ? tag_num : CCCI_TAG_MAX;
 
-	while (count < 64) {
-		const struct ccci_tag *tag;
+	if (counted && tag_num > CCCI_TAG_MAX) {
+		dev_err(ccci->dev, "LK reports %u tags, max is %u\n",
+			tag_num, CCCI_TAG_MAX);
+		return -EINVAL;
+	}
+
+	while (count < max_tags) {
+		const struct ccci_tag *tag, *next_tag;
 		u32 data_off, data_size, next, end;
 
 		if (off > ccci->tag_size ||
@@ -821,13 +857,54 @@ static int ccci_walk_tags(struct mtk_ccci *ccci, u32 *found)
 				(int)sizeof(tag->name), tag->name);
 			return -EINVAL;
 		}
+		if (!counted && !ccci_tag_dense_layout(ccci, off, tag)) {
+			dev_err(ccci->dev, "LK tag %u: invalid layout\n",
+				count);
+			return -EINVAL;
+		}
 		count++;
 		next = le32_to_cpu(tag->next_tag_offset);
+		if (counted) {
+			if (count == tag_num) {
+				/* LK stores the used size in the last next. */
+				if (next && (next <= off ||
+					     next > ccci->tag_size)) {
+					dev_err(ccci->dev,
+						"LK tag %.*s: bad next offset %#x\n",
+						(int)sizeof(tag->name),
+						tag->name, next);
+					return -EINVAL;
+				}
+				break;
+			}
+			if (next <= off ||
+			    next > ccci->tag_size - sizeof(*tag)) {
+				dev_err(ccci->dev,
+					"LK tag %.*s: bad next offset %#x\n",
+					(int)sizeof(tag->name), tag->name,
+					next);
+				return -EINVAL;
+			}
+			off = next;
+			continue;
+		}
+
 		if (!next)
 			break;
-		if (next <= off || next > ccci->tag_size - sizeof(*tag)) {
-			dev_err(ccci->dev, "LK tag %.*s: bad next offset %#x\n",
+		if (next <= off || next > ccci->tag_size) {
+			dev_err(ccci->dev,
+				"LK tag %.*s: bad next offset %#x\n",
 				(int)sizeof(tag->name), tag->name, next);
+			return -EINVAL;
+		}
+		if (next > ccci->tag_size - sizeof(*tag))
+			break;
+		next_tag = ccci->tag_mem + next;
+		if (!ccci_tag_dense_layout(ccci, next, next_tag))
+			break;
+		if (!memchr(next_tag->name, '\0', sizeof(next_tag->name))) {
+			dev_err(ccci->dev,
+				"LK tag %u has no name terminator\n", count);
 			return -EINVAL;
 		}
 		off = next;

@@ -1272,7 +1272,8 @@ static int ccci_ring_peek(struct ccci_ring *ring)
 	u32 rd = readl(&ring->ctl->rx_read);
 	u32 wr = readl(&ring->ctl->rx_write);
 	u32 size = readl(&ring->ctl->rx_length);
-	u32 hdr[2], ftr[2], avail, pkg, fpos;
+	u32 hdr[2], ftr[2], avail, fpos;
+	u64 pkg;
 
 	if (!size || rd >= size || wr >= size)
 		return -EINVAL;
@@ -1283,10 +1284,17 @@ static int ccci_ring_peek(struct ccci_ring *ring)
 	ring_copy_from((u8 *)hdr, ring->rx_buf, rd, 8, size);
 	if (hdr[0] != PKG_HEADER)
 		return -EBADMSG;
-	pkg = ALIGN(8 + hdr[1] + 8, 8);
-	if (hdr[1] < sizeof(struct ccci_header) || pkg > avail)
+	/*
+	 * Bound the packet length before computing the aligned ring size so a
+	 * corrupted header cannot wrap the 32-bit arithmetic or request a
+	 * huge skb allocation.
+	 */
+	if (hdr[1] < sizeof(struct ccci_header) || hdr[1] > size - 16)
 		return -EBADMSG;
-	fpos = (rd + pkg - 8) % size;
+	pkg = ALIGN((u64)8 + hdr[1] + 8, 8);
+	if (pkg > avail || pkg > size)
+		return -EBADMSG;
+	fpos = (rd + (u32)pkg - 8) % size;
 	ring_copy_from((u8 *)ftr, ring->rx_buf, fpos, 8, size);
 	if (ftr[0] != PKG_FOOTER || ftr[1] != PKG_FOOTER)
 		return -EBADMSG;
@@ -1312,10 +1320,15 @@ static int ccci_ring_write(struct ccci_ring *ring, const u8 *data, u32 len)
 	u32 size = readl(&ring->ctl->tx_length);
 	u32 hdr[2] = { PKG_HEADER, len };
 	u32 ftr[2] = { PKG_FOOTER, PKG_FOOTER };
-	u32 need = ALIGN(8 + len + 8, 8), space;
+	u32 need, space;
+	u64 need64;
 
-	if (!size || rd >= size || wr >= size)
+	if (!size || size < 16 || rd >= size || wr >= size || len > size - 16)
 		return -EINVAL;
+	need64 = ALIGN((u64)8 + len + 8, 8);
+	if (need64 >= size)
+		return -EBUSY;
+	need = (u32)need64;
 	space = rd > wr ? rd - wr - 1 : size - wr + rd - 1;
 	if (need >= space)
 		return -EBUSY;
@@ -1341,13 +1354,23 @@ static void ccci_ccif_kick(struct mtk_ccci *ccci, int ch)
 static int ccci_send(struct mtk_ccci *ccci, int qno, struct ccci_header *hdr,
 		     const void *payload, u32 payload_len, bool blocking)
 {
-	struct ccci_ring *ring = &ccci->rings[qno];
-	u32 len = sizeof(*hdr) + payload_len;
-	u16 ch = le16_to_cpu(hdr->channel);
+	struct ccci_ring *ring;
+	u32 len = sizeof(*hdr);
+	u16 ch;
 	unsigned long flags;
 	u8 *pkt;
 	int ret, tries = 0;
 	u16 seq;
+
+	if (!hdr || qno < 0 || qno >= CCIF_NUM_QUEUES ||
+	    (payload_len && !payload))
+		return -EINVAL;
+	if (check_add_overflow(len, payload_len, &len))
+		return -EMSGSIZE;
+	ring = &ccci->rings[qno];
+	ch = le16_to_cpu(hdr->channel);
+	if (ch >= ARRAY_SIZE(ccci->tx_seq))
+		return -EINVAL;
 
 	pkt = kmalloc(len, GFP_KERNEL);
 	if (!pkt)
@@ -1365,7 +1388,8 @@ static int ccci_send(struct mtk_ccci *ccci, int qno, struct ccci_header *hdr,
 			seq |= CCCI_SEQ_ASSERT;
 		hdr->seq = cpu_to_le16(seq);
 		memcpy(pkt, hdr, sizeof(*hdr));
-		memcpy(pkt + sizeof(*hdr), payload, payload_len);
+		if (payload_len)
+			memcpy(pkt + sizeof(*hdr), payload, payload_len);
 		ret = ccci_ring_write(ring, pkt, len);
 		if (!ret) {
 			ccci->tx_seq[ch]++;
@@ -1865,10 +1889,18 @@ static struct ccci_port *ccci_port_by_rx(struct mtk_ccci *ccci, u16 ch)
 
 static void ccci_dispatch(struct mtk_ccci *ccci, struct sk_buff *skb)
 {
-	struct ccci_header *hdr = (void *)skb->data;
-	u16 ch = le16_to_cpu(hdr->channel);
-	u16 seq = le16_to_cpu(hdr->seq);
+	struct ccci_header *hdr;
+	u16 ch;
+	u16 seq;
 	struct ccci_port *port;
+
+	if (skb->len < sizeof(*hdr)) {
+		kfree_skb(skb);
+		return;
+	}
+	hdr = (void *)skb->data;
+	ch = le16_to_cpu(hdr->channel);
+	seq = le16_to_cpu(hdr->seq);
 
 	if (ch < CCCI_MAX_CH) {
 		if (seq & CCCI_SEQ_ASSERT && ccci->rx_seq[ch] &&
@@ -2165,9 +2197,9 @@ static bool ccci_ccb_smem(struct mtk_ccci *ccci, phys_addr_t *phys,
 	return true;
 }
 
-/* Shared read-only ioctl handling for channel, CCB and state nodes. */
-static long ccci_common_ioctl(struct mtk_ccci *ccci, struct ccci_port *port,
-			      unsigned int cmd, unsigned long arg)
+/* Shared ioctl handling for the CCB and state auxiliary nodes. */
+static long ccci_common_ioctl(struct mtk_ccci *ccci, unsigned int cmd,
+			      unsigned long arg)
 {
 	void __user *uarg = (void __user *)arg;
 
@@ -2274,7 +2306,7 @@ static long ccci_common_ioctl(struct mtk_ccci *ccci, struct ccci_port *port,
 		return copy_to_user(uarg, &zero, sizeof(zero)) ? -EFAULT : 0;
 	}
 	default:
-		return ccci_common_ioctl(ccci, port, cmd, arg);
+		return -ENOTTY;
 	}
 }
 
@@ -2345,17 +2377,19 @@ static int ccci_port_mmap(struct file *file, struct vm_area_struct *vma)
 	struct ccci_port *port = file->private_data;
 	struct mtk_ccci *ccci = port->ccci;
 	unsigned long size = vma->vm_end - vma->vm_start;
+	phys_addr_t phys;
 
 	if (port->rx_ch != CCCI_RPC_RX || !ccci->smem[SMEM_MD_DRDI].valid ||
-	    ccci->smem[SMEM_MD_DRDI].cached || vma->vm_pgoff ||
+	    ccci->smem[SMEM_MD_DRDI].cached || vma->vm_pgoff || !size ||
 	    size > PAGE_ALIGN(ccci->smem[SMEM_MD_DRDI].size))
+		return -EINVAL;
+	phys = ccci->nc_smem_phys + ccci->smem[SMEM_MD_DRDI].ap_offset;
+	if (!IS_ALIGNED(phys, PAGE_SIZE))
 		return -EINVAL;
 
 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
-	return remap_pfn_range(vma, vma->vm_start,
-			       PHYS_PFN(ccci->nc_smem_phys +
-					ccci->smem[SMEM_MD_DRDI].ap_offset),
-			       size, vma->vm_page_prot);
+	return remap_pfn_range(vma, vma->vm_start, PHYS_PFN(phys), size,
+			       vma->vm_page_prot);
 }
 
 static const struct file_operations ccci_port_fops = {
@@ -2488,6 +2522,31 @@ static int dpmaif_init_cmd(void __iomem *reg, u32 cmd)
 		(c)->field.cpu ? 0 : -ENOMEM;				\
 	})
 
+static void ccci_dpmaif_free(struct mtk_ccci *ccci)
+{
+	typeof(ccci->dpmaif_pit) *bufs[] = {
+		&ccci->dpmaif_pit, &ccci->dpmaif_bat, &ccci->dpmaif_frg,
+		&ccci->dpmaif_bat_buf, &ccci->dpmaif_frg_buf,
+		&ccci->dpmaif_drb[0], &ccci->dpmaif_drb[1],
+		&ccci->dpmaif_drb[2], &ccci->dpmaif_drb[3],
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(bufs); i++) {
+		if (bufs[i]->cpu)
+			dmam_free_coherent(ccci->dev, bufs[i]->size,
+					   bufs[i]->cpu, bufs[i]->dma);
+		bufs[i]->cpu = NULL;
+		bufs[i]->dma = 0;
+		bufs[i]->size = 0;
+	}
+}
+
+static void ccci_dpmaif_free_action(void *data)
+{
+	ccci_dpmaif_free(data);
+}
+
 static int ccci_dpmaif_alloc(struct mtk_ccci *ccci)
 {
 	int q, ret;
@@ -2501,6 +2560,8 @@ static int ccci_dpmaif_alloc(struct mtk_ccci *ccci)
 				  DPMAIF_BAT_FILL * DPMAIF_BAT_BUF_SIZE);
 	for (q = 0; q < DPMAIF_TXQ_NUM && !ret; q++)
 		ret = DPMAIF_ALLOC(ccci, dpmaif_drb[q], DPMAIF_DRB_CNT * 8);
+	if (ret)
+		ccci_dpmaif_free(ccci);
 
 	return ret;
 }
@@ -3683,8 +3744,8 @@ static ssize_t pcmon_store(struct device *dev, struct device_attribute *attr,
 	if (sscanf(buf, "%lx %lx", &addr, &size) == 1)
 		return -EINVAL;
 	addr &= ~3UL;
-	if (addr < MD_DBG_BASE || !size ||
-	    addr + size > MD_DBG_BASE + MD_DBG_SIZE)
+	if (addr < MD_DBG_BASE || !size || size > MD_DBG_SIZE ||
+	    addr - MD_DBG_BASE > MD_DBG_SIZE - size)
 		return -EINVAL;
 	base = ioremap(addr, size);
 	if (!base)
@@ -3993,6 +4054,9 @@ static int mtk_ccci_probe(struct platform_device *pdev)
 	ret = ccci_dpmaif_alloc(ccci);
 	if (ret)
 		return dev_err_probe(dev, ret, "no memory for the data path\n");
+	ret = devm_add_action_or_reset(dev, ccci_dpmaif_free_action, ccci);
+	if (ret)
+		return ret;
 
 	ret = ccci_check_rings(ccci);
 	if (ret)
@@ -4107,7 +4171,7 @@ static long ccci_ccb_ioctl(struct file *file, unsigned int cmd,
 	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
 					     ccb_ctrl_misc);
 
-	return ccci_common_ioctl(ccci, NULL, cmd, arg);
+	return ccci_common_ioctl(ccci, cmd, arg);
 }
 
 static int ccci_ccb_mmap(struct file *file, struct vm_area_struct *vma)
@@ -4119,8 +4183,8 @@ static int ccci_ccb_mmap(struct file *file, struct vm_area_struct *vma)
 	unsigned long size = vma->vm_end - vma->vm_start;
 	u32 ccb_size;
 
-	if (!ccci_ccb_smem(ccci, &phys, &ccb_size) || vma->vm_pgoff ||
-	    size > PAGE_ALIGN(ccb_size))
+	if (!ccci_ccb_smem(ccci, &phys, &ccb_size) || vma->vm_pgoff || !size ||
+	    size > PAGE_ALIGN(ccb_size) || !IS_ALIGNED(phys, PAGE_SIZE))
 		return -EINVAL;
 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 	return remap_pfn_range(vma, vma->vm_start, PHYS_PFN(phys), size,
@@ -4157,7 +4221,7 @@ static long ccci_md_sta_ioctl(struct file *file, unsigned int cmd,
 	struct mtk_ccci *ccci = container_of(misc, struct mtk_ccci,
 					     md_sta_misc);
 
-	return ccci_common_ioctl(ccci, NULL, cmd, arg);
+	return ccci_common_ioctl(ccci, cmd, arg);
 }
 
 static const struct file_operations ccci_md_sta_fops = {

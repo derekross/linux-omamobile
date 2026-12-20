@@ -196,6 +196,7 @@
 		#sound-dai-cells = <0>;
 		irq-gpio = <&pio 17 GPIO_ACTIVE_HIGH>;
 		sound-channel = <0>;	/* primary left: receiver */
+		sound-name-prefix = "rcv";
 		aw-re-min = <4000>;
 		aw-re-max = <30000>;
 		firmware-name = "aw882xx_acf.bin";
@@ -208,6 +209,7 @@
 		#sound-dai-cells = <0>;
 		irq-gpio = <&pio 10 GPIO_ACTIVE_HIGH>;
 		sound-channel = <1>;	/* primary right: loudspeaker */
+		sound-name-prefix = "spk";
 		aw-re-min = <4000>;
 		aw-re-max = <30000>;
 		firmware-name = "aw882xx_acf.bin";

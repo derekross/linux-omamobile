@@ -23,6 +23,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -46,6 +47,12 @@ enum apu_top_reg {
 	APU_TOP_APU_RPC,
 	APU_TOP_APU_PCU,
 	APU_TOP_APU_AO_CTL,
+	/*
+	 * apu_acc is mapped for DT/register-window parity but never accessed:
+	 * on the MT6878 MP path PLL/ACC/ARE setup is owned by LK2/ATF and
+	 * touching 0x190f3000 after only the PWR_RCX wake can raise an
+	 * asynchronous SError (observed on T2). Do not read ACC from debugfs.
+	 */
 	APU_TOP_APU_ACC,
 	APU_TOP_APU_PLL,
 	APU_TOP_APU_RPCTOP_MDLA,
@@ -60,6 +67,7 @@ static const char * const apu_top_reg_names[APU_TOP_REG_MAX] = {
 
 struct mtk_apu_top {
 	struct device *dev;
+	struct mutex state_lock; /* protects powered/last_smc and power transitions */
 	void __iomem *regs[APU_TOP_REG_MAX];
 	phys_addr_t phys[APU_TOP_REG_MAX];
 	struct regulator *vapu;
@@ -191,42 +199,28 @@ static int mtk_apu_top_sleep_rpc(struct mtk_apu_top *top)
 	return 0;
 }
 
-/*
- * Read the APU PLL/ACC frequency meter (MNOC and MDLA groups). Only safe
- * while the APU top is powered, so callers must hold a runtime PM reference.
- */
-static int mtk_apu_top_acc_rate(struct mtk_apu_top *top, u32 group_off)
-{
-	void __iomem *acc = mtk_apu_top_reg(top, APU_TOP_APU_ACC) + group_off;
-	u32 val, cnt;
-	int ret;
-
-	writel(0, acc + 0x28);
-	writel(readl(acc + 0x28) | (0 << 16), acc + 0x28);
-	writel(BIT(0), acc + 0x20);
-	writel(BIT(1), acc + 0x20);
-	ret = readl_poll_timeout(acc + 0x20, val, val & BIT(4), 10, 300);
-	if (ret || (readl(acc + 0x20) & BIT(5)))
-		return ret ? ret : -EIO;
-	cnt = readl(acc + 0x2c) & 0xfffff;
-	writel(BIT(4), acc + 0x24);
-	writel(BIT(1), acc + 0x24);
-	writel(BIT(0), acc + 0x24);
-	return (int)(cnt * 16384 / 1000);
-}
-
 static int mtk_apu_top_runtime_resume(struct device *dev)
 {
 	struct mtk_apu_top *top = dev_get_drvdata(dev);
+	int ret;
 
-	return mtk_apu_top_wake_rpc(top);
+	mutex_lock(&top->state_lock);
+	ret = mtk_apu_top_wake_rpc(top);
+	mutex_unlock(&top->state_lock);
+
+	return ret;
 }
 
 static int mtk_apu_top_runtime_suspend(struct device *dev)
 {
 	struct mtk_apu_top *top = dev_get_drvdata(dev);
+	int ret;
 
-	return mtk_apu_top_sleep_rpc(top);
+	mutex_lock(&top->state_lock);
+	ret = mtk_apu_top_sleep_rpc(top);
+	mutex_unlock(&top->state_lock);
+
+	return ret;
 }
 
 static const struct dev_pm_ops mtk_apu_top_pm_ops = {
@@ -239,6 +233,7 @@ static int mtk_apu_top_dbg_status(struct seq_file *s, void *data)
 	struct mtk_apu_top *top = s->private;
 	int i;
 
+	mutex_lock(&top->state_lock);
 	seq_printf(s, "powered: %s\n", str_yes_no(top->powered));
 	seq_printf(s, "last_smc_op: %u last_smc_ret: %d\n",
 		   top->last_smc_op, top->last_smc_ret);
@@ -252,6 +247,8 @@ static int mtk_apu_top_dbg_status(struct seq_file *s, void *data)
 
 	if (!top->powered) {
 		seq_puts(s, "registers not read: APU top is powered off\n");
+		seq_puts(s, "APU_ACC rate: unavailable (APU top is powered off)\n");
+		mutex_unlock(&top->state_lock);
 		return 0;
 	}
 
@@ -260,9 +257,14 @@ static int mtk_apu_top_dbg_status(struct seq_file *s, void *data)
 		   readl(top->regs[APU_TOP_APU_RPC] + APU_RPC_STATUS),
 		   readl(top->regs[APU_TOP_APU_RPC] + APU_RPC_STATUS_1),
 		   readl(top->regs[APU_TOP_APU_RPC] + APU_RPC_PWR_ACK));
-	seq_printf(s, "APU_ACC rate MNOC: %d kHz, MDLA: %d kHz\n",
-		   mtk_apu_top_acc_rate(top, 0x800),
-		   mtk_apu_top_acc_rate(top, 0x0));
+	/*
+	 * Never touch the APU_ACC window here: the stock MT6878 MP path leaves
+	 * PLL/ACC/ARE setup to LK2/ATF and never reads the frequency meter;
+	 * accessing 0x190f3000 after only the PWR_RCX wake raises an
+	 * asynchronous SError on this platform.
+	 */
+	seq_puts(s, "APU_ACC rate: unavailable (omitted; ACC/PLL init is LK2/ATF-owned on MT6878 MP)\n");
+	mutex_unlock(&top->state_lock);
 	return 0;
 }
 
@@ -328,6 +330,7 @@ static int mtk_apu_top_probe(struct platform_device *pdev)
 	if (!top)
 		return -ENOMEM;
 	top->dev = dev;
+	mutex_init(&top->state_lock);
 	platform_set_drvdata(pdev, top);
 
 	for (i = 0; i < APU_TOP_REG_MAX; i++) {

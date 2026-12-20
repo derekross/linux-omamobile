@@ -23,6 +23,7 @@
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string.h>
 #include <linux/units.h>
 
 #define GPR_LP_STATE		0x0028
@@ -1074,6 +1075,47 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
 	return 0;
 }
 
+static int mtk_mfg_get_shared_mem(struct device *dev, struct resource *res)
+{
+	struct device_node *rmem_root, *child;
+	struct reserved_mem *rmem;
+	int ret;
+
+	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, res);
+	if (!ret)
+		return 0;
+
+	/*
+	 * Oulu's LK appends its reserved-memory blocks as
+	 * /reserved-memory/mblock-<n>-me_GPUEB_SHARED, where the ordinal
+	 * varies with the boot configuration and the node has no phandle.
+	 * Fall back to that node by compatible or name suffix.
+	 */
+	rmem_root = of_find_node_by_path("/reserved-memory");
+	if (!rmem_root)
+		return ret;
+
+	for_each_available_child_of_node(rmem_root, child) {
+		if (!of_device_is_compatible(child, "mediatek,me_GPUEB_SHARED") &&
+		    !strstr(child->name, "-me_GPUEB_SHARED"))
+			continue;
+
+		rmem = of_reserved_mem_lookup(child);
+		if (!rmem)
+			continue;
+
+		resource_set_range(res, rmem->base, rmem->size);
+		res->flags = IORESOURCE_MEM;
+		res->name = rmem->name;
+		of_node_put(child);
+		of_node_put(rmem_root);
+		return 0;
+	}
+	of_node_put(rmem_root);
+
+	return ret;
+}
+
 static int mtk_mfg_probe(struct platform_device *pdev)
 {
 	struct mtk_mfg *mfg;
@@ -1130,7 +1172,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't get GPU regulators\n");
 
-	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
+	ret = mtk_mfg_get_shared_mem(dev, &res);
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't get GPUEB shared memory\n");
 

@@ -915,14 +915,23 @@ static int camsv_register_notifier(struct mtk_camsv *sv)
 {
 	struct v4l2_async_connection *asc;
 	struct device_node *np;
-	unsigned int i;
+	unsigned int i, n = 0;
 	int ret;
 
 	v4l2_async_nf_init(&sv->notifier, &sv->v4l2_dev);
 
-	/* every seninf port this camsv can be fed from */
+	/*
+	 * Every enabled seninf port this camsv can be fed from. Disabled
+	 * port nodes never probe, so waiting on them would keep the media
+	 * device and subdev nodes unregistered for single-port bring-up
+	 * stages (only one sensor enabled at a time).
+	 */
 	for (i = 0; (np = of_parse_phandle(sv->dev->of_node,
 					   "mediatek,seninf", i)); i++) {
+		if (!of_device_is_available(np)) {
+			of_node_put(np);
+			continue;
+		}
 		asc = v4l2_async_nf_add_fwnode(&sv->notifier,
 					       of_fwnode_handle(np),
 					       struct v4l2_async_connection);
@@ -931,9 +940,10 @@ static int camsv_register_notifier(struct mtk_camsv *sv)
 			v4l2_async_nf_cleanup(&sv->notifier);
 			return PTR_ERR(asc);
 		}
+		n++;
 	}
 
-	if (!i) {
+	if (!n) {
 		v4l2_async_nf_cleanup(&sv->notifier);
 		return dev_err_probe(sv->dev, -EINVAL, "no seninf phandle\n");
 	}

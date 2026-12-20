@@ -780,20 +780,49 @@ static bool ccci_range_contains(u64 rbase, u64 rsize, u64 base, u64 size)
 	return base >= rbase && end <= rend;
 }
 
-static bool ccci_md_mem_contains(struct mtk_ccci *ccci, phys_addr_t base,
-				 u64 size)
+/*
+ * Check that [base, base + size) is covered by the LK modem memory
+ * carveouts. The bootloader can split a modem allocation into several
+ * adjacent mblocks, so merge all carveouts instead of requiring a single
+ * one to contain the whole range. Other md_mem_layout blocks can also
+ * describe sub-ranges of the same allocation (use_blocks).
+ */
+static bool ccci_md_mem_covered(const struct mtk_ccci *ccci, u64 base,
+				u64 size, bool use_blocks, int skip_blk)
 {
+	u64 cur = base, end, best, s, e;
 	int i;
 
-	for (i = 0; i < ccci->md_mem_num; i++)
-		if (ccci_range_contains(ccci->md_mem[i].base,
-					ccci->md_mem[i].size, base, size))
-			return true;
-	for (i = 0; i < ccci->md_blk_num; i++)
-		if (ccci_range_contains(ccci->md_blk[i].ap_phys,
-					ccci->md_blk[i].size, base, size))
-			return true;
-	return false;
+	if (!size || check_add_overflow(base, size, &end))
+		return false;
+	while (cur < end) {
+		best = cur;
+		for (i = 0; i < ccci->md_mem_num; i++) {
+			s = ccci->md_mem[i].base;
+			if (check_add_overflow(s, (u64)ccci->md_mem[i].size,
+					       &e))
+				continue;
+			if (s <= cur && e > best)
+				best = e;
+		}
+		if (use_blocks) {
+			for (i = 0; i < ccci->md_blk_num; i++) {
+				if (i == skip_blk)
+					continue;
+				s = ccci->md_blk[i].ap_phys;
+				if (check_add_overflow(s,
+						       (u64)ccci->md_blk[i].size,
+						       &e))
+					continue;
+				if (s <= cur && e > best)
+					best = e;
+			}
+		}
+		if (best == cur)
+			return false;
+		cur = min(best, end);
+	}
+	return true;
 }
 
 /*
@@ -1128,14 +1157,17 @@ static int ccci_parse_md_mem_layout(struct mtk_ccci *ccci)
 		ccci->md_blk[i].md_offset = le32_to_cpu(blk->md_offset);
 		ccci->md_blk[i].inf_flag = le32_to_cpu(blk->inf_flag);
 		ccci->md_blk[i].attr_flag = le32_to_cpu(blk->attr_flag);
+	}
+	ccci->md_blk_num = n;
+	for (i = 0; i < n; i++) {
 		if (ccci->md_mem_num &&
-		    !ccci_md_mem_contains(ccci, ap, ccci->md_blk[i].size))
+		    !ccci_md_mem_covered(ccci, ccci->md_blk[i].ap_phys,
+					 ccci->md_blk[i].size, true, i))
 			dev_warn(ccci->dev,
 				 "md_mem_layout entry %u %pa+%#x outside an md_mem_usage carveout\n",
 				 i, &ccci->md_blk[i].ap_phys,
 				 ccci->md_blk[i].size);
 	}
-	ccci->md_blk_num = n;
 	dev_info(ccci->dev, "LK: md_mem_layout describes %u blocks\n", n);
 	return 0;
 }
@@ -1175,9 +1207,11 @@ static int ccci_parse_tags(struct mtk_ccci *ccci)
 	ret = ccci_parse_md_mem_layout(ccci);
 	if (ret)
 		return ret;
-	if (!ccci_md_mem_contains(ccci, ccci->md_mem_base, ccci->md_mem_size))
+	if (ccci->md_mem_num &&
+	    !ccci_md_mem_covered(ccci, ccci->md_mem_base, ccci->md_mem_size,
+				 false, -1))
 		dev_warn(ccci->dev,
-			 "modem image %pa+%#x is not inside an LK md_mem carveout\n",
+			 "modem image %pa+%#x is not covered by LK md_mem_usage carveouts\n",
 			 &ccci->md_mem_base, ccci->md_mem_size);
 
 	val = ccci_find_tag(ccci, "md_capability", &size);
@@ -1186,11 +1220,16 @@ static int ccci_parse_tags(struct mtk_ccci *ccci)
 	val = ccci_find_tag(ccci, "md1img", &size);
 	if (val && size >= sizeof(*val)) {
 		md_img_size = le32_to_cpu(*val);
-		if (md_img_size && !ccci_md_mem_contains(ccci, ccci->md_mem_base,
-							 md_img_size))
+		if (md_img_size && md_img_size > ccci->md_mem_size)
 			dev_warn(ccci->dev,
-				 "md1img size %#x exceeds the modem carveout\n",
-				 md_img_size);
+				 "md1img size %#x exceeds the modem image size %#x\n",
+				 md_img_size, ccci->md_mem_size);
+		else if (md_img_size && ccci->md_mem_num &&
+			 !ccci_md_mem_covered(ccci, ccci->md_mem_base,
+					      md_img_size, false, -1))
+			dev_warn(ccci->dev,
+				 "md1img %pa+%#x is not covered by LK md_mem_usage carveouts\n",
+				 &ccci->md_mem_base, md_img_size);
 		ccci->md_img_size = md_img_size;
 	}
 	val = ccci_find_tag(ccci, "md1_smem_cahce_offset", &size);
@@ -2593,7 +2632,7 @@ static int dpmaif_init_cmd(void __iomem *reg, u32 cmd)
 #define DPMAIF_ALLOC(c, field, sz)						\
 	({								\
 		(c)->field.size = (sz);					\
-		(c)->field.cpu = dmam_alloc_coherent((c)->dev, (sz),	\
+		(c)->field.cpu = dma_alloc_coherent((c)->dev, (sz),	\
 						     &(c)->field.dma,	\
 						     GFP_KERNEL);	\
 		(c)->field.cpu ? 0 : -ENOMEM;				\
@@ -2611,8 +2650,8 @@ static void ccci_dpmaif_free(struct mtk_ccci *ccci)
 
 	for (i = 0; i < ARRAY_SIZE(bufs); i++) {
 		if (bufs[i]->cpu)
-			dmam_free_coherent(ccci->dev, bufs[i]->size,
-					   bufs[i]->cpu, bufs[i]->dma);
+			dma_free_coherent(ccci->dev, bufs[i]->size,
+					  bufs[i]->cpu, bufs[i]->dma);
 		bufs[i]->cpu = NULL;
 		bufs[i]->dma = 0;
 		bufs[i]->size = 0;
@@ -4358,8 +4397,22 @@ static void ccci_kobj_release(struct kobject *kobj)
 {
 }
 
+static ssize_t ccci_kobj_attr_show(struct kobject *kobj,
+				   struct attribute *attr, char *buf)
+{
+	struct kobj_attribute *kattr = container_of(attr, struct kobj_attribute,
+						    attr);
+
+	return kattr->show ? kattr->show(kobj, kattr, buf) : -EIO;
+}
+
+static const struct sysfs_ops ccci_kobj_sysfs_ops = {
+	.show = ccci_kobj_attr_show,
+};
+
 static const struct kobj_type ccci_kobj_type = {
 	.release = ccci_kobj_release,
+	.sysfs_ops = &ccci_kobj_sysfs_ops,
 	.default_groups = ccci_kobj_groups,
 };
 

@@ -217,6 +217,12 @@
  */
 
 &soc {
+	/*
+	 * SENINF endpoints carry data-lanes matching the remote sensor so
+	 * mtk_cam-seninf accepts the remote lane count (remote_lanes <=
+	 * local_lanes). bus-type stays on the sensor endpoint and is read from
+	 * there by the driver (DT 1 = C-PHY, 4 = D-PHY).
+	 */
 	seninf: seninf@1a00e000 {
 		compatible = "mediatek,mt6878-seninf-core";
 		reg = <0 0x1a00e000 0 0x18000>,
@@ -256,6 +262,7 @@
 			port {
 				seninf_csi_port_0_in: endpoint {
 					remote-endpoint = <&sensor1_out>;
+					data-lanes = <1 2 3 4>;
 				};
 			};
 		};
@@ -270,6 +277,7 @@
 			port {
 				seninf_csi_port_1_in: endpoint {
 					remote-endpoint = <&sensor0_out>;
+					data-lanes = <1 2 3>;
 				};
 			};
 		};
@@ -283,6 +291,7 @@
 			port {
 				seninf_csi_port_2_in: endpoint {
 					remote-endpoint = <&sensor4_out>;
+					data-lanes = <1 2 3 4>;
 				};
 			};
 		};
@@ -296,6 +305,7 @@
 			port {
 				seninf_csi_port_3_in: endpoint {
 					remote-endpoint = <&sensor2_out>;
+					data-lanes = <1 2 3 4>;
 				};
 			};
 		};
@@ -356,7 +366,11 @@
 	};
 };
 
-/* CAMSV5 goes through the display IOMMU via larb29 (stock port IDs) */
+/*
+ * CAMSV5 goes through the display IOMMU via larb29 (stock port IDs).
+ * larb_gce and larb29 both resolve to smi_common_disp; mtk_iommu requires
+ * all larbs attached to one IOMMU to share the same smi-common.
+ */
 &disp_iommu {
 	mediatek,larbs = <&smi_larb_gce &smi_larb29>;
 };

@@ -59,6 +59,10 @@ static const char * const s5k3k1_supplies[] = {
 	"dovdd", "avdd", "dvdd",
 };
 
+static const u32 s5k3k1_supply_voltages_uv[] = {
+	1800000, 2800000, 1050000,
+};
+
 struct s5k3k1 {
 	struct device *dev;
 	struct i2c_client *client;
@@ -156,16 +160,31 @@ static int s5k3k1_power_on(struct device *dev)
 	if (ret)
 		goto err_reset;
 
+	ret = regulator_set_voltage(s->supplies[0],
+				    s5k3k1_supply_voltages_uv[0],
+				    s5k3k1_supply_voltages_uv[0]);
+	if (ret)
+		goto err_clk;
 	ret = regulator_enable(s->supplies[0]);	/* DOVDD 1.8 V */
 	if (ret)
 		goto err_clk;
 	usleep_range(1000, 1500);
 
+	ret = regulator_set_voltage(s->supplies[1],
+				    s5k3k1_supply_voltages_uv[1],
+				    s5k3k1_supply_voltages_uv[1]);
+	if (ret)
+		goto err_dovdd;
 	ret = regulator_enable(s->supplies[1]);	/* AVDD 2.8 V */
 	if (ret)
 		goto err_dovdd;
 	usleep_range(3000, 3500);
 
+	ret = regulator_set_voltage(s->supplies[2],
+				    s5k3k1_supply_voltages_uv[2],
+				    s5k3k1_supply_voltages_uv[2]);
+	if (ret)
+		goto err_avdd;
 	ret = regulator_enable(s->supplies[2]);	/* DVDD 1.05 V */
 	if (ret)
 		goto err_avdd;

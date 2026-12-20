@@ -346,7 +346,15 @@
 	};
 };
 
-&pio {
+/*
+ * Fixed regulators must be children of the root node (a populated platform
+ * bus), not of the pinctrl node: of_platform_bus_create() only recurses into
+ * children of nodes matching of_default_bus_match_table, so regulator-fixed
+ * nodes under &pio never become platform devices and devm_regulator_get()
+ * for the panel supplies defers forever. GPIOs 188/28/185 are requested by
+ * regulator-fixed via gpiolib (pinctrl switches them to GPIO mode).
+ */
+/ {
 	panel_vio: regulator-panel-vio {
 		compatible = "regulator-fixed";
 		regulator-name = "panel-vio";

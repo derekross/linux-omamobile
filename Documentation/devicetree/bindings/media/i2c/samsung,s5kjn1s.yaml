@@ -31,6 +31,15 @@ properties:
     maxItems: 1
     description: 24 MHz MCLK.
 
+  assigned-clocks:
+    maxItems: 1
+
+  assigned-clock-parents:
+    maxItems: 1
+
+  assigned-clock-rates:
+    maxItems: 1
+
   reset-gpios:
     maxItems: 1
 

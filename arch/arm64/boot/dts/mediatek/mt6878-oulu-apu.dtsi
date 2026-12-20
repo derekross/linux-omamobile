@@ -195,12 +195,13 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		/*
-		 * Safe default: attach/DMA-range disabled until APU
-		 * power-before-first-attach ordering is enforced. Enable both
-		 * together with the APU_CODE domain (dom 2):
-		 *   dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
-		 *   iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		 * Map MDLA data/debug buffers through the APU_CODE IOMMU
+		 * domain (dom 2), like stock. MDLA debug buffers are allocated
+		 * only when mdla-tx-rpmsg probes after APU power-on, so the
+		 * APU IOMMU hardware is already initialized.
 		 */
+		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
 		status = "disabled";
 	};
 };

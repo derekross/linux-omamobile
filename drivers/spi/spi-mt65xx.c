@@ -189,6 +189,13 @@ static const struct mtk_spi_compatible mtk_ipm_compat = {
 	.ipm_design = true,
 };
 
+static const struct mtk_spi_compatible mt6878_compat = {
+	.need_pad_sel = true,
+	.enhance_timing = true,
+	.dma_ext = true,
+	.ipm_design = true,
+};
+
 static const struct mtk_spi_compatible mt6765_compat = {
 	.need_pad_sel = true,
 	.must_tx = true,
@@ -238,6 +245,9 @@ static const struct mtk_chip_config mtk_default_chip_info = {
 };
 
 static const struct of_device_id mtk_spi_of_match[] = {
+	{ .compatible = "mediatek,mt6878-spi-ipm",
+		.data = (void *)&mt6878_compat,
+	},
 	{ .compatible = "mediatek,spi-ipm",
 		.data = (void *)&mtk_ipm_compat,
 	},
@@ -1220,6 +1230,10 @@ static int mtk_spi_probe(struct platform_device *pdev)
 		if (mdata->pad_num < 0)
 			return dev_err_probe(dev, -EINVAL,
 				"No 'mediatek,pad-select' property\n");
+		if (!mdata->pad_num || mdata->pad_num > SPI_DEVICE_CS_CNT_MAX)
+			return dev_err_probe(dev, -EINVAL,
+				"invalid 'mediatek,pad-select' count %d\n",
+				mdata->pad_num);
 
 		mdata->pad_sel = devm_kmalloc_array(dev, mdata->pad_num,
 						    sizeof(u32), GFP_KERNEL);
@@ -1235,6 +1249,8 @@ static int mtk_spi_probe(struct platform_device *pdev)
 						     "wrong pad-sel[%d]: %u\n",
 						     i, mdata->pad_sel[i]);
 		}
+
+		host->num_chipselect = mdata->pad_num;
 	}
 
 	platform_set_drvdata(pdev, host);
@@ -1302,10 +1318,6 @@ static int mtk_spi_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, -EINVAL,
 				"pad_num does not match num_chipselect(%d != %d)\n",
 				mdata->pad_num, host->num_chipselect);
-
-		if (!host->cs_gpiods && host->num_chipselect > 1)
-			return dev_err_probe(dev, -EINVAL,
-				"cs_gpios not specified and num_chipselect > 1\n");
 	}
 
 	if (mdata->dev_comp->dma_ext)

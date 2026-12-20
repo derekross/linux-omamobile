@@ -225,7 +225,12 @@
 		status = "disabled";
 	};
 
-	/* Fake GCE SMI common/larb so CMDQ can attach to the display M4U */
+	/*
+	 * Placeholder for the GCE SMI sub-common (stock mminfra_smi_3x1 at
+	 * 0x1e809000, child of smi_common_disp). The mainline mtk-smi driver
+	 * models no MT6878 sub-common, so it stays a plain common node for
+	 * overlays that only enable the GCE IOMMU path.
+	 */
 	smi_common_gce: smi@1e809000 {
 		compatible = "mediatek,mt6878-smi-common";
 		reg = <0 0x1e809000 0 0x1000>;
@@ -235,10 +240,16 @@
 		status = "disabled";
 	};
 
+	/*
+	 * Fake GCE larb (id 21) so CMDQ can attach to the display M4U. It must
+	 * use the same smi-common as every other larb in disp_iommu's
+	 * mediatek,larbs list: mtk_iommu_mm_dts_parse rejects larbs that resolve
+	 * to different smi-commons (e.g. larb29 on smi_common_disp here).
+	 */
 	smi_larb_gce: smi@1e808000 {
 		compatible = "mediatek,mt6878-smi-larb";
 		reg = <0 0x1e808000 0 0x1000>;
-		mediatek,smi = <&smi_common_gce>;
+		mediatek,smi = <&smi_common_disp>;
 		mediatek,larb-id = <21>;
 		clocks = <&clk26m>, <&clk26m>;
 		clock-names = "apb", "smi";

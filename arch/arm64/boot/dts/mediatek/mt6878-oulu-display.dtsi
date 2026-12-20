@@ -317,6 +317,7 @@
 			vci-supply = <&panel_vci>;
 			reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;
 			panel-version = <3>;
+			data-rate-mbps = <898>;
 
 			port {
 				panel_in: endpoint {

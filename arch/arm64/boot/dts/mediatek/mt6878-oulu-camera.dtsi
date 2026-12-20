@@ -172,10 +172,42 @@
 		};
 	};
 
-	sgm37864_pins_hwen: sgm37864-hwen-pins {
+	/*
+	 * Camera I2C bus pin states (stock GPIO mux; the camera fragment has
+	 * no stock pinctrl nodes, so rely on these instead of bootloader state).
+	 */
+	camera_pins_i2c2: camera-pins-i2c2 {
 		pins-cmd-dat {
-			pinmux = <PINMUX_GPIO153__FUNC_GPIO153>;
-			slew-rate = <1>;
+			pinmux = <PINMUX_GPIO129__FUNC_SCL2>,
+				 <PINMUX_GPIO130__FUNC_SDA2>;
+		};
+	};
+
+	camera_pins_i2c3: camera-pins-i2c3 {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO131__FUNC_SCL3>,
+				 <PINMUX_GPIO132__FUNC_SDA3>;
+		};
+	};
+
+	camera_pins_i2c4: camera-pins-i2c4 {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO133__FUNC_SCL4>,
+				 <PINMUX_GPIO134__FUNC_SDA4>;
+		};
+	};
+
+	camera_pins_i2c7: camera-pins-i2c7 {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO139__FUNC_SCL7>,
+				 <PINMUX_GPIO140__FUNC_SDA7>;
+		};
+	};
+
+	camera_pins_i2c8: camera-pins-i2c8 {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO141__FUNC_SCL8>,
+				 <PINMUX_GPIO142__FUNC_SDA8>;
 		};
 	};
 };
@@ -334,11 +366,18 @@
  */
 
 &i2c8 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c8>;
+
 	/* Main: Sony IMX896, C-PHY 3-lane on SENINF port 1 */
 	sensor0: sensor@10 {
 		compatible = "sony,imx896";
 		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
 		reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam0_mclk &camera_pins_cam0_rst>;
@@ -365,11 +404,18 @@
 };
 
 &i2c4 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c4>;
+
 	/* Front: Samsung S5KJNS, D-PHY 4-lane on SENINF port 0 */
 	sensor1: sensor@10 {
 		compatible = "samsung,s5kjn1s";
 		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
 		reset-gpios = <&pio 82 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam1_mclk &camera_pins_cam1_rst>;
@@ -393,11 +439,18 @@
 };
 
 &i2c2 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c2>;
+
 	/* Rear ultra-wide: Samsung S5KJNS, D-PHY 4-lane on SENINF port 3 */
 	sensor2: sensor@10 {
 		compatible = "samsung,s5kjns-uw";
 		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
 		reset-gpios = <&pio 25 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam2_mclk &camera_pins_cam2_rst>;
@@ -421,11 +474,18 @@
 };
 
 &i2c7 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c7>;
+
 	/* Telephoto: Samsung S5K3K1, D-PHY 4-lane on SENINF port 2 */
 	sensor4: sensor@10 {
 		compatible = "samsung,s5k3k1";
 		reg = <0x10>;
 		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
 		reset-gpios = <&pio 27 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam4_mclk &camera_pins_cam4_rst>;
@@ -465,57 +525,53 @@
 };
 
 &i2c3 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c3>;
+
 	/* Camera PMIC 1: main DVDD/AVDD2 and rear wide DVDD/AVDD */
 	aw37004: pmic@28 {
 		compatible = "awinic,aw37004";
 		reg = <0x28>;
 		enable-gpios = <&pio 77 GPIO_ACTIVE_LOW>;
 		vin1-supply = <&cam_ext_1v35>;
+		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
+		vin2-supply = <&cam_ext_1v35>;
 		init-value = <0x00>;
 		status = "disabled";
 
 		regulators {
+			/* IMX896 DVDD 1.104 V = 0x54 (600 mV + 84 * 6 mV) */
 			cam_rm_dvdd_ldo: ldo1 {
 				regulator-name = "aw37004_ldo1";
-				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <2130000>;
+				regulator-min-microvolt = <1104000>;
+				regulator-max-microvolt = <1104000>;
 			};
 
+			/* UW S5KJNS DVDD 1.05 V = 0x4b (600 mV + 75 * 6 mV) */
 			cam_rw_dvdd_ldo: ldo2 {
 				regulator-name = "aw37004_ldo2";
-				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <2130000>;
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
 			};
 
+			/* UW S5KJNS AVDD 2.8 V = 0x80 (1200 mV + 128 * 12.5 mV) */
 			cam_rw_avdd_ldo: ldo3 {
 				regulator-name = "aw37004_ldo3";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <4387500>;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 
+			/* IMX896 AVDD2 2.8 V = 0x80 */
 			cam_rm_avdd2_ldo: ldo4 {
 				regulator-name = "aw37004_ldo4";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <4387500>;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 		};
 	};
 
-	/* Flash LED: SGM37864, HWEN GPIO153 */
-	sgm37864: led-controller@63 {
-		compatible = "mediatek,sgm37864";
-		reg = <0x63>;
-		enable-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&sgm37864_pins_hwen>;
-		status = "disabled";
-
-		led {
-			function = LED_FUNCTION_TORCH;
-			color = <LED_COLOR_ID_WHITE>;
-			led-max-microamp = <500000>;
-		};
-	};
+	/* Flash LED: SGM37864 lives in mt6878-oulu-input.dtsi (torch). */
 };
 
 &i2c10 {
@@ -525,32 +581,38 @@
 		reg = <0x28>;
 		enable-gpios = <&pio 57 GPIO_ACTIVE_LOW>;
 		vin1-supply = <&cam_ext_1v35>;
+		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
+		vin2-supply = <&cam_ext_1v35>;
 		init-value = <0x00>;
 		status = "disabled";
 
 		regulators {
+			/* Front S5KJNS DVDD 1.05 V */
 			cam_f_dvdd_ldo: ldo1 {
 				regulator-name = "aw37004_2nd_ldo1";
-				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <2130000>;
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
 			};
 
+			/* Tele S5K3K1 DVDD 1.05 V */
 			cam_rt_dvdd_ldo: ldo2 {
 				regulator-name = "aw37004_2nd_ldo2";
-				regulator-min-microvolt = <600000>;
-				regulator-max-microvolt = <2130000>;
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
 			};
 
+			/* Front S5KJNS AVDD 2.8 V */
 			cam_f_avdd_ldo: ldo3 {
 				regulator-name = "aw37004_2nd_ldo3";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <4387500>;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 
+			/* Tele S5K3K1 AVDD 2.8 V */
 			cam_rt_avdd_ldo: ldo4 {
 				regulator-name = "aw37004_2nd_ldo4";
-				regulator-min-microvolt = <1200000>;
-				regulator-max-microvolt = <4387500>;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 		};
 	};

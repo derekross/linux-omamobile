@@ -102,6 +102,37 @@
 #define DSI_HSTX_CKL_WC		0x64
 #define HSTX_CKL_WC			GENMASK(15, 2)
 
+#define DSI_RESERVED		0xf0
+#define DSI_VDE_BLOCK_ULTRA	BIT(29)
+
+#define DSI_DEBUG_SEL		0x170
+#define MM_RST_SEL		BIT(10)
+
+#define DSI_BUF_CON0		0x400
+#define BUF_BUF_EN		BIT(0)
+#define BUF_VDE_BLOCK_URGENT	BIT(3)
+#define BUF_PREURGENT_EN	BIT(20)
+#define BUF_PREURGENT_MODE	BIT(21)
+#define DSI_BUF_CON1		0x404
+#define DSI_TX_BUF_RW_TIMES	0x410
+#define DSI_BUF_SODI_HIGH	0x414
+#define DSI_BUF_SODI_LOW	0x418
+#define DSI_BUF_PREULTRA_HIGH	0x424
+#define DSI_BUF_PREULTRA_LOW	0x428
+#define DSI_BUF_ULTRA_HIGH	0x42c
+#define DSI_BUF_ULTRA_LOW	0x430
+#define DSI_BUF_URGENT_HIGH	0x434
+#define DSI_BUF_URGENT_LOW	0x438
+#define DSI_BUF_PREURGENT_HIGH	0x43c
+
+/* MT6878 DSI buffer model (vendor mt6878_dsi_driver_data) */
+#define MT6878_DSI_BUFFER_UNIT	32
+#define MT6878_DSI_SRAM_UNIT	32
+#define MT6878_DSI_BUF_CON	1554
+#define MT6878_DSI_URGENT_LO_US	14
+#define MT6878_DSI_URGENT_HI_US	15
+#define MT6878_DSI_IN_WIDTH	16
+
 #define DSI_RX_DATA0		0x74
 #define DSI_RX_DATA1		0x78
 #define DSI_RX_DATA2		0x7c
@@ -700,6 +731,101 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 	mtk_dsi_ps_control(dsi, false);
 }
 
+/*
+ * Program the MT6878 DSI TX buffer flow-control thresholds from the vendor
+ * mtk_dsi_tx_buf_rw() video-mode path.  The bootloader leaves these values
+ * behind, but they are part of the display configuration and must be
+ * restored after a DSI engine reset/resume as well.
+ */
+static void mtk_dsi_tx_buf_config(struct mtk_dsi *dsi)
+{
+	struct videomode *vm = &dsi->vm;
+	u32 data_rate_mhz = DIV_ROUND_UP(dsi->data_rate, HZ_PER_MHZ);
+	u32 dsi_buf_bpp = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3;
+	u32 mmsys_clk = 208;
+	u32 base, fill_rate, fifo_limit;
+	u32 sodi_hi, sodi_lo, preultra_hi, preultra_lo;
+	u32 ultra_hi, ultra_lo, urgent_hi, urgent_lo;
+	u32 htotal, line_time_ns, prefetch_time, buf_preurgent_high;
+	u32 ps_wc, rw_times;
+	u64 tmp;
+
+	if (!dsi->driver_data->n4_dphy)
+		return;
+
+	base = data_rate_mhz * dsi->lanes / 8 / MT6878_DSI_BUFFER_UNIT;
+	if (!base)
+		base = 1;
+
+	/* SRAM/fill-rate based thresholds, as in the vendor video path. */
+	fifo_limit = MT6878_DSI_BUF_CON * MT6878_DSI_SRAM_UNIT /
+		     MT6878_DSI_BUFFER_UNIT;
+	fill_rate = mmsys_clk * dsi_buf_bpp / MT6878_DSI_BUFFER_UNIT;
+	sodi_hi = fifo_limit - 12 * (fill_rate - base) / 10;
+	sodi_lo = 28 * base;
+	preultra_hi = 26 * base;
+	preultra_lo = 25 * base;
+	ultra_hi = 25 * base;
+	ultra_lo = 23 * base;
+	urgent_hi = MT6878_DSI_URGENT_HI_US * base;
+	urgent_lo = MT6878_DSI_URGENT_LO_US * base;
+
+	if (dsi->dsc) {
+		u32 bpp = dsi->dsc->bits_per_pixel >> 4;
+		u32 chunk = DIV_ROUND_UP(dsi->dsc->slice_width * bpp, 8);
+		u32 slices = DIV_ROUND_UP(vm->hactive,
+					  dsi->dsc->slice_width);
+
+		ps_wc = chunk * slices;
+	} else {
+		ps_wc = vm->hactive * dsi_buf_bpp;
+	}
+
+	rw_times = DIV_ROUND_UP(ps_wc, MT6878_DSI_IN_WIDTH) * vm->vactive;
+
+	writel(sodi_hi & 0xfffff, dsi->regs + DSI_BUF_SODI_HIGH);
+	writel(sodi_lo & 0xfffff, dsi->regs + DSI_BUF_SODI_LOW);
+	writel(preultra_hi & 0xfffff, dsi->regs + DSI_BUF_PREULTRA_HIGH);
+	writel(preultra_lo & 0xfffff, dsi->regs + DSI_BUF_PREULTRA_LOW);
+	writel(ultra_hi & 0xfffff, dsi->regs + DSI_BUF_ULTRA_HIGH);
+	writel(ultra_lo & 0xfffff, dsi->regs + DSI_BUF_ULTRA_LOW);
+	writel(urgent_hi & 0xfffff, dsi->regs + DSI_BUF_URGENT_HIGH);
+	writel(urgent_lo & 0xfffff, dsi->regs + DSI_BUF_URGENT_LOW);
+	writel(rw_times, dsi->regs + DSI_TX_BUF_RW_TIMES);
+	mtk_dsi_mask(dsi, DSI_BUF_CON1, GENMASK(14, 0), 0);
+	mtk_dsi_mask(dsi, DSI_DEBUG_SEL, MM_RST_SEL, MM_RST_SEL);
+	mtk_dsi_mask(dsi, DSI_RESERVED, DSI_VDE_BLOCK_ULTRA, 0);
+	mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_BUF_EN, BUF_BUF_EN);
+
+	/* Video-mode pre-urgent request prefetch (support_pre_urgent). */
+	htotal = vm->hactive + vm->hfront_porch + vm->hback_porch + vm->hsync_len;
+	line_time_ns = vm->pixelclock ?
+		DIV_ROUND_UP((u64)htotal * 1000000ULL, vm->pixelclock) : 0;
+	prefetch_time = vm->vback_porch + vm->vsync_len;
+	if (line_time_ns) {
+		buf_preurgent_high = DIV_ROUND_UP(MT6878_DSI_URGENT_HI_US * 1000,
+						  line_time_ns);
+		tmp = prefetch_time > buf_preurgent_high ?
+		      prefetch_time - buf_preurgent_high : 0;
+		buf_preurgent_high = tmp;
+	} else {
+		buf_preurgent_high = 0;
+	}
+
+	if (buf_preurgent_high) {
+		mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_PREURGENT_MODE, 0);
+		writel(buf_preurgent_high, dsi->regs + DSI_BUF_PREURGENT_HIGH);
+		mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_VDE_BLOCK_URGENT, 0);
+		mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_PREURGENT_EN,
+			     BUF_PREURGENT_EN);
+	} else {
+		writel(0, dsi->regs + DSI_BUF_PREURGENT_HIGH);
+		mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_VDE_BLOCK_URGENT,
+			     BUF_VDE_BLOCK_URGENT);
+		mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_PREURGENT_EN, 0);
+	}
+}
+
 static void mtk_dsi_start(struct mtk_dsi *dsi)
 {
 	writel(0, dsi->regs + DSI_START);
@@ -871,6 +997,7 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_ps_control(dsi, true);
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
+	mtk_dsi_tx_buf_config(dsi);
 	mtk_dsi_set_interrupt_enable(dsi);
 
 	/*

@@ -11,17 +11,20 @@ maintainers:
 
 description: |
   The HXZY NFG1000 is an I2C battery fuel gauge used on the Moto Edge 2025
-  (oulu, MT6878) at address 0x55 on i2c9. The vendor driver is a binary
-  module (nfg1000_fg_mmi.ko) and no public register description or GPL
-  driver source was found. This binding describes the wiring needed by the
-  mainline stopgap driver, which reads the battery voltage from the MT6375
-  ADC and the pack NTC from the MT6375 BATON channel and does not perform
-  any I2C transfers to the NFG1000 itself.
+  (oulu, MT6878) at address 0x55 on i2c9. The driver reads the gauge with
+  read-only SMBus word reads (voltage, current, temperature, RSOC, FCC,
+  remaining and design capacity, state of health, cycle count); the register
+  map was recovered from the vendor nfg1000_fg_mmi.ko module. If the gauge
+  does not answer, the MT6375 VBAT ADC and monitored-battery OCV table are
+  used as fallback.
 
-  The NTC is connected between the ADC input and ground, pulled up to
-  pullup-uv through pullup-ohm. temperature-lookup-table maps millidegree
+  The battery pack NTC is connected between the MT6375 BATON ADC input and
+  ground, pulled up to the MT6375 VREF channel through pullup-ohm (stock
+  oulu uses a 10 kOhm NTC, 24 kOhm pull-up and reads BATON and VREF on the
+  MT6375 fuel-gauge auxiliary ADC). temperature-lookup-table maps millidegree
   Celsius values to thermistor resistance in ohms, in ascending temperature
-  order (and therefore descending resistance).
+  order (and therefore descending resistance); pullup-uv and pullup-ohm are
+  the fallback when the VREF channel is absent.
 
 properties:
   compatible:
@@ -33,11 +36,13 @@ properties:
   io-channels:
     items:
       - description: MT6375 BATON channel with the battery pack NTC
-      - description: MT6375 VBAT channel
+      - description: MT6375 VREF channel (NTC pull-up reference)
+      - description: MT6375 VBAT channel (fallback voltage)
 
   io-channel-names:
     items:
       - const: bat_temp
+      - const: vref
       - const: vbat
 
   monitored-battery:
@@ -101,16 +106,18 @@ examples:
         compatible = "HXZY,nfg1000";
         reg = <0x55>;
         io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+                      <&mt6375_adc MT6375_ADC_VREF>,
                       <&mt6375_adc MT6375_ADC_VBAT>;
-        io-channel-names = "bat_temp", "vbat";
+        io-channel-names = "bat_temp", "vref", "vbat";
         monitored-battery = <&battery>;
         pullup-uv = <1840000>;
         pullup-ohm = <24000>;
         #thermal-sensor-cells = <0>;
         temperature-lookup-table = <
-          (-40000) 4397119
-          (25000) 100000
-          (125000) 2522>;
+          (-40000) 195652
+          (0) 27219
+          (25000) 10000
+          (70000) 2227>;
       };
     };
 

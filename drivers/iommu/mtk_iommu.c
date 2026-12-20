@@ -1765,6 +1765,9 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 				 readl_relaxed(bank->base + REG_MMU_PT_BASE_ADDR),
 				 readl_relaxed(bank->base + REG_MMU_CTRL_REG),
 				 readl_relaxed(bank->base + REG_MMU_MISC_CTRL));
+		} else if (!bank->m4u_dom) {
+			dev_warn_once(data->dev,
+				      "APU IOMMU resumed before consumer attach; deferred init pending\n");
 		}
 		if (bank->m4u_dom)
 			mtk_iommu_tlb_flush_all(data);

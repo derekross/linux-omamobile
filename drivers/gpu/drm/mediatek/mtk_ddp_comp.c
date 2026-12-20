@@ -230,6 +230,7 @@ static void mtk_dsc_encoder_config(struct mtk_ddp_comp_dev *priv,
 	u32 slice_h = dsc->slice_height;
 	u32 pic_w = slice_w * slices;
 	u32 group_w = DIV_ROUND_UP(slice_w, 3);
+	u32 pic_group_w = DIV_ROUND_UP(pic_w, 3);
 	u32 slices_per_col = DIV_ROUND_UP(h, slice_h);
 	u32 chunk = dsc->slice_chunk_size;
 	u32 out_w = DIV_ROUND_UP(chunk * slices, 3);
@@ -243,10 +244,8 @@ static void mtk_dsc_encoder_config(struct mtk_ddp_comp_dev *priv,
 		DSC_W(DISP_REG_DSC_OBUF, priv->dsc_data->obuf);
 	DSC_W(DISP_REG_DSC_ENC_WIDTH, pic_w << 16 | slice_w);
 	/* leave DSC_EN to start/stop */
-	mtk_ddp_write_mask(cmdq_pkt, DSC_CON_DEFAULT | DSC_UFOE_SEL,
-			   &priv->cmdq_reg, priv->regs, DISP_REG_DSC_CON,
-			   GENMASK(31, 1));
-	DSC_W(DISP_REG_DSC_PIC_W, (group_w * slices - 1) << 16 | pic_w);
+	DSC_W(DISP_REG_DSC_CON, DSC_CON_DEFAULT | DSC_UFOE_SEL);
+	DSC_W(DISP_REG_DSC_PIC_W, (pic_group_w - 1) << 16 | pic_w);
 	DSC_W(DISP_REG_DSC_PIC_H, (slices_per_col * slice_h - 1) << 16 | (h - 1));
 	DSC_W(DISP_REG_DSC_SLICE_W, (group_w - 1) << 16 | slice_w);
 	DSC_W(DISP_REG_DSC_SLICE_H, (slice_w % 3) << 30 |

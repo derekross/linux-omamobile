@@ -893,11 +893,13 @@ static int mtk_mdla_probe(struct platform_device *pdev)
 	apupdev = of_find_device_by_node(np);
 	of_node_put(np);
 	if (!apupdev)
-		return -EPROBE_DEFER;
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "APU platform device not ready\n");
 	mdla->apu = platform_get_drvdata(apupdev);
 	if (!mdla->apu) {
 		put_device(&apupdev->dev);
-		return -EPROBE_DEFER;
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "APU RV33 driver not bound\n");
 	}
 	/* Keep the reference obtained by of_find_device_by_node() until remove. */
 	mdla->apu_dev = &apupdev->dev;

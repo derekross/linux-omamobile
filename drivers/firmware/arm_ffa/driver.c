@@ -386,6 +386,17 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 
 		if (partition_info.a0 == FFA_ERROR)
 			return ffa_to_linux_errno((int)partition_info.a2);
+		if (partition_info.a0 != FFA_SUCCESS &&
+		    partition_info.a0 != FFA_FN64_SUCCESS)
+			return -EOPNOTSUPP;
+
+		buf_sz = PARTITION_INFO_SZ(partition_info.a2);
+		if (buf_sz % sizeof(*regs))
+			return -EINVAL;
+
+		regs_per_desc = buf_sz / sizeof(*regs);
+		if (regs_per_desc < FFA_PART_INFO_GET_REGS_MIN_REGS_PER_DESC)
+			return -EINVAL;
 
 		if (!count)
 			count = PARTITION_COUNT(partition_info.a2);
@@ -396,14 +407,6 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 
 		cur_idx = CURRENT_INDEX(partition_info.a2);
 		if (cur_idx < start_idx || cur_idx >= count)
-			return -EINVAL;
-
-		buf_sz = PARTITION_INFO_SZ(partition_info.a2);
-		if (buf_sz % sizeof(*regs))
-			return -EINVAL;
-
-		regs_per_desc = buf_sz / sizeof(*regs);
-		if (regs_per_desc < FFA_PART_INFO_GET_REGS_MIN_REGS_PER_DESC)
 			return -EINVAL;
 
 		nr_desc = cur_idx - start_idx + 1;
@@ -453,15 +456,25 @@ ffa_partition_probe(const uuid_t *uuid, struct ffa_partition_info **buffer)
 	bool reg_mode = false;
 	struct ffa_partition_info *pbuf;
 
-	if (!ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
+	/*
+	 * FFA_PARTITION_INFO_GET_REGS was introduced in FF-A v1.2. Older
+	 * firmware may report the feature as supported even when the call
+	 * is not implemented, so only use it for v1.2 and fall back to the
+	 * legacy interface if the count query fails.
+	 */
+	if (drv_info->version >= FFA_VERSION_1_2 &&
+	    !ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
 		reg_mode = true;
 
 	export_uuid((u8 *)uuid0_4, uuid);
-	if (reg_mode)
+	if (reg_mode) {
 		count = __ffa_partition_info_get_regs(uuid0_4[0], uuid0_4[1],
 						      uuid0_4[2], uuid0_4[3],
 						      NULL, 0);
-	else
+		if (count <= 0)
+			reg_mode = false;
+	}
+	if (!reg_mode)
 		count = __ffa_partition_info_get(uuid0_4[0], uuid0_4[1],
 						 uuid0_4[2], uuid0_4[3],
 						 NULL, 0);

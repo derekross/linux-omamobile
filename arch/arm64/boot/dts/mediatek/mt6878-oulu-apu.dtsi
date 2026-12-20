@@ -75,6 +75,8 @@
 	};
 
 	apusys_rv: apusys-rv@190e1000 {
+		#address-cells = <2>;
+		#size-cells = <2>;
 		compatible = "mediatek,mt6878-apusys-rv";
 		reg = <0 0x190e1000 0 0x1000>,		/* apu_mbox */
 		      <0 0x19001000 0 0x1000>,		/* md32_sysctrl */
@@ -106,15 +108,13 @@
 		mvpu-coredump-buf-sz = <0x0>;
 		mvpu-sec-coredump-buf-sz = <0x0>;
 		/*
-		 * Safe default: attach disabled. mtk_iommu_attach_device()
-		 * programs bank0 and sends the TF-A secure-bank init SMC on
-		 * first attach/dma_alloc, which can run before APU power is
-		 * turned on. Keep direct 32-bit DMA until power-before-first-
-		 * attach ordering is enforced (genpd/device_link or explicit
-		 * power-on), then enable stock APU_CODE domain (dom 2):
-		 *   dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
-		 *   iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		 * The APU IOMMU shares the APU power rail, so keep the stock
+		 * APU_CODE domain attached. Its bank0/protected-bank setup is
+		 * deferred by mtk_iommu_attach_device() until runtime resume
+		 * after APU top power-on.
 		 */
+		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
 		status = "disabled";
 
 		apu-ctrl {

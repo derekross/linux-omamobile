@@ -11,6 +11,10 @@
  *
  * LDO1/LDO2: 0.6 V + sel * 6 mV   (0x64 = 1.2 V)
  * LDO3/LDO4: 1.2 V + sel * 12.5 mV (0x80 = 2.8 V)
+ *
+ * The regulator core applies the DT min/max constraints at registration
+ * (apply_uV), so exact constraints program the real sensor voltages instead
+ * of the preloaded vendor defaults.
  */
 
 #include <linux/bits.h>
@@ -91,31 +95,84 @@ static const struct regulator_ops aw37004_ldo_ops = {
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 };
 
-#define AW37004_LDO(_id, _name, _min, _step)				\
-	[(_id) - 1] = {							\
-		.name = _name,						\
-		.of_match = _name,					\
-		.regulators_node = "regulators",			\
-		.supply_name = "vin1",					\
-		.id = (_id) - 1,					\
-		.ops = &aw37004_ldo_ops,				\
-		.type = REGULATOR_VOLTAGE,				\
-		.n_voltages = AW37004_N_VOLTAGES,			\
-		.min_uV = (_min),					\
-		.uV_step = (_step),					\
-		.linear_min_sel = 0,					\
-		.vsel_reg = AW37004_REG_LDO##_id##_VOUT,		\
-		.vsel_mask = 0xff,					\
-		.enable_reg = AW37004_REG_LDO_EN,			\
-		.enable_mask = BIT((_id) - 1),				\
-		.owner = THIS_MODULE,					\
-	}
-
+/*
+ * Matches the vendor/GPL driver: LDO1/2 are supplied from VIN1, LDO3/4 from
+ * VIN2. On oulu both properties point at the single cam_ext_1v35 rail
+ * (stock DT leaves vin2 unpopulated; the board has no separate AVDD input).
+ */
 static const struct regulator_desc aw37004_regulators[] = {
-	AW37004_LDO(1, "ldo1", 600000, 6000),
-	AW37004_LDO(2, "ldo2", 600000, 6000),
-	AW37004_LDO(3, "ldo3", 1200000, 12500),
-	AW37004_LDO(4, "ldo4", 1200000, 12500),
+	{
+		.name = "ldo1",
+		.of_match = "ldo1",
+		.regulators_node = "regulators",
+		.supply_name = "vin1",
+		.id = 0,
+		.ops = &aw37004_ldo_ops,
+		.type = REGULATOR_VOLTAGE,
+		.n_voltages = AW37004_N_VOLTAGES,
+		.min_uV = 600000,
+		.uV_step = 6000,
+		.linear_min_sel = 0,
+		.vsel_reg = AW37004_REG_LDO1_VOUT,
+		.vsel_mask = 0xff,
+		.enable_reg = AW37004_REG_LDO_EN,
+		.enable_mask = BIT(0),
+		.owner = THIS_MODULE,
+	},
+	{
+		.name = "ldo2",
+		.of_match = "ldo2",
+		.regulators_node = "regulators",
+		.supply_name = "vin1",
+		.id = 1,
+		.ops = &aw37004_ldo_ops,
+		.type = REGULATOR_VOLTAGE,
+		.n_voltages = AW37004_N_VOLTAGES,
+		.min_uV = 600000,
+		.uV_step = 6000,
+		.linear_min_sel = 0,
+		.vsel_reg = AW37004_REG_LDO2_VOUT,
+		.vsel_mask = 0xff,
+		.enable_reg = AW37004_REG_LDO_EN,
+		.enable_mask = BIT(1),
+		.owner = THIS_MODULE,
+	},
+	{
+		.name = "ldo3",
+		.of_match = "ldo3",
+		.regulators_node = "regulators",
+		.supply_name = "vin2",
+		.id = 2,
+		.ops = &aw37004_ldo_ops,
+		.type = REGULATOR_VOLTAGE,
+		.n_voltages = AW37004_N_VOLTAGES,
+		.min_uV = 1200000,
+		.uV_step = 12500,
+		.linear_min_sel = 0,
+		.vsel_reg = AW37004_REG_LDO3_VOUT,
+		.vsel_mask = 0xff,
+		.enable_reg = AW37004_REG_LDO_EN,
+		.enable_mask = BIT(2),
+		.owner = THIS_MODULE,
+	},
+	{
+		.name = "ldo4",
+		.of_match = "ldo4",
+		.regulators_node = "regulators",
+		.supply_name = "vin2",
+		.id = 3,
+		.ops = &aw37004_ldo_ops,
+		.type = REGULATOR_VOLTAGE,
+		.n_voltages = AW37004_N_VOLTAGES,
+		.min_uV = 1200000,
+		.uV_step = 12500,
+		.linear_min_sel = 0,
+		.vsel_reg = AW37004_REG_LDO4_VOUT,
+		.vsel_mask = 0xff,
+		.enable_reg = AW37004_REG_LDO_EN,
+		.enable_mask = BIT(3),
+		.owner = THIS_MODULE,
+	},
 };
 
 static int aw37004_probe(struct i2c_client *client)

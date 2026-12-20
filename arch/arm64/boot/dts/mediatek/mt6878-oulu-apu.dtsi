@@ -87,10 +87,10 @@
 		reg-names = "apu_mbox", "md32_sysctrl", "apu_wdt",
 			    "apu_sctrl_reviser", "md32_cache_dump",
 			    "apu_ao_ctl", "md32_tcm", "md32_debug_apb";
-		interrupts = <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts = <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH 0>;
 		interrupt-names = "apu_wdt", "mbox0_irq", "mbox1_irq",
 				  "ce_exp_irq";
 		mediatek,apusys-power = <&apu_top>;

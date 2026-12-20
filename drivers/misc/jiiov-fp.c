@@ -648,6 +648,7 @@ static const struct of_device_id jiiov_fp_of_match[] = {
 MODULE_DEVICE_TABLE(of, jiiov_fp_of_match);
 
 static const struct spi_device_id jiiov_fp_spi_ids[] = {
+	{ "fingerprint", 0 },
 	{ "jiiov-fingerprint", 0 },
 	{ /* sentinel */ }
 };

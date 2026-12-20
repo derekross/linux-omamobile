@@ -764,6 +764,15 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_config_vdo_timing(dsi);
 	mtk_dsi_set_interrupt_enable(dsi);
 
+	/*
+	 * Leave the controller in command mode while the panel driver sends
+	 * its initialization sequence.  The register can still hold a video
+	 * mode left over by the bootloader, which would make host transfers
+	 * wait for a VM_DONE interrupt that cannot happen before the output
+	 * is actually started in mtk_output_dsi_enable().
+	 */
+	mtk_dsi_set_cmd_mode(dsi);
+
 	return 0;
 err_disable_engine_clk:
 	clk_disable_unprepare(dsi->engine_clk);

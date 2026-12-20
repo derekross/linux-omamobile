@@ -289,6 +289,7 @@ struct mtk_iommu_bank_data {
 	struct mtk_iommu_data		*parent_data;
 	spinlock_t			tlb_lock; /* lock for tlb range flush */
 	struct mtk_iommu_domain		*m4u_dom; /* Each bank has a domain */
+	struct mtk_iommu_domain		*deferred_dom; /* Attached, hw init deferred */
 };
 
 struct mtk_iommu_data {
@@ -861,21 +862,35 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 	mutex_lock(&data->mutex);
 	bank = &data->bank[bankid];
 	if (!bank->m4u_dom) { /* Initialize the M4U HW for each a BANK */
-		ret = pm_runtime_resume_and_get(m4udev);
-		if (ret < 0) {
-			dev_err(m4udev, "pm get fail(%d) in attach.\n", ret);
-			goto err_unlock;
-		}
+		if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_APU)) {
+			/*
+			 * The APU IOMMU shares the APU power rail and its secure
+			 * bank init talks to hardware owned by APU top/ATF. Device
+			 * probe attaches before APU top is powered; defer bank0
+			 * initialization until the APU IOMMU runtime resumes after
+			 * APU top power-on (mtk_apu_power_locked()).
+			 */
+			if (!bank->deferred_dom)
+				bank->deferred_dom = dom;
+		} else {
+			ret = pm_runtime_resume_and_get(m4udev);
+			if (ret < 0) {
+				dev_err(m4udev, "pm get fail(%d) in attach.\n",
+					ret);
+				goto err_unlock;
+			}
 
-		ret = mtk_iommu_hw_init(data, bankid);
-		if (ret) {
+			ret = mtk_iommu_hw_init(data, bankid);
+			if (ret) {
+				pm_runtime_put(m4udev);
+				goto err_unlock;
+			}
+			bank->m4u_dom = dom;
+			writel(dom->cfg.arm_v7s_cfg.ttbr,
+			       bank->base + REG_MMU_PT_BASE_ADDR);
+
 			pm_runtime_put(m4udev);
-			goto err_unlock;
 		}
-		bank->m4u_dom = dom;
-		writel(dom->cfg.arm_v7s_cfg.ttbr, bank->base + REG_MMU_PT_BASE_ADDR);
-
-		pm_runtime_put(m4udev);
 	}
 	/* The hypervisor can only mirror the table once it knows where it is */
 	if (direct_sync)
@@ -1540,6 +1555,7 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		bank->id = i;
 		bank->base = base + i * MTK_IOMMU_BANK_SZ;
 		bank->m4u_dom = NULL;
+		bank->deferred_dom = NULL;
 
 		bank->irq = platform_get_irq(pdev, i);
 		if (bank->irq < 0)
@@ -1695,7 +1711,19 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 	int ret, i = 0;
 
 	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_APU)) {
-		if (data->bank[0].m4u_dom)
+		struct mtk_iommu_bank_data *bank = &data->bank[0];
+
+		if (!bank->m4u_dom && bank->deferred_dom) {
+			ret = mtk_iommu_hw_init(data, 0);
+			if (ret)
+				return ret;
+			bank->m4u_dom = bank->deferred_dom;
+			writel(bank->m4u_dom->cfg.arm_v7s_cfg.ttbr,
+			       bank->base + REG_MMU_PT_BASE_ADDR);
+			dev_info(data->dev,
+				 "APU IOMMU initialized after APU power-on\n");
+		}
+		if (bank->m4u_dom)
 			mtk_iommu_tlb_flush_all(data);
 		return 0;
 	}

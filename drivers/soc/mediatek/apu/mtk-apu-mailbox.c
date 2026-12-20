@@ -283,7 +283,7 @@ int mtk_apu_ipi_send(struct mtk_apu_dev *apu, u32 id, const void *data,
 	u32 csum;
 	int ret;
 
-	if (!apu->powered)
+	if (!apu->powered || !apu->ipi_buf)
 		return -ESHUTDOWN;
 	if (id <= APU_IPI_INIT || id >= APU_IPI_MAX ||
 	    id == APU_IPI_NS_SERVICE || len > APU_SHARE_BUFFER_SIZE || !data)
@@ -368,6 +368,26 @@ static struct mtk_apu_rpmsg_info mtk_apu_rpmsg_info = {
 	.ns_ipi_id = APU_IPI_NS_SERVICE,
 };
 
+int mtk_apu_ipi_alloc_buf(struct mtk_apu_dev *apu)
+{
+	struct device *dev = apu->dev;
+
+	if (apu->ipi_buf)
+		return 0;
+
+	apu->ipi_buf = dma_alloc_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
+					  &apu->ipi_buf_da, GFP_KERNEL);
+	if (!apu->ipi_buf)
+		return -ENOMEM;
+
+	memset(apu->ipi_buf, 0, APU_IPI_SHARE_BUF_SIZE);
+	/* out_buf (APU -> AP) is the first half; in_buf (AP -> APU) second. */
+	apu->recv_buf = apu->ipi_buf;
+	apu->send_buf = apu->ipi_buf + APU_SHARE_BUFFER_SIZE;
+
+	return 0;
+}
+
 int mtk_apu_ipi_init(struct mtk_apu_dev *apu)
 {
 	struct device *dev = apu->dev;
@@ -386,15 +406,6 @@ int mtk_apu_ipi_init(struct mtk_apu_dev *apu)
 	apu->ipi_desc[APU_IPI_INIT].top_handler = mtk_apu_ipi_top_handler;
 	apu->ipi_desc[APU_IPI_INIT].priv = apu;
 
-	apu->ipi_buf = dma_alloc_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
-					  &apu->ipi_buf_da, GFP_KERNEL);
-	if (!apu->ipi_buf)
-		return -ENOMEM;
-	memset(apu->ipi_buf, 0, APU_IPI_SHARE_BUF_SIZE);
-	/* out_buf (APU -> AP) is the first half; in_buf (AP -> APU) second. */
-	apu->recv_buf = apu->ipi_buf;
-	apu->send_buf = apu->ipi_buf + APU_SHARE_BUFFER_SIZE;
-
 	if (apu->mbox0_irq > 0) {
 		ret = devm_request_threaded_irq(dev, apu->mbox0_irq, NULL,
 						mtk_apu_mbox_int_handler,
@@ -403,9 +414,6 @@ int mtk_apu_ipi_init(struct mtk_apu_dev *apu)
 		if (ret) {
 			dev_err(dev, "failed to request mbox0 IRQ %d: %d\n",
 				apu->mbox0_irq, ret);
-			dma_free_coherent(dev, APU_IPI_SHARE_BUF_SIZE,
-					  apu->ipi_buf, apu->ipi_buf_da);
-			apu->ipi_buf = NULL;
 			return ret;
 		}
 	}

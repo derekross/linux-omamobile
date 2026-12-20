@@ -48,10 +48,10 @@
 /*
  * The RV33/MDW wire formats pass 32-bit device addresses (vendor mdw
  * rejects addresses with upper bits in MDW_IS_HIGHADDR). Vendor APU uses a
- * 34-bit mask because APUMMU provides 32-bit IOVAs; without APUMMU here a
- * 32-bit coherent mask keeps both physical and future IOVA addresses legal.
+ * 34-bit mask and maps buffers through APU IOMMU/APUMMU; keep the same mask
+ * so coherent IOVAs land in the APU_CODE aperture (1G..4G) as on stock.
  */
-#define APU_DMA_MASK		DMA_BIT_MASK(32)
+#define APU_DMA_MASK		DMA_BIT_MASK(34)
 
 #define APU_DEEP_IDLE_LOCK_IPI		0x5a00
 #define APU_DEEP_IDLE_UNLOCK_IPI	0x5a01
@@ -95,6 +95,28 @@ static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
 				return ret;
 			}
 		}
+
+		/*
+		 * Allocate the shared config/IPI buffers only while the APU IOMMU
+		 * is attached and its hardware is initialized (runtime resume above
+		 * runs after APU top power-on). This keeps all APU IOMMU mappings
+		 * and hypervisor syncs inside the vetted power-on window.
+		 */
+		if (!apu->conf_buf) {
+			apu->conf_buf = dma_alloc_coherent(apu->dev,
+							   APU_CONFIG_SIZE,
+							   &apu->conf_da,
+							   GFP_KERNEL);
+			if (!apu->conf_buf) {
+				ret = -ENOMEM;
+				goto err_put_iommu;
+			}
+			memset(apu->conf_buf, 0, APU_CONFIG_SIZE);
+		}
+		ret = mtk_apu_ipi_alloc_buf(apu);
+		if (ret)
+			goto err_put_iommu;
+
 		apu->powered = true;
 		mtk_apu_mbox_hw_init(apu);
 	} else {
@@ -117,6 +139,12 @@ static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
 				 "APU top power-off failed (%d)\n", ret);
 	}
 	return 0;
+
+err_put_iommu:
+	if (apu->iommu_dev)
+		pm_runtime_put_sync(apu->iommu_dev);
+	pm_runtime_put_sync(apu->power_dev);
+	return ret;
 }
 
 int mtk_apu_power_on(struct mtk_apu_dev *apu)
@@ -263,6 +291,8 @@ static int mtk_apu_start_locked(struct mtk_apu_dev *apu, bool did_power)
 	dev_info(apu->dev,
 		 "starting RV33 via ATF SMC (preloaded firmware; IOMMU %s)\n",
 		 apu->iommu_dev ? "companion present" : "absent");
+	dev_info(apu->dev, "shared config da=0x%llx ipi da=0x%llx\n",
+		 apu->conf_da, apu->ipi_buf_da);
 	ret = mtk_apu_hw_start_sequence(apu);
 	if (ret) {
 		dev_err(apu->dev, "APU start SMC failed: %d\n", ret);
@@ -970,14 +1000,9 @@ static int mtk_apu_probe(struct platform_device *pdev)
 
 	ret = dma_set_mask_and_coherent(dev, APU_DMA_MASK);
 	if (ret)
-		return dev_err_probe(dev, ret, "failed to set 32-bit DMA mask\n");
+		return dev_err_probe(dev, ret, "failed to set DMA mask\n");
 
 	mtk_apu_fw_parse_mblocks(apu);
-
-	apu->conf_buf = dma_alloc_coherent(dev, APU_CONFIG_SIZE, &apu->conf_da,
-					   GFP_KERNEL);
-	if (!apu->conf_buf)
-		return -ENOMEM;
 
 	mtk_apu_mdw_init(apu);
 	ret = mtk_apu_ipi_init(apu);
@@ -1005,10 +1030,6 @@ static int mtk_apu_probe(struct platform_device *pdev)
 			dev_warn(dev, "failed to request CE IRQ %d: %d\n",
 				 apu->ce_exp_irq, ret);
 	}
-
-	mutex_lock(&apu->state_lock);
-	mtk_apu_config_fill(apu);
-	mutex_unlock(&apu->state_lock);
 
 	mtk_apu_ipi_register(apu, APU_IPI_DEEP_IDLE,
 			     mtk_apu_deep_idle_handler, apu);
@@ -1045,7 +1066,6 @@ err_ipi:
 	mtk_apu_ipi_remove(apu);
 err_mdw:
 	mtk_apu_mdw_remove(apu);
-	dma_free_coherent(dev, APU_CONFIG_SIZE, apu->conf_buf, apu->conf_da);
 	return ret;
 }
 
@@ -1069,8 +1089,9 @@ static void mtk_apu_remove(struct platform_device *pdev)
 		put_device(apu->iommu_dev);
 	if (apu->power_dev)
 		put_device(apu->power_dev);
-	dma_free_coherent(apu->dev, APU_CONFIG_SIZE, apu->conf_buf,
-			  apu->conf_da);
+	if (apu->conf_buf)
+		dma_free_coherent(apu->dev, APU_CONFIG_SIZE, apu->conf_buf,
+				  apu->conf_da);
 }
 
 static const struct of_device_id mtk_apu_of_match[] = {

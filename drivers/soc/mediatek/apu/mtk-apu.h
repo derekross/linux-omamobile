@@ -397,6 +397,7 @@ int mtk_apu_ipi_register(struct mtk_apu_dev *apu, u32 id,
 void mtk_apu_ipi_unregister(struct mtk_apu_dev *apu, u32 id);
 int mtk_apu_ipi_send(struct mtk_apu_dev *apu, u32 id, const void *data,
 		     u32 len, u32 wait_ms);
+int mtk_apu_ipi_alloc_buf(struct mtk_apu_dev *apu);
 int mtk_apu_ipi_init(struct mtk_apu_dev *apu);
 void mtk_apu_ipi_remove(struct mtk_apu_dev *apu);
 

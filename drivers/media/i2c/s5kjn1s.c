@@ -99,6 +99,10 @@ static const char * const s5kjns_supplies[] = {
 	"dovdd", "dvdd", "avdd",
 };
 
+static const u32 s5kjns_supply_voltages_uv[] = {
+	1800000, 1050000, 2800000,
+};
+
 struct s5kjns {
 	struct device *dev;
 	const struct s5kjns_variant *var;
@@ -146,16 +150,31 @@ static int s5kjns_power_on(struct device *dev)
 	if (ret)
 		goto err_reset;
 
+	ret = regulator_set_voltage(s->supplies[0],
+				    s5kjns_supply_voltages_uv[0],
+				    s5kjns_supply_voltages_uv[0]);
+	if (ret)
+		goto err_clk;
 	ret = regulator_enable(s->supplies[0]);	/* DOVDD 1.8 V */
 	if (ret)
 		goto err_clk;
 	usleep_range(1000, 1500);
 
+	ret = regulator_set_voltage(s->supplies[1],
+				    s5kjns_supply_voltages_uv[1],
+				    s5kjns_supply_voltages_uv[1]);
+	if (ret)
+		goto err_dovdd;
 	ret = regulator_enable(s->supplies[1]);	/* DVDD 1.05 V */
 	if (ret)
 		goto err_dovdd;
 	usleep_range(8000, 9000);
 
+	ret = regulator_set_voltage(s->supplies[2],
+				    s5kjns_supply_voltages_uv[2],
+				    s5kjns_supply_voltages_uv[2]);
+	if (ret)
+		goto err_dvdd;
 	ret = regulator_enable(s->supplies[2]);	/* AVDD 2.8 V */
 	if (ret)
 		goto err_dvdd;
@@ -481,7 +500,7 @@ static int s5kjns_probe(struct i2c_client *client)
 		return -ENODEV;
 
 	v4l2_i2c_subdev_init(&s->sd, client, &s5kjns_subdev_ops);
-	v4l2_i2c_subdev_set_name(&s->sd, client, "s5kjns", NULL);
+	v4l2_i2c_subdev_set_name(&s->sd, client, s->var->name, NULL);
 	s->sd.internal_ops = &s5kjns_internal_ops;
 
 	s->regmap = devm_cci_regmap_init_i2c(client, 16);

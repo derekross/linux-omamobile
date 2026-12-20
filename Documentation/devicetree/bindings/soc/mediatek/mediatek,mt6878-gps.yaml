@@ -47,6 +47,16 @@ properties:
       Phandle to the connsys controller that owns the shared conn_infra, the
       A-die and the connsys power domain.
 
+  emi-addr:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description:
+      Physical base of the GPS EMI region. The stock bootloader allocates it
+      inside the connsys mblock and patches this 64-bit property before boot.
+
+  emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: GPS EMI region size read by the stock bootloader.
+
   pinctrl-names:
     const: default
 

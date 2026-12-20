@@ -9,6 +9,7 @@
  * the ROM code and start the firmware.
  */
 
+#include <linux/etherdevice.h>
 #include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -1258,8 +1259,16 @@ static int mt7921_soc_run_firmware(struct mt792x_dev *dev)
 	if (err)
 		return err;
 
-	/* There is no MAC address in the efuse */
-	ether_addr_copy(dev->mphy.macaddr, to_soc_dev(dev)->nvram->data + NVRAM_MAC_OFFSET);
+	/*
+	 * There is no MAC address in the efuse: the NVRAM normally carries
+	 * it at offset 4. Some factory records leave those bytes zero, so
+	 * fall back to a random address rather than registering 00:00:..
+	 */
+	if (is_valid_ether_addr(to_soc_dev(dev)->nvram->data + NVRAM_MAC_OFFSET))
+		ether_addr_copy(dev->mphy.macaddr,
+				to_soc_dev(dev)->nvram->data + NVRAM_MAC_OFFSET);
+	else
+		eth_random_addr(dev->mphy.macaddr);
 
 	return 0;
 }

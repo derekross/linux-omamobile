@@ -19,7 +19,9 @@ description:
 
 properties:
   compatible:
-    const: mediatek,mt6878-connsys
+    enum:
+      - mediatek,mt6878-connsys
+      - mediatek,mt6878-6637-consys
 
   reg:
     items:
@@ -33,7 +35,51 @@ properties:
 
   memory-region:
     maxItems: 1
-    description: Reserved EMI region the bootloader stages the firmware into.
+    description:
+      Reserved EMI region the bootloader stages the firmware into. Optional
+      when the bootloader patches emi-addr instead (stock-LK boot path).
+
+  emi-addr:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description:
+      Physical base of the connsys EMI mblock. The stock bootloader allocates
+      the mblock at runtime and patches this 64-bit property before boot.
+
+  emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Total connsys EMI size read by the stock bootloader.
+
+  ro-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Read-only connsys firmware region size.
+
+  rw-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Read-write connsys region size.
+
+  ro-bt-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Bluetooth firmware size in the read-only region.
+
+  ro-gps-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: GNSS firmware size in the read-only region.
+
+  ro-wifi-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Wi-Fi firmware size in the read-only region.
+
+  emi-alignment:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Connsys EMI mblock alignment.
+
+  emi-max-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Highest allowed address for the connsys EMI mblock.
+
+  mot-sku:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Motorola A-die SKU selector (0 = MT6637).
 
   power-domains:
     maxItems: 1
@@ -77,7 +123,6 @@ required:
   - compatible
   - reg
   - reg-names
-  - memory-region
   - power-domains
   - mediatek,topckgen
   - vrfio18-supply

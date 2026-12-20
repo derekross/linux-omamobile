@@ -79,6 +79,23 @@ properties:
       Phandle to the connsys combo controller that owns the shared power
       domain, A-die and EMI. This property is MT6878 specific.
 
+  emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Wi-Fi WFDMA EMI region size read by the stock bootloader. MT6878
+      specific.
+
+  emi-alignment:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Wi-Fi WFDMA EMI mblock alignment read by the stock bootloader. MT6878
+      specific.
+
+  emi-max-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Highest allowed address for the Wi-Fi WFDMA mblock. MT6878 specific.
+
   ieee80211-freq-limit: true
 
   nvmem-cells:
@@ -317,7 +334,6 @@ allOf:
           maxItems: 2
       required:
         - interrupts
-        - memory-region
         - mediatek,connsys
   - if:
       properties:

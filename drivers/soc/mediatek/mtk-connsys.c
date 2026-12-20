@@ -1206,12 +1206,46 @@ struct mtk_connsys *devm_mtk_connsys_get(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(devm_mtk_connsys_get);
 
+static int mtk_connsys_get_emi_base(struct device *dev, struct mtk_connsys *cs)
+{
+	struct device_node *np;
+	struct resource res;
+	const __be32 *prop;
+	int len, ret;
+
+	np = of_parse_phandle(dev->of_node, "memory-region", 0);
+	if (np) {
+		ret = of_address_to_resource(np, 0, &res);
+		of_node_put(np);
+		if (!ret && res.start) {
+			cs->emi_base = res.start;
+			return 0;
+		}
+	}
+
+	/*
+	 * The stock bootloader allocates the connsys mblock at runtime and
+	 * patches its base into emi-addr (8-byte big-endian). A static
+	 * memory-region cannot be used on that boot path because LK rejects
+	 * reserved-memory nodes that overlap its mblocks.
+	 */
+	prop = of_get_property(dev->of_node, "emi-addr", &len);
+	if (!prop || len < sizeof(*prop))
+		return -EINVAL;
+
+	cs->emi_base = be32_to_cpup(prop);
+	if (len >= 8)
+		cs->emi_base = (cs->emi_base << 32) | be32_to_cpup(prop + 1);
+	if (!cs->emi_base)
+		return -EINVAL;
+
+	return 0;
+}
+
 static int mtk_connsys_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_connsys *cs;
-	struct resource res;
-	struct device_node *np;
 	int i, ret;
 
 	cs = devm_kzalloc(dev, sizeof(*cs), GFP_KERNEL);
@@ -1237,14 +1271,9 @@ static int mtk_connsys_probe(struct platform_device *pdev)
 	if (IS_ERR(cs->topckgen))
 		return dev_err_probe(dev, PTR_ERR(cs->topckgen), "Cannot get topckgen\n");
 
-	np = of_parse_phandle(dev->of_node, "memory-region", 0);
-	if (!np)
-		return dev_err_probe(dev, -EINVAL, "No memory region\n");
-	ret = of_address_to_resource(np, 0, &res);
-	of_node_put(np);
+	ret = mtk_connsys_get_emi_base(dev, cs);
 	if (ret)
-		return ret;
-	cs->emi_base = res.start;
+		return dev_err_probe(dev, ret, "No memory-region or emi-addr\n");
 
 	ret = mtk_connsys_clear_log_headers(cs);
 	if (ret)
@@ -1313,6 +1342,8 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mtk_connsys_pm_ops, mtk_connsys_suspend, NULL);
 
 static const struct of_device_id mtk_connsys_of_match[] = {
 	{ .compatible = "mediatek,mt6878-connsys" },
+	/* LK rewrites the stock consys compatible to the detected A-die */
+	{ .compatible = "mediatek,mt6878-6637-consys" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mtk_connsys_of_match);

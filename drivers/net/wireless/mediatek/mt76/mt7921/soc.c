@@ -1579,6 +1579,17 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 			.mcu_complete_mask = MT_INT_TX_DONE_MCU,
 		},
 		.rx = {
+			/*
+			 * mt792x_dma_enable() and mt792x_irq_tasklet() enable and
+			 * stash the RX interrupts through all_complete_mask; on the
+			 * MT6878 WFDMA the three rings use ENA0/ENA2/ENA3 (as in
+			 * the Plinius port), not the PCIe MT7921 ENA2/WM0/WM2
+			 * mapping.  Leaving it zero keeps every RX ring interrupt
+			 * disabled, so the first MCU command times out.
+			 */
+			.all_complete_mask = HOST_RX_DONE_INT_ENA0 |
+					     HOST_RX_DONE_INT_ENA2 |
+					     HOST_RX_DONE_INT_ENA3,
 			.data_complete_mask = HOST_RX_DONE_INT_ENA0,
 			.wm_complete_mask = HOST_RX_DONE_INT_ENA2,
 			.wm2_complete_mask = HOST_RX_DONE_INT_ENA3,
@@ -1720,6 +1731,12 @@ static int mt7921_soc_probe(struct platform_device *pdev)
 	ret = mt7921_soc_dma_init(dev);
 	if (ret)
 		goto err_free_ccif_irq;
+
+	dev_info(pdev_dev, "WFDMA ready: rx_irq_mask 0x%x tx_mcu %pad rx_mcu %pad rx_data %pad\n",
+		 irq_map.rx.all_complete_mask,
+		 &dev->mt76.q_mcu[MT_MCUQ_WM]->desc_dma,
+		 &dev->mt76.q_rx[MT_RXQ_MCU].desc_dma,
+		 &dev->mt76.q_rx[MT_RXQ_MAIN].desc_dma);
 
 	/*
 	 * The firmware keeps the WTBL entries matching BSS indexes for the

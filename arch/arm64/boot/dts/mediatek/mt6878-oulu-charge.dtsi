@@ -52,6 +52,9 @@
 				     <MT6375_FL_BC12_DN>;
 			interrupt-names = "attach", "detach", "bc12_done";
 			monitored-battery = <&battery>;
+			io-channels = <&mt6375_adc MT6375_ADC_CHGVIN>,
+				      <&mt6375_adc MT6375_ADC_IBUS>;
+			io-channel-names = "vbus", "ibus";
 
 			mt6375_otg_vbus: usb-otg-vbus-regulator {
 				regulator-name = "mt6375-usb-otg-vbus";
@@ -104,60 +107,58 @@
 
 	/*
 	 * Active oulu gauge (stock DTBO disables the MT6375 one).
-	 * The NFG1000 register map is not public; the driver only reads
-	 * MT6375 ADC channels and does not perform I2C transfers.
-	 * NTC: 100 kOhm battery pack thermistor from the stock oulu-ntc
-	 * table, pulled up with 24 kOhm to the 1.84 V reference
-	 * (uirbat_pull_up_r_full = <24000>, rbat-pull-up-volt = <1840>).
-	 * The lookup table is sampled every 5 degC from the stock table
-	 * for mt6363_thermistor4; verify the pack NTC curve on hardware.
+	 * The driver performs read-only SMBus word reads on the NFG1000
+	 * (voltage, current, temperature, RSOC, FCC/remaining/design
+	 * capacity, SOH, cycle count) and falls back to the MT6375 ADC
+	 * and OCV table if the gauge does not answer.
+	 * NTC: stock 10 kOhm battery pack thermistor (vendor fg_temp_table
+	 * and mtk_battery_table.h) pulled up with 24 kOhm to VREF. BATON
+	 * and VREF are both read on the MT6375 fuel-gauge auxiliary ADC
+	 * (uirbat_pull_up_r_full = <24000>, rbat-pull-up-volt = <1840>);
+	 * pullup-uv/pullup-ohm are the fallback if VREF cannot be read.
 	 */
 	nfg1000: fuel-gauge@55 {
 		compatible = "HXZY,nfg1000";
 		reg = <0x55>;
 		status = "disabled";
 		io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+			      <&mt6375_adc MT6375_ADC_VREF>,
 			      <&mt6375_adc MT6375_ADC_VBAT>;
-		io-channel-names = "bat_temp", "vbat";
+		io-channel-names = "bat_temp", "vref", "vbat";
 		monitored-battery = <&battery>;
 		pullup-uv = <1840000>;
 		pullup-ohm = <24000>;
 		#thermal-sensor-cells = <0>;
+		/*
+		 * Stock 10 kOhm battery pack NTC curve (vendor fg_temp_table,
+		 * 5 degC steps -40..70 degC, 10 kOhm at 25 degC). This is a
+		 * different thermistor from the 100 kOhm board NTCs in
+		 * oulu-ntc.dtsi.
+		 */
 		temperature-lookup-table =
-			<(-40000) 4397119>,
-			<(-35000) 3088599>,
-			<(-30000) 2197225>,
-			<(-25000) 1581881>,
-			<(-20000) 1151037>,
-			<(-15000) 846579>,
-			<(-10000) 628988>,
-			<(-5000) 471632>,
-			<0 357012>,
-			<5000 272500>,
-			<10000 209710>,
-			<15000 162651>,
-			<20000 127080>,
-			<25000 100000>,
-			<30000 79222>,
-			<35000 63167>,
-			<40000 50677>,
-			<45000 40904>,
-			<50000 33195>,
-			<55000 27091>,
-			<60000 22224>,
-			<65000 18322>,
-			<70000 15184>,
-			<75000 12635>,
-			<80000 10565>,
-			<85000 8872>,
-			<90000 7481>,
-			<95000 6337>,
-			<100000 5384>,
-			<105000 4594>,
-			<110000 3934>,
-			<115000 3380>,
-			<120000 2916>,
-			<125000 2522>;
+			<(-40000) 195652>,
+			<(-35000) 148171>,
+			<(-30000) 113347>,
+			<(-25000) 87559>,
+			<(-20000) 68237>,
+			<(-15000) 53650>,
+			<(-10000) 42506>,
+			<(-5000) 33892>,
+			<0 27219>,
+			<5000 22021>,
+			<10000 17926>,
+			<15000 14674>,
+			<20000 12081>,
+			<25000 10000>,
+			<30000 8315>,
+			<35000 6948>,
+			<40000 5834>,
+			<45000 4917>,
+			<50000 4161>,
+			<55000 3535>,
+			<60000 3014>,
+			<65000 2588>,
+			<70000 2227>;
 	};
 
 	/*

@@ -60,15 +60,31 @@ enum {
 /*
  * apmixedsys APLL control words written once at init. The values are the
  * stock settings recovered from mt6878_init_clock(); they program the audio
- * APLL1/APLL2 frequencies.
+ * APLL1/APLL2 tuner words at offsets 0x40/0x44.
  */
 #define MT6878_APLL1_CON_REG		0x40
 #define MT6878_APLL1_CON_VAL		0x6f28bd4d
 #define MT6878_APLL2_CON_REG		0x44
 #define MT6878_APLL2_CON_VAL		0x78fd5265
 
+/* apmixedsys registers used to enable/verify the APLL2 PLL directly */
+#define MT6878_AP_PLL_CON3		0x000c
+#define MT6878_APLL2_TUNER_EN_BIT	1
+#define MT6878_APLL2_PLL_EN_BIT		0
+#define MT6878_APLL2_CON1_REG		0x034c
+#define MT6878_APLL2_CON2_REG		0x0350
+#define MT6878_PLLEN_ALL_REG		0x0070
+#define MT6878_PLLEN_ALL_SET_REG	0x0074
+#define MT6878_PLLEN_ALL_CLR_REG	0x0078
+#define MT6878_APLL2_RATE_HZ		196608000ULL
+#define MT6878_XTAL_RATE_HZ		26000000ULL
+
 int mt6878_init_clock(struct mtk_base_afe *afe);
 int mt6878_afe_enable_clock(struct mtk_base_afe *afe);
 void mt6878_afe_disable_clock(struct mtk_base_afe *afe);
+int mt6878_apll2_enable(struct mtk_base_afe *afe);
+void mt6878_apll2_disable(struct mtk_base_afe *afe);
+int mt6878_i2s_mclk_enable(struct mtk_base_afe *afe, unsigned int mclk_rate);
+void mt6878_i2s_mclk_disable(struct mtk_base_afe *afe);
 
 #endif /* _MT6878_AFE_CLK_H_ */

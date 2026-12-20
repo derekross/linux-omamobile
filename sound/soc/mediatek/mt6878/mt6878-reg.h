@@ -27,17 +27,29 @@
  * AUDIO_TOP_CON0..CON4 are the AFE's own clock-gate registers (a cleared bit
  * ungates the corresponding sub-block). AUDIO_ENGEN_CON0 bits 0 and 1 enable
  * the audio engine generators (26 MHz base + the second generator the downlink
- * engine needs); the stock driver sets both (reg reads 0x3 during playback),
- * while bits 2/3 are the APLL1/APLL2 engens (unused for the 26 MHz ADDA path).
- * These are driven from runtime-PM resume/suspend.
+ * engine needs); the stock driver sets both (reg reads 0x3 during playback).
+ * Bit 3 is the APLL2 engine enable used by the ETDM I2S speaker path; bit 2
+ * is the matching APLL1 engine enable. These are driven from runtime-PM
+ * resume/suspend and the I2S clock sequence.
  */
 #define AUDIO_TOP_CON0			0x0000
 #define AUDIO_TOP_CON1			0x0004
 #define AUDIO_TOP_CON2			0x0008
 #define AUDIO_TOP_CON3			0x000c
 #define AUDIO_TOP_CON4			0x0010
+#define AUDIO_TOP_CON4_CG_APLL2_CK	BIT(3)
+#define AUDIO_TOP_CON4_PDN_APLL_TUNER2	BIT(12)
 #define AUDIO_ENGEN_CON0		0x0014
 #define AUDIO_ENGEN_CON0_ENGEN_ON	(BIT(0) | BIT(1))
+#define AUDIO_ENGEN_CON0_APLL2_EN_ON	BIT(3)
+#define AFE_APLL2_TUNER_CFG		0x0038
+#define AFE_APLL2_TUNER_CFG_FREQ_TUNER_EN	BIT(0)
+#define AFE_APLL2_TUNER_CFG_XTAL_EN_128FS_SEL_SFT	1
+#define AFE_APLL2_TUNER_CFG_XTAL_EN_128FS_SEL_MASK	0x3
+#define AFE_APLL2_TUNER_CFG_APLL_DIV_SFT		4
+#define AFE_APLL2_TUNER_CFG_APLL_DIV_MASK		0xf
+#define AFE_APLL2_TUNER_CFG_UPPER_BOUND_SFT		8
+#define AFE_APLL2_TUNER_CFG_UPPER_BOUND_MASK		0xff
 
 /* ---- Top level / interrupt controller (AFE_IRQ_MCU) ---- */
 #define AFE_IRQ_MCU_EN			0x0100
@@ -241,21 +253,80 @@
 #define AFE_MTKAIF_RXIF_DELAY_DATA	BIT(8)
 #define AFE_MTKAIF_RXIF_DELAY_CYCLE_SFT	12
 
-/* ---- ETDM_OUT4 / I2S4 (external I2S to the speaker smart-amp) ---- */
+/* ---- ETDM_IN4 / ETDM_OUT4 (I2S4 bus to the speaker smart-amps) ---- */
 /*
- * The ETDM_OUT4 block drives the SoC-side I2S port that feeds the external
- * speaker smart-amp. Offsets and the CON0/CON1/CON2/CON4 field layout follow
- * the MT8196-generation sibling (sound/soc/mediatek/mt8196/): ETDM_OUT4 is a
- * 0x20-byte block based at 0x1580, and all OUT instances share the OUT_REG_*
- * field positions below. These are confirmed against the stock
- * snd-soc-mt6878-afe.ko register dump (mt6878_debug_read_reg logs
- * ETDM_OUT4_CON0..CON8/MON) and verified empirically before enable.
+ * The I2S4 speaker bus uses the ETDM pair I2SIN4/I2SOUT4: I2SIN4 is the
+ * clock master (the I2SIN4_BCK/I2SIN4_LRCK pads drive the bus) and I2SOUT4
+ * sends the playback data in cowork with it. Offsets and the CON0/CON1/CON2/
+ * CON4 field layout follow the MT8196-generation sibling and the stock
+ * snd-soc-mt6878-afe.ko (mt6878_debug_read_reg logs ETDM_OUT4_CON0..CON8/MON).
  */
+#define ETDM_IN4_CON0			0x13c0
+#define ETDM_IN4_CON1			0x13c4
+#define ETDM_IN4_CON2			0x13c8
+#define ETDM_IN4_CON3			0x13cc
+#define ETDM_IN4_CON4			0x13d0
+#define ETDM_IN4_CON8			0x13e0
+#define ETDM_IN4_CON9			0x13e4
 #define ETDM_OUT4_CON0			0x1580
 #define ETDM_OUT4_CON1			0x1584
 #define ETDM_OUT4_CON2			0x1588
 #define ETDM_OUT4_CON4			0x1590
 #define ETDM_OUT4_MON			0x15a8
+
+/* ETDM_IN4_CON0 fields */
+#define ETDM_IN_CON0_EN_SFT			0
+/*
+ * Stock oulu sets etdm-in-sync = <1>: I2SIN4 runs as the sync slave of
+ * I2SOUT4, which drives the shared I2S4 BCK/LRCK clock pads.
+ */
+#define ETDM_IN_CON0_SYNC_MODE_SFT		1
+#define ETDM_IN_CON0_FMT_SFT			6	/* mask 0x7, 0 = I2S */
+#define ETDM_IN_CON0_FMT_MASK			0x7
+#define ETDM_IN_CON0_BIT_LENGTH_SFT		11	/* mask 0x1f, valid bits-1 */
+#define ETDM_IN_CON0_BIT_LENGTH_MASK		0x1f
+#define ETDM_IN_CON0_WORD_LENGTH_SFT		16	/* mask 0x1f, slot bits-1 */
+#define ETDM_IN_CON0_WORD_LENGTH_MASK		0x1f
+#define ETDM_IN_CON0_CH_NUM_SFT			23	/* mask 0x1f, channels-1 */
+#define ETDM_IN_CON0_CH_NUM_MASK		0x1f
+#define ETDM_IN_CON0_RELATCH_DOMAIN_SFT		28	/* mask 0x7, 1 = APLL */
+#define ETDM_IN_CON0_RELATCH_DOMAIN_MASK	0x7
+
+/* ETDM_IN4_CON1 fields */
+#define ETDM_IN_CON1_INITIAL_COUNT_SFT		0	/* mask 0x1f */
+#define ETDM_IN_CON1_INITIAL_COUNT_MASK		0x1f
+#define ETDM_IN_CON1_INITIAL_POINT_SFT		5	/* mask 0x1f */
+#define ETDM_IN_CON1_INITIAL_POINT_MASK		0x1f
+#define ETDM_IN_CON1_LRCK_RESET_SFT		15	/* mask 0x1 */
+
+/* ETDM_IN4_CON2 fields */
+#define ETDM_IN_CON2_CLOCK_SOURCE_SEL_SFT	10	/* mask 0x7, 1 = APLL */
+#define ETDM_IN_CON2_CLOCK_SOURCE_SEL_MASK	0x7
+#define ETDM_IN_CON2_CK_EN_SEL_AUTO_SFT		14	/* mask 0x1, 1 = auto */
+#define ETDM_IN_CON2_SDATA_DELAY_0P5T_EN_SFT	27	/* mask 0x1 */
+#define ETDM_IN_CON2_SDATA_DELAY_0P5T_EN	BIT(27)
+#define ETDM_IN_CON2_MULTI_IP_MODE_SFT		31	/* mask 0x1 */
+
+/* ETDM_IN4_CON3 fields */
+#define ETDM_IN_CON3_FS_TIMING_SFT		26	/* mask 0x1f, rate code */
+#define ETDM_IN_CON3_FS_TIMING_MASK		0x1f
+
+/* ETDM_IN4_CON4 fields */
+#define ETDM_IN_CON4_RELATCH_EN_SFT		20	/* mask 0x1f, inconn code */
+#define ETDM_IN_CON4_RELATCH_EN_MASK		0x1f
+
+/* ETDM_IN4_CON8 fields */
+#define ETDM_IN_CON8_ETDM_USE_AFIFO_SFT		8	/* mask 0x1 */
+#define ETDM_IN_CON8_AFIFO_MODE_SFT		0	/* mask 0x1f */
+#define ETDM_IN_CON8_AFIFO_MODE_MASK		0x1f
+
+/* ETDM_IN4_CON9 fields */
+#define ETDM_IN_CON9_ALMOST_END_CH_COUNT_SFT	0	/* mask 0x1f */
+#define ETDM_IN_CON9_ALMOST_END_CH_COUNT_MASK	0x1f
+#define ETDM_IN_CON9_ALMOST_END_BIT_COUNT_SFT	5	/* mask 0x1f */
+#define ETDM_IN_CON9_ALMOST_END_BIT_COUNT_MASK	0x1f
+#define ETDM_IN_CON9_OUT2LATCH_TIME_SFT		10	/* mask 0x1f */
+#define ETDM_IN_CON9_OUT2LATCH_TIME_MASK	0x1f
 
 /* ETDM_OUT4_CON0 fields */
 #define ETDM_OUT_CON0_EN_SFT			0
@@ -290,20 +361,21 @@
 #define ETDM_OUT_CON4_RELATCH_EN_SFT		24	/* mask 0x1f, inconn code */
 #define ETDM_OUT_CON4_RELATCH_EN_MASK		0x1f
 
-/* ETDM 48 kHz constants (RE from mt8196 get_etdm_rate/get_etdm_inconn_rate) */
-#define ETDM_RATE_48K			0x5	/* FS_TIMING_SEL @48k */
-#define ETDM_CONN_48K			0xa	/* RELATCH_EN_SEL @48k */
-#define ETDM_CLK_SOURCE_APLL		0x1
-#define ETDM_RELATCH_SEL_APLL		0x1
-
-/*
- * ETDM_4_7_COWORK_CON0 selects the data/sync/slave sources shared by ETDM
- * 4..7. For a stand-alone ETDM_OUT4 master only SLAVE_SEL is written (= 0,
- * ETDMIN4 is its own master).
- */
-#define ETDM_4_7_COWORK_CON0		0x1690
+/* ETDM_4_7_COWORK_CON0 fields (cowork between I2SIN4 and I2SOUT4) */
 #define ETDM_OUT4_SLAVE_SEL_SFT		8
 #define ETDM_OUT4_SLAVE_SEL_MASK	0xf
+#define ETDM_IN4_SLAVE_SEL_SFT		24
+#define ETDM_IN4_SLAVE_SEL_MASK		0xf
+#define ETDM_4_7_COWORK_CON0		0x1690
+/*
+ * The stock MT6878 driver selects I2SIN4 as master by programming I2SIN4's
+ * SLAVE_SEL field with ETDM_SLAVE_SEL_ETDMOUT4_MASTER (8) and I2SOUT4's
+ * SLAVE_SEL field with ETDM_SLAVE_SEL_ETDMIN4_MASTER (0).
+ */
+#define ETDM_SLAVE_SEL_ETDMIN4_MASTER	0
+#define ETDM_SLAVE_SEL_ETDMOUT4_MASTER	8
+#define ETDM_CLK_SOURCE_APLL		0x1
+#define ETDM_RELATCH_SEL_APLL		0x1
 
 /*
  * I2S4 pad-top control (shared VLP register): enable the pad clock and park

@@ -138,6 +138,10 @@ struct mt6878_afe_private {
 	/* regmap of the MT6369 PMIC that carries the analog codec */
 	struct regmap *pmic_regmap;
 
+	/* APLL2 state for the ETDM I2S speaker clock path */
+	bool apll2_enabled;
+	bool apll2_audio_h_gated;
+
 	int mtkaif_protocol;
 
 	/*

@@ -150,6 +150,8 @@ struct mtk_mdla_dev {
 
 static struct mtk_mdla_dev *g_mdla;
 
+static int mtk_mdla_alloc_debug_mem(struct mtk_mdla_dev *mdla);
+
 static int mtk_mdla_send_ipi_locked(struct mtk_mdla_dev *mdla, u32 type0,
 				    u32 type1, u32 dir, u64 data,
 				    struct mdla_ipi_msg *reply, u32 timeout_ms)
@@ -369,12 +371,19 @@ static int mtk_mdla_rx_cb(struct rpmsg_device *rpdev, void *data, int len,
 static int mtk_mdla_tx_probe(struct rpmsg_device *rpdev)
 {
 	struct mtk_mdla_dev *mdla = g_mdla;
+	int ret;
 
 	dev_info(&rpdev->dev, "mdla-tx rpmsg channel: name=%s src=0x%x\n",
 		 rpdev->id.name, rpdev->src);
 	if (!mdla)
 		return 0;
 	mdla->tx_rpdev = rpdev;
+	/* The channel appears after RV33 boot, inside the APU power window. */
+	ret = mtk_mdla_alloc_debug_mem(mdla);
+	if (ret)
+		dev_warn(mdla->dev,
+			 "mdla: debug buffer allocation failed (%d); omitting from addr info IPI\n",
+			 ret);
 	/* Match vendor mdla_plat_up_init(): publish cfg after 1 s. */
 	schedule_delayed_work(&mdla->addr_work, msecs_to_jiffies(1000));
 	return 0;
@@ -843,11 +852,49 @@ static int mtk_mdla_load_cfg(struct mtk_mdla_dev *mdla)
 	return 0;
 }
 
-static int mtk_mdla_alloc_debug_mem(struct mtk_mdla_dev *mdla)
+static void mtk_mdla_init_debug_sizes(struct mtk_mdla_dev *mdla)
 {
 	mdla->backup_size = MDLA_BACKUP_SIZE(mdla->core_num);
 	mdla->dbg_size = MDLA_DBG_SIZE(mdla->core_num);
 	mdla->rv_dbg_size = MDLA_RV_DBG_SIZE;
+}
+
+static void mtk_mdla_free_debug_mem(struct mtk_mdla_dev *mdla)
+{
+	if (mdla->backup_mem) {
+		dma_free_coherent(mdla->dev, mdla->backup_size,
+				  mdla->backup_mem, mdla->backup_da);
+		mdla->backup_mem = NULL;
+		mdla->backup_da = 0;
+	}
+	if (mdla->dbg_mem) {
+		dma_free_coherent(mdla->dev, mdla->dbg_size, mdla->dbg_mem,
+				  mdla->dbg_da);
+		mdla->dbg_mem = NULL;
+		mdla->dbg_da = 0;
+	}
+	if (mdla->rv_dbg_mem) {
+		dma_free_coherent(mdla->dev, mdla->rv_dbg_size,
+				  mdla->rv_dbg_mem, mdla->rv_dbg_da);
+		mdla->rv_dbg_mem = NULL;
+		mdla->rv_dbg_da = 0;
+	}
+}
+
+/*
+ * Allocate the MDLA debug/backup buffers only after the APU is powered on.
+ * With iommus enabled, dma_alloc_coherent() maps these buffers through the
+ * APU IOMMU, whose hardware must be initialized in the APU power-on window
+ * (mtk_apu_power_locked() -> mtk_iommu_runtime_resume()). The platform probe
+ * runs while APU top is off, so the allocation happens when the firmware
+ * creates the mdla-tx rpmsg channel after boot.
+ */
+static int mtk_mdla_alloc_debug_mem(struct mtk_mdla_dev *mdla)
+{
+	if (mdla->backup_mem && mdla->dbg_mem && mdla->rv_dbg_mem)
+		return 0;
+	if (!mdla->backup_size)
+		mtk_mdla_init_debug_sizes(mdla);
 
 	mdla->backup_mem = dma_alloc_coherent(mdla->dev, mdla->backup_size,
 					      &mdla->backup_da, GFP_KERNEL);
@@ -855,8 +902,10 @@ static int mtk_mdla_alloc_debug_mem(struct mtk_mdla_dev *mdla)
 					   &mdla->dbg_da, GFP_KERNEL);
 	mdla->rv_dbg_mem = dma_alloc_coherent(mdla->dev, mdla->rv_dbg_size,
 					      &mdla->rv_dbg_da, GFP_KERNEL);
-	if (!mdla->backup_mem || !mdla->dbg_mem || !mdla->rv_dbg_mem)
+	if (!mdla->backup_mem || !mdla->dbg_mem || !mdla->rv_dbg_mem) {
+		mtk_mdla_free_debug_mem(mdla);
 		return -ENOMEM;
+	}
 	memset(mdla->backup_mem, 0, mdla->backup_size);
 	memset(mdla->dbg_mem, 0, mdla->dbg_size);
 	memset(mdla->rv_dbg_mem, 0, mdla->rv_dbg_size);
@@ -886,6 +935,7 @@ static int mtk_mdla_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "invalid core-num\n");
 	if (of_property_read_u32(dev->of_node, "version", &mdla->version))
 		mdla->version = 0x68780305;
+	mtk_mdla_init_debug_sizes(mdla);
 
 	np = of_parse_phandle(dev->of_node, "mediatek,apu", 0);
 	if (!np)
@@ -913,9 +963,6 @@ static int mtk_mdla_probe(struct platform_device *pdev)
 	ret = mtk_mdla_load_cfg(mdla);
 	if (ret)
 		goto err_put_dev;
-	ret = mtk_mdla_alloc_debug_mem(mdla);
-	if (ret)
-		goto err_free_cfg;
 
 	mdla->misc.minor = MISC_DYNAMIC_MINOR;
 	mdla->misc.name = MDLA_DEVICE_NAME;
@@ -923,7 +970,7 @@ static int mtk_mdla_probe(struct platform_device *pdev)
 	mdla->misc.parent = dev;
 	ret = misc_register(&mdla->misc);
 	if (ret)
-		goto err_free_mem;
+		goto err_free_cfg;
 
 	mdla->dbg_root = debugfs_create_dir("mdla", NULL);
 	if (!IS_ERR_OR_NULL(mdla->dbg_root)) {
@@ -940,13 +987,8 @@ static int mtk_mdla_probe(struct platform_device *pdev)
 		 mdla->version, mdla->core_num, mdla->boot_method);
 	return 0;
 
-err_free_mem:
-	dma_free_coherent(dev, mdla->backup_size, mdla->backup_mem,
-			  mdla->backup_da);
-	dma_free_coherent(dev, mdla->dbg_size, mdla->dbg_mem, mdla->dbg_da);
-	dma_free_coherent(dev, mdla->rv_dbg_size, mdla->rv_dbg_mem,
-			  mdla->rv_dbg_da);
 err_free_cfg:
+	mtk_mdla_free_debug_mem(mdla);
 	mtk_mdla_free_cfg(mdla);
 err_put_dev:
 	put_device(mdla->apu_dev);
@@ -960,12 +1002,7 @@ static void mtk_mdla_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&mdla->addr_work);
 	debugfs_remove_recursive(mdla->dbg_root);
 	misc_deregister(&mdla->misc);
-	dma_free_coherent(mdla->dev, mdla->backup_size, mdla->backup_mem,
-			  mdla->backup_da);
-	dma_free_coherent(mdla->dev, mdla->dbg_size, mdla->dbg_mem,
-			  mdla->dbg_da);
-	dma_free_coherent(mdla->dev, mdla->rv_dbg_size, mdla->rv_dbg_mem,
-			  mdla->rv_dbg_da);
+	mtk_mdla_free_debug_mem(mdla);
 	mtk_mdla_free_cfg(mdla);
 	if (mdla->apu_dev)
 		put_device(mdla->apu_dev);

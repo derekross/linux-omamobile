@@ -22,6 +22,8 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/sort.h>
 #include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/swiotlb.h>
 #include <linux/memblock.h>
 #include <linux/kmemleak.h>
 
@@ -118,6 +120,20 @@ static int fdt_validate_reserved_mem_node(unsigned long node,
 static int fdt_fixup_reserved_mem_node(unsigned long node,
 				       phys_addr_t base, phys_addr_t size);
 
+/*
+ * The stock MediaTek bootloader hands the Wi-Fi WFDMA DMA carveout over as
+ * a no-map "shared-dma-pool".  The CONNSYS EMI MPU only lets the WFDMA
+ * reach that carveout, so it has to be linearly mapped and used as a
+ * restricted DMA pool.
+ */
+static bool __init fdt_rmem_is_lk_wifi_dma_pool(unsigned long node,
+						const char *uname)
+{
+	return IS_ENABLED(CONFIG_DMA_RESTRICTED_POOL) &&
+	       of_flat_dt_is_compatible(node, "shared-dma-pool") &&
+	       uname && strstr(uname, "wifi-reserve-memory");
+}
+
 static int __init early_init_dt_reserve_memory(phys_addr_t base,
 					       phys_addr_t size, bool nomap)
 {
@@ -158,6 +174,8 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
 			uname, len);
 
 	nomap = of_get_flat_dt_prop(node, "no-map", NULL) != NULL;
+	if (nomap && fdt_rmem_is_lk_wifi_dma_pool(node, uname))
+		nomap = false;
 
 	err = fdt_validate_reserved_mem_node(node, NULL);
 	if (err && err != -ENODEV)
@@ -652,7 +670,14 @@ static void __init fdt_init_reserved_mem_node(unsigned long node, const char *un
 
 	nomap = of_get_flat_dt_prop(node, "no-map", NULL) != NULL;
 
-	err = __reserved_mem_init_node(rmem, node);
+	if (fdt_rmem_is_lk_wifi_dma_pool(node, uname)) {
+		nomap = false;
+		rmem->ops = swiotlb_reserved_mem_ops();
+		pr_info("initialized node %s as restricted DMA pool\n",
+			rmem->name);
+	} else {
+		err = __reserved_mem_init_node(rmem, node);
+	}
 	if (err != 0 && err != -ENODEV) {
 		pr_info("node %s compatible matching fail\n", rmem->name);
 		rmem->name = NULL;

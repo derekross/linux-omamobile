@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/kernel.h>
+#include <linux/string.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_address.h>
@@ -31,6 +32,21 @@ const struct of_device_id *of_match_device(const struct of_device_id *matches,
 }
 EXPORT_SYMBOL(of_match_device);
 
+static bool of_dma_is_restricted_buffer_node(struct device_node *np)
+{
+	if (of_device_is_compatible(np, "restricted-dma-pool"))
+		return true;
+
+	/*
+	 * The stock MediaTek bootloader hands the Wi-Fi WFDMA DMA carveout
+	 * over as a no-map "shared-dma-pool"; the CONNSYS EMI MPU only lets
+	 * the WFDMA reach that carveout, so it must be used as a restricted
+	 * DMA pool.
+	 */
+	return of_device_is_compatible(np, "shared-dma-pool") &&
+	       strstr(np->name, "wifi-reserve-memory");
+}
+
 static void
 of_dma_set_restricted_buffer(struct device *dev, struct device_node *np)
 {
@@ -51,9 +67,9 @@ of_dma_set_restricted_buffer(struct device *dev, struct device_node *np)
 	of_for_each_phandle(&it, rc, of_node, "memory-region", NULL, 0) {
 		/*
 		 * There might be multiple memory regions, but only one
-		 * restricted-dma-pool region is allowed.
+		 * restricted DMA pool region is allowed.
 		 */
-		if (of_device_is_compatible(it.node, "restricted-dma-pool") &&
+		if (of_dma_is_restricted_buffer_node(it.node) &&
 		    of_device_is_available(it.node)) {
 			if (of_reserved_mem_device_init_by_idx(dev, of_node, i))
 				dev_warn(dev, "failed to initialise \"restricted-dma-pool\" memory node\n");

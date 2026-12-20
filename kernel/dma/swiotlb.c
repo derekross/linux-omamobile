@@ -2094,5 +2094,10 @@ static const struct reserved_mem_ops rmem_swiotlb_ops = {
 	.device_release = rmem_swiotlb_device_release,
 };
 
+const struct reserved_mem_ops *swiotlb_reserved_mem_ops(void)
+{
+	return &rmem_swiotlb_ops;
+}
+
 RESERVEDMEM_OF_DECLARE(dma, "restricted-dma-pool", &rmem_swiotlb_ops);
 #endif /* CONFIG_DMA_RESTRICTED_POOL */

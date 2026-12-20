@@ -48,7 +48,6 @@ struct nt37706_panel {
 	struct mipi_dsi_device *dsi;
 	struct device *dev;
 	struct drm_dsc_config dsc;
-	struct backlight_device *backlight;
 	struct gpio_desc *reset_gpio;
 	struct regulator *supplies[3];
 	const char *panel_name;
@@ -703,7 +702,6 @@ static int nt37706_enable(struct drm_panel *panel)
 	struct nt37706_panel *ctx = to_nt37706_panel(panel);
 
 	ctx->enabled = true;
-	backlight_update_status(ctx->backlight);
 	return 0;
 }
 

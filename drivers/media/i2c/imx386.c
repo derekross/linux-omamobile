@@ -23,6 +23,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
@@ -36,6 +37,7 @@
 #include <media/v4l2-mediabus.h>
 
 #define IMX386_REG_MODE_SELECT		CCI_REG8(0x0100)
+#define IMX386_REG_CSI_LANE_MODE	CCI_REG8(0x0114)	/* CCS csi_lane_mode */
 #define IMX386_MODE_STANDBY		0x00
 #define IMX386_MODE_STREAMING		0x01
 #define IMX386_REG_ORIENTATION		CCI_REG8(0x0101)
@@ -45,6 +47,7 @@
 #define IMX386_CHIP_ID			0x0386
 #define IMX712_CHIP_ID			0x0712
 #define IMX787_CHIP_ID			0x0787
+#define IMX858_CHIP_ID			0x0858
 #define IMX386_REG_EXPOSURE		CCI_REG16(0x0202)
 #define IMX386_REG_ANALOG_GAIN		CCI_REG16(0x0204)
 /* per colour channel: Gr, R, B, Gb (CCS) */
@@ -138,6 +141,8 @@ struct imx386_mode {
  * vbb and vbuck first, then the module's), which of them are optional, and
  * whether its reset line is shared with another device of the module.
  */
+struct imx858_module;
+
 struct imx386_variant {
 	enum v4l2_mbus_type bus_type;
 	u16 chip_id;
@@ -148,6 +153,7 @@ struct imx386_variant {
 	bool identify_only;		/* without a data file, check the ID */
 	const char *model;		/* subdev name, if not "imx386" */
 	u16 again_max;			/* 16x gain code, if not IMX386_AGAIN_MAX */
+	const struct imx858_module *module;	/* its own power sequence */
 };
 
 static const char * const imx386_supply_names[] = {
@@ -202,6 +208,86 @@ static const struct imx386_variant imx787_variant = {
 	.again_max = 960,
 };
 
+/*
+ * IMX858, the Pixel 9 Pro XL's ultrawide, front and telephoto cameras, on
+ * C-PHY. Its gain follows 1024 / (1024 - code), measured on the phone's
+ * ultrawide (1.30x and 1.77x at codes 240 and 448), so 960 is 16x. The
+ * ultrawide powers up like the IMX386.
+ */
+static const struct imx386_variant imx858_variant = {
+	.bus_type = V4L2_MBUS_CSI2_CPHY,
+	.chip_id = IMX858_CHIP_ID,
+	.supplies = imx386_supply_names,
+	.num_supplies = ARRAY_SIZE(imx386_supply_names),
+	.optional = BIT(0) | BIT(1),
+	.model = "imx858",
+	.again_max = 960,
+};
+
+/*
+ * The Pixel 9 Pro XL's front and telephoto modules power up in their own
+ * order (stock power sequences 0 and 3): each rail with its own wait after
+ * it turns on or off, also when a failed power-up unwinds.
+ */
+struct imx858_supply {
+	const char *name;
+	unsigned int on_us;
+	unsigned int off_us;
+};
+
+struct imx858_module {
+	const struct imx858_supply *rails;
+	unsigned int count;
+	bool tele;
+};
+
+static const struct imx858_supply imx858_front_supplies[] = {
+	{ "vbb",       0, 2000 },
+	{ "vbuck",     0, 7000 },
+	{ "sw1",       0,    0 },
+	{ "vif",    1000,    0 },
+	{ "sw2",    3000,    0 },
+};
+
+static const struct imx858_supply imx858_tele_supplies[] = {
+	{ "vbb",       0, 2000 },
+	{ "vbuck",     0, 7000 },
+	{ "vdig",      0,    0 },
+	{ "vana",      0,    0 },
+	{ "vif",    1000,    0 },
+	{ "vaux",   1000, 1000 },
+	{ "sw3",    1000, 1000 },
+};
+
+static_assert(ARRAY_SIZE(imx858_tele_supplies) <= IMX386_MAX_SUPPLIES);
+
+static const struct imx858_module imx858_front = {
+	.rails = imx858_front_supplies,
+	.count = ARRAY_SIZE(imx858_front_supplies),
+};
+
+static const struct imx858_module imx858_tele = {
+	.rails = imx858_tele_supplies,
+	.count = ARRAY_SIZE(imx858_tele_supplies),
+	.tele = true,
+};
+
+static const struct imx386_variant imx858_front_variant = {
+	.bus_type = V4L2_MBUS_CSI2_CPHY,
+	.chip_id = IMX858_CHIP_ID,
+	.model = "imx858",
+	.again_max = 960,
+	.module = &imx858_front,
+};
+
+static const struct imx386_variant imx858_tele_variant = {
+	.bus_type = V4L2_MBUS_CSI2_CPHY,
+	.chip_id = IMX858_CHIP_ID,
+	.model = "imx858",
+	.again_max = 960,
+	.module = &imx858_tele,
+};
+
 static const u32 imx386_mbus_codes[] = {
 	MEDIA_BUS_FMT_SRGGB10_1X10, MEDIA_BUS_FMT_SGRBG10_1X10,
 	MEDIA_BUS_FMT_SGBRG10_1X10, MEDIA_BUS_FMT_SBGGR10_1X10,
@@ -222,10 +308,18 @@ struct imx386 {
 	struct gpio_desc *reset;
 	struct reset_control *rstc;	/* instead of reset, when shared */
 	const struct imx386_variant *var;
+	struct device *lens;		/* lens-focus, powered while streaming */
+	struct gpio_desc *afois;	/* telephoto AF/OIS controller reset */
+	struct pinctrl *pins;
+	struct pinctrl_state *idle;
+	struct pinctrl_state *running;
+	bool power_fault;
 	u16 chip_id;	/* from the compatible */
 	struct regulator *supplies[IMX386_MAX_SUPPLIES];
 	u32 delays_us[3];	/* after the last supply, after MCLK, after reset */
 	u32 max_line_mbps;	/* receiver's line throughput, MB/s; 0: none */
+	u32 trios;		/* C-PHY trios wired, if not the data file's three */
+	u32 flip;		/* readout flip: bit 0 horizontal, bit 1 vertical */
 
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *link_freq;
@@ -380,7 +474,8 @@ static int imx386_load_data(struct imx386 *s)
 	bayer = le16_to_cpu(h->bayer);
 	if (bayer >= ARRAY_SIZE(imx386_mbus_codes))
 		goto bad;
-	s->code = imx386_mbus_codes[bayer];
+	/* A mirrored readout moves the colour phase by a column or a row. */
+	s->code = imx386_mbus_codes[bayer ^ s->flip];
 	s->exposure_margin = le16_to_cpu(h->exposure_margin);
 
 	ret = imx386_parse_regs(s, le32_to_cpu(h->init_offset),
@@ -444,6 +539,24 @@ static int imx386_check_link_freqs(struct imx386 *s)
 	fwnode_handle_put(ep);
 	if (ret)
 		return ret;
+
+	/*
+	 * The IMX858 data files are for three C-PHY trios; the Pixel 9 Pro
+	 * XL's telephoto has two wired (stock's link record), set at stream
+	 * start.
+	 */
+	if (s->chip_id == IMX858_CHIP_ID) {
+		unsigned int n = bus.bus.mipi_csi2.num_data_lanes;
+
+		if (n != 3 && !(s->var->module && s->var->module->tele && n == 2)) {
+			v4l2_fwnode_endpoint_free(&bus);
+			return dev_err_probe(s->dev, -EINVAL,
+					     "unsupported C-PHY trio count %u\n", n);
+		}
+		if (n != 3)
+			s->trios = n;
+	}
+
 	/* Only modes whose link frequency the board allows are offered. */
 	for (i = 0; i < s->num_modes; i++) {
 		for (j = 0; j < bus.nr_of_link_frequencies; j++)
@@ -509,11 +622,125 @@ static unsigned int imx386_link_freq_index(struct imx386 *s, s64 freq)
  * Power
  */
 
+/*
+ * The Pixel 9 Pro XL's front module (stock sequence 0) releases the sensor
+ * before MCLK starts. The telephoto (sequence 3) releases its AF/OIS
+ * controller first, then starts MCLK, switches its pins to their streaming
+ * state and releases the sensor. Both hold XCLR through the supply ramp.
+ */
+static int imx858_disable(struct imx386 *s, unsigned int count, bool clocked)
+{
+	const struct imx858_module *mod = s->var->module;
+	int err = 0;
+	int ret;
+
+	if (s->power_fault)
+		return -EIO;
+
+	if (clocked) {
+		if (mod->tele) {
+			err = gpiod_set_value_cansleep(s->reset, 1);
+			fsleep(1000);
+			ret = pinctrl_select_state(s->pins, s->idle);
+			if (ret && !err)
+				err = ret;
+		}
+		clk_disable_unprepare(s->mclk);
+	}
+
+	/* The first release may have reached the pad even on error. */
+	if (count == mod->count) {
+		ret = gpiod_set_value_cansleep(mod->tele ? s->afois : s->reset, 1);
+		if (ret && !err)
+			err = ret;
+		fsleep(1000);
+	}
+
+	while (count) {
+		count--;
+		ret = regulator_disable(s->supplies[count]);
+		if (ret && !err)
+			err = ret;
+		if (mod->rails[count].off_us)
+			fsleep(mod->rails[count].off_us);
+	}
+
+	/*
+	 * An error can come after the regulator core has dropped our vote:
+	 * never replay a partial shutdown.
+	 */
+	if (err) {
+		s->power_fault = true;
+		dev_err(s->dev, "camera shutdown failed: %d\n", err);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int imx858_power_on(struct imx386 *s)
+{
+	const struct imx858_module *mod = s->var->module;
+	bool clocked = false;
+	unsigned int i;
+	int ret;
+
+	if (s->power_fault)
+		return -EIO;
+
+	ret = gpiod_set_value_cansleep(s->reset, 1);
+	if (ret)
+		return ret;
+	if (mod->tele) {
+		ret = gpiod_set_value_cansleep(s->afois, 1);
+		if (ret)
+			return ret;
+	}
+
+	for (i = 0; i < mod->count; i++) {
+		ret = regulator_enable(s->supplies[i]);
+		if (ret)
+			goto unwind;
+		if (mod->rails[i].on_us)
+			fsleep(mod->rails[i].on_us);
+	}
+
+	ret = gpiod_set_value_cansleep(mod->tele ? s->afois : s->reset, 0);
+	if (ret)
+		goto unwind;
+	if (mod->tele)
+		fsleep(1000);
+
+	ret = clk_prepare_enable(s->mclk);
+	if (ret)
+		goto unwind;
+	clocked = true;
+
+	if (mod->tele) {
+		ret = pinctrl_select_state(s->pins, s->running);
+		if (ret)
+			goto unwind;
+		ret = gpiod_set_value_cansleep(s->reset, 0);
+		if (ret)
+			goto unwind;
+	}
+	fsleep(6000);
+
+	return 0;
+
+unwind:
+	imx858_disable(s, i, clocked);
+	return ret;
+}
+
 static int imx386_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx386 *s = to_imx386(sd);
 	int i, ret;
+
+	if (s->var->module)
+		return imx858_power_on(s);
 
 	gpiod_set_value_cansleep(s->reset, 1);
 
@@ -555,6 +782,9 @@ static int imx386_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx386 *s = to_imx386(sd);
 	int i;
+
+	if (s->var->module)
+		return imx858_disable(s, s->var->module->count, true);
 
 	gpiod_set_value_cansleep(s->reset, 1);
 	if (s->rstc)
@@ -764,6 +994,53 @@ static int imx386_write_table(struct imx386 *s, const struct imx386_reg *regs,
 	return ret;
 }
 
+/*
+ * A focus actuator (lens-focus) that leaves its power to the sensor
+ * (omamobile,powered-with-sensor) stays powered while the sensor streams:
+ * on the Pixel 9 Pro XL's ultrawide its supplies are the module's. Best
+ * effort: a lens that doesn't come up doesn't stop the stream.
+ */
+static void imx386_lens_get(struct imx386 *s)
+{
+	struct device_node *np;
+	struct i2c_client *client;
+	int ret;
+
+	np = of_parse_phandle(s->dev->of_node, "lens-focus", 0);
+	if (!np)
+		return;
+	/* A lens that powers itself (on open) is left alone. */
+	if (!of_property_read_bool(np, "omamobile,powered-with-sensor")) {
+		of_node_put(np);
+		return;
+	}
+	client = of_find_i2c_device_by_node(np);
+	of_node_put(np);
+	if (!client)
+		return;
+	if (!client->dev.driver) {
+		put_device(&client->dev);
+		return;
+	}
+	ret = pm_runtime_resume_and_get(&client->dev);
+	if (ret) {
+		dev_warn(s->dev, "lens %s didn't power up: %d\n",
+			 dev_name(&client->dev), ret);
+		put_device(&client->dev);
+		return;
+	}
+	s->lens = &client->dev;
+}
+
+static void imx386_lens_put(struct imx386 *s)
+{
+	if (!s->lens)
+		return;
+	pm_runtime_put(s->lens);
+	put_device(s->lens);
+	s->lens = NULL;
+}
+
 static int imx386_enable_streams(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *state, u32 pad,
 				 u64 streams_mask)
@@ -774,18 +1051,30 @@ static int imx386_enable_streams(struct v4l2_subdev *sd,
 	ret = pm_runtime_resume_and_get(s->dev);
 	if (ret)
 		return ret;
+	imx386_lens_get(s);
 
 	ret = imx386_write_table(s, s->init_regs, s->num_init_regs);
 	if (!ret)
 		ret = imx386_write_table(s, s->mode->regs, s->mode->num_regs);
 	if (!ret && s->mode->line_length != s->mode->table_line_length)
 		cci_write(s->regmap, IMX386_REG_LINE_LENGTH, s->mode->line_length, &ret);
+	/* Fewer C-PHY trios wired than the data file's three */
+	if (!ret && s->trios)
+		cci_write(s->regmap, IMX386_REG_CSI_LANE_MODE, s->trios - 1, &ret);
+	/* A folded lens mirrors the image: undo it in the readout. */
+	if (!ret && s->flip) {
+		u64 orient = 0;
+
+		cci_read(s->regmap, IMX386_REG_ORIENTATION, &orient, &ret);
+		cci_write(s->regmap, IMX386_REG_ORIENTATION, orient ^ s->flip, &ret);
+	}
 	if (!ret)
 		ret = __v4l2_ctrl_handler_setup(&s->ctrls);
 	if (!ret)
 		ret = cci_write(s->regmap, IMX386_REG_MODE_SELECT,
 				IMX386_MODE_STREAMING, NULL);
 	if (ret) {
+		imx386_lens_put(s);
 		pm_runtime_put(s->dev);
 		return ret;
 	}
@@ -825,6 +1114,7 @@ static int imx386_disable_streams(struct v4l2_subdev *sd,
 	cci_read(s->regmap, IMX386_REG_FRAME_COUNT, &fc, NULL);
 	dev_info(s->dev, "stopping: frame_count %llu\n", fc);
 	cci_write(s->regmap, IMX386_REG_MODE_SELECT, IMX386_MODE_STANDBY, NULL);
+	imx386_lens_put(s);
 	pm_runtime_put(s->dev);
 
 	return 0;
@@ -1010,6 +1300,45 @@ static int imx386_identify_only(struct imx386 *s)
 	return -ENODEV;
 }
 
+/* The Pixel 9 Pro XL's front and telephoto modules: their own rails */
+static int imx858_get_supplies(struct imx386 *s)
+{
+	const struct imx858_module *mod = s->var->module;
+	unsigned int i;
+
+	for (i = 0; mod && i < mod->count; i++) {
+		s->supplies[i] = devm_regulator_get(s->dev, mod->rails[i].name);
+		if (IS_ERR(s->supplies[i]))
+			return dev_err_probe(s->dev, PTR_ERR(s->supplies[i]),
+					     "%s supply\n", mod->rails[i].name);
+	}
+
+	return 0;
+}
+
+static int imx858_tele_get_pins(struct imx386 *s)
+{
+	struct device *dev = s->dev;
+
+	s->afois = devm_gpiod_get(dev, "afois-reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(s->afois))
+		return dev_err_probe(dev, PTR_ERR(s->afois), "AF/OIS reset\n");
+
+	s->pins = devm_pinctrl_get(dev);
+	if (IS_ERR(s->pins))
+		return dev_err_probe(dev, PTR_ERR(s->pins), "pins\n");
+
+	s->idle = pinctrl_lookup_state(s->pins, PINCTRL_STATE_DEFAULT);
+	if (IS_ERR(s->idle))
+		return dev_err_probe(dev, PTR_ERR(s->idle), "idle pins\n");
+
+	s->running = pinctrl_lookup_state(s->pins, "stream");
+	if (IS_ERR(s->running))
+		return dev_err_probe(dev, PTR_ERR(s->running), "stream pins\n");
+
+	return pinctrl_select_state(s->pins, s->idle);
+}
+
 static int imx386_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -1033,7 +1362,11 @@ static int imx386_probe(struct i2c_client *client)
 	if (IS_ERR(s->regmap))
 		return PTR_ERR(s->regmap);
 
-	for (i = 0; i < s->var->num_supplies; i++) {
+	ret = imx858_get_supplies(s);
+	if (ret)
+		return ret;
+
+	for (i = 0; !s->var->module && i < s->var->num_supplies; i++) {
 		const char *name = s->var->supplies[i];
 		bool optional = s->var->optional & BIT(i);
 
@@ -1078,6 +1411,15 @@ static int imx386_probe(struct i2c_client *client)
 		if (IS_ERR(s->reset))
 			return dev_err_probe(dev, PTR_ERR(s->reset), "reset\n");
 	}
+
+	if (s->var->module && s->var->module->tele) {
+		ret = imx858_tele_get_pins(s);
+		if (ret)
+			return ret;
+	}
+
+	if (device_property_read_bool(dev, "sony,horizontal-flip"))
+		s->flip = 1;
 
 	ret = imx386_load_data(s);
 	if (ret == -ENOENT && s->var->identify_only)
@@ -1167,6 +1509,10 @@ static const struct of_device_id imx386_of_match[] = {
 	{ .compatible = "sony,imx712", .data = &imx712_variant },
 	/* Pixel 9 Pro Fold main camera: the same, on C-PHY */
 	{ .compatible = "sony,imx787", .data = &imx787_variant },
+	/* Pixel 9 Pro XL: the ultrawide, and the front and telephoto modules */
+	{ .compatible = "sony,imx858", .data = &imx858_variant },
+	{ .compatible = "google,komodo-imx858-front", .data = &imx858_front_variant },
+	{ .compatible = "google,komodo-imx858-tele", .data = &imx858_tele_variant },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, imx386_of_match);
@@ -1182,5 +1528,5 @@ static struct i2c_driver imx386_driver = {
 };
 module_i2c_driver(imx386_driver);
 
-MODULE_DESCRIPTION("Sony IMX386, IMX712 and IMX787 sensor driver");
+MODULE_DESCRIPTION("Sony IMX386, IMX712, IMX787 and IMX858 sensor driver");
 MODULE_LICENSE("GPL");

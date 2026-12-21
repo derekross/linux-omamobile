@@ -104,6 +104,9 @@ patternProperties:
           drive-strength:
             enum: [2, 4, 6, 8, 10, 12, 14, 16]
 
+          slew-rate:
+            enum: [0, 1]
+
           drive-strength-microamp:
             enum: [125, 250, 500, 1000]
 

@@ -85,7 +85,17 @@ required:
   - interrupts
   - power-domains
   - clocks
-  - iommus
+
+allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: mediatek,mt6878-disp-ovl
+    then:
+      required:
+        - iommus
 
 additionalProperties: false
 

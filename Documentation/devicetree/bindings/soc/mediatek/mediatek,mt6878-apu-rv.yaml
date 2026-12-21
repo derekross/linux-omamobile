@@ -91,6 +91,10 @@ properties:
 
   dma-ranges: true
 
+  iommus:
+    maxItems: 1
+    description: APU IOMMU consumer specifier for the APU_CODE domain.
+
 patternProperties:
   "^(apu|mdla|mvpu|aps|sapu)-.*(rpmsg|ctrl)$":
     type: object

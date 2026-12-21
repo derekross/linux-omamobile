@@ -103,6 +103,9 @@ allOf:
           not:
             contains:
               enum:
+                - mediatek,mt6878-lvts-ap
+                - mediatek,mt6878-lvts-gpu
+                - mediatek,mt6878-lvts-mcu
                 - mediatek,mt8196-lvts-ap
                 - mediatek,mt8196-lvts-mcu
     then:

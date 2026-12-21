@@ -60,6 +60,12 @@ properties:
     $ref: /schemas/types.yaml#/definitions/string
     description: MediaTek platform string, e.g. "platform:mt6878".
 
+  "#address-cells":
+    const: 2
+
+  "#size-cells":
+    const: 2
+
   mediatek,ipm:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Inter-processor message protocol version (1 on MT6878).

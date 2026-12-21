@@ -45,6 +45,10 @@ properties:
       Panel revision programmed by the bootloader or board (1-4, default 3).
       Selects the vendor register init variant.
 
+  data-rate-mbps:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: DSI link data rate in Mbps per lane (898 on oulu).
+
   port: true
 
 required:

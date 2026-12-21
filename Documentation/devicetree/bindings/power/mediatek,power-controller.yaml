@@ -154,6 +154,12 @@ $defs:
         description: phandle to the device containing the SMI register range.
         deprecated: true
 
+      power-domains:
+        maxItems: 1
+        description:
+          Parent power domain of this domain, used when a domain is supplied
+          by a different power controller (for example a hardware-voter domain).
+
     required:
       - reg
 

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/reset/ti,syscon-reset.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: TI SYSCON reset controller
+
+maintainers:
+  - Andrew F. Davis <afd@ti.com>
+  - Suman Anna <s-anna@ti.com>
+
+description:
+  A syscon-backed reset controller node describing reset assert/deassert
+  and optional status bits in a parent syscon register space. It is used
+  by MediaTek MT6878 UFS on the ufscfg-ao/ufscfg-pdn syscon nodes.
+
+properties:
+  compatible:
+    oneOf:
+      - const: ti,syscon-reset
+      - items:
+          - enum:
+              - ti,k2e-pscrst
+              - ti,k2l-pscrst
+              - ti,k2hk-pscrst
+          - const: ti,syscon-reset
+      - enum:
+          - ti,k2e-pscrst
+          - ti,k2l-pscrst
+          - ti,k2hk-pscrst
+
+  '#reset-cells':
+    const: 1
+
+  ti,reset-bits:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: |
+      Seven cells per reset: assert register offset, assert bit, deassert
+      register offset, deassert bit, status register offset, status bit and
+      flags from <dt-bindings/reset/ti-syscon.h>.
+
+required:
+  - compatible
+  - '#reset-cells'
+  - ti,reset-bits
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/reset/ti-syscon.h>
+
+    syscon {
+        reset-controller {
+            compatible = "ti,syscon-reset";
+            #reset-cells = <1>;
+            ti,reset-bits = <
+                0x48 0 0x4c 0 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+                0x48 1 0x4c 1 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+                0x48 2 0x4c 2 0 0 (ASSERT_SET | DEASSERT_SET | STATUS_NONE)
+            >;
+        };
+    };
+...

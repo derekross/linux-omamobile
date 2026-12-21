@@ -116,6 +116,11 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The phandle to the mediatek infracfg syscon
 
+  table_id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      GZ/MTEE hyp_mmu table selector used to identify this IOMMU instance.
+
   mediatek,larbs:
     $ref: /schemas/types.yaml#/definitions/phandle-array
     minItems: 1

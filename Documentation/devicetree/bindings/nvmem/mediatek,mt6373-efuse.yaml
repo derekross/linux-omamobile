@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/nvmem/mediatek,mt6373-efuse.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6373/MT6369 companion PMIC eFuse
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  eFuse block inside the MT6369/MT6373 companion PMIC, reached through the
+  parent SPMI PMIC regmap. The cells hold thermal/codec calibration data.
+
+properties:
+  compatible:
+    const: mediatek,mt6373-efuse
+
+  '#address-cells':
+    const: 1
+
+  '#size-cells':
+    const: 1
+
+patternProperties:
+  '^.*@[0-9a-f]+$':
+    type: object
+    properties:
+      reg:
+        maxItems: 1
+      bits:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+        maxItems: 2
+        description: Bit offset and width within the eFuse word.
+    required:
+      - reg
+    additionalProperties: true
+
+required:
+  - compatible
+  - '#address-cells'
+  - '#size-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    efuse {
+        compatible = "mediatek,mt6373-efuse";
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        e-data@4a {
+            reg = <0x4a 10>;
+        };
+    };
+...

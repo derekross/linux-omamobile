@@ -75,7 +75,16 @@ properties:
 
 required:
   - compatible
-  - reg
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-seninf-core
+    then:
+      required:
+        - reg
 
 additionalProperties: true
 

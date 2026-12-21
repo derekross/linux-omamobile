@@ -49,6 +49,8 @@ properties:
           - const: syscon
           - const: simple-mfd
       - enum:
+          - mediatek,mt6878-camsys-main
+          - mediatek,mt6878-mminfra-config
           - mediatek,mt6878-vdecsys
           - mediatek,mt6878-vencsys
           - mediatek,mt6878-mdpsys
@@ -59,6 +61,12 @@ properties:
 
   '#clock-cells':
     const: 1
+
+  mediatek,hardware-voter:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the hardware voter controller that gates the clock
+      registers while the power domain is off.
 
   reset-controller:
     type: object

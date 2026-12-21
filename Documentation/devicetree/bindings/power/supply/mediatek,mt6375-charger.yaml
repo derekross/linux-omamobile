@@ -27,6 +27,16 @@ properties:
       set the charge current, the charge voltage and the end-of-charge
       termination current.
 
+  io-channels:
+    items:
+      - description: Charger input VBUS voltage channel
+      - description: Charger input IBUS current channel
+
+  io-channel-names:
+    items:
+      - const: vbus
+      - const: ibus
+
   interrupts:
     description:
       The charger uses the power-ready and detach events to track whether an

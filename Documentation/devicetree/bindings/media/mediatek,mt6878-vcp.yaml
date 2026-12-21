@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6878-vcp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Video Codec Processor placeholder
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  The MT6878 VCP is an RV55 tinysys running the video codec firmware. The
+  node is currently a disabled hardware placeholder until the VCP firmware
+  transport is brought up; a matching root node is also present in the stock
+  bootloader compatibility contract.
+
+properties:
+  $nodename:
+    pattern: '^vcp(@[0-9a-f]+)?$'
+
+  compatible:
+    enum:
+      - mediatek,mt6878-vcp
+      - mediatek,vcp
+
+  reg:
+    maxItems: 1
+
+  vcp-support:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    vcp@1ea00000 {
+        compatible = "mediatek,mt6878-vcp";
+        reg = <0x1ea00000 0x40000>;
+        status = "disabled";
+    };
+...

@@ -31,6 +31,8 @@ properties:
   "#interrupt-cells":
     const: 1
 
+  wakeup-source: true
+
   adc:
     type: object
     additionalProperties: false

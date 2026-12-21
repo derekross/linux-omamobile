@@ -47,6 +47,14 @@ properties:
               - mediatek,mt8365-wdt
               - mediatek,mt8516-wdt
           - const: mediatek,mt6589-wdt
+      - items:
+          - const: mediatek,mt6878-wdt
+          - const: mediatek,mt6589-wdt
+          - const: syscon
+          - const: simple-mfd
+
+  reboot-mode:
+    $ref: /schemas/power/reset/syscon-reboot-mode.yaml#
 
   reg:
     maxItems: 1

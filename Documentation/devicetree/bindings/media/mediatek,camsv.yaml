@@ -63,6 +63,19 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: GCE mailbox device kept runtime-resumed while streaming.
 
+  mediatek,seninf:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    minItems: 1
+    maxItems: 4
+    items:
+      maxItems: 1
+    description: Phandles to the SENINF CSI ports feeding this CAMSV unit.
+
+  iommus:
+    minItems: 1
+    maxItems: 2
+    description: SMMU/IOMMU stream specifiers used by the CAMSV DMA masters.
+
 required:
   - compatible
   - reg

@@ -140,6 +140,7 @@ static inline void mtk_ddp_comp_register_frame_done_cb(struct mtk_ddp_comp *comp
 		comp->funcs->register_frame_done_cb(comp->dev, cb, data);
 }
 
+bool mtk_ddp_comp_dsc_reset_eof_enabled(void);
 void mtk_ddp_comp_frame_done(void *data);
 
 static inline int mtk_ddp_comp_clk_enable(struct mtk_ddp_comp *comp)

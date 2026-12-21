@@ -9,6 +9,7 @@
 #include <linux/component.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
@@ -739,6 +740,10 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
  * behind, but they are part of the display configuration and must be
  * restored after a DSI engine reset/resume as well.
  */
+static bool mt6878_dsi_tx_buf_config_enable = true;
+module_param_named(tx_buf_config, mt6878_dsi_tx_buf_config_enable, bool, 0644);
+MODULE_PARM_DESC(tx_buf_config, "program MT6878 DSI TX buffer flow-control registers");
+
 static void mtk_dsi_tx_buf_config(struct mtk_dsi *dsi)
 {
 	struct videomode *vm = &dsi->vm;
@@ -783,7 +788,8 @@ static void mtk_dsi_tx_buf_config(struct mtk_dsi *dsi)
 		ps_wc = vm->hactive * dsi_buf_bpp;
 	}
 
-	rw_times = DIV_ROUND_UP(ps_wc, MT6878_DSI_IN_WIDTH) * vm->vactive;
+	rw_times = DIV_ROUND_UP_ULL((u64)ps_wc * vm->vactive,
+				    MT6878_DSI_IN_WIDTH);
 
 	writel(sodi_hi & 0xfffff, dsi->regs + DSI_BUF_SODI_HIGH);
 	writel(sodi_lo & 0xfffff, dsi->regs + DSI_BUF_SODI_LOW);
@@ -1003,7 +1009,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_ps_control(dsi, true);
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
-	mtk_dsi_tx_buf_config(dsi);
+	if (mt6878_dsi_tx_buf_config_enable)
+		mtk_dsi_tx_buf_config(dsi);
 	mtk_dsi_set_interrupt_enable(dsi);
 
 	/*

@@ -7,6 +7,8 @@
  */
 
 #include <linux/clk.h>
+#include <linux/io.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
@@ -373,17 +375,27 @@ static void mtk_dsc_stop(struct device *dev)
 		writel_relaxed(0x0, priv->regs + DISP_REG_DSC_CON);
 }
 
+static bool mt6878_dsc_reset_eof;
+module_param_named(dsc_reset_eof, mt6878_dsc_reset_eof, bool, 0644);
+MODULE_PARM_DESC(dsc_reset_eof, "pulse MT6878 DSC_SW_RESET on every VM_DONE IRQ (unsafe timing, default off)");
+
 static void mtk_dsc_reset_eof(struct device *dev)
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
 
-	if (!priv->dsc || !priv->dsc_data || !priv->dsc_data->reset_after_eof)
+	if (!mt6878_dsc_reset_eof || !priv->dsc || !priv->dsc_data ||
+	    !priv->dsc_data->reset_after_eof)
 		return;
 
 	mtk_ddp_write_mask(NULL, DSC_SW_RESET, &priv->cmdq_reg, priv->regs,
 			   DISP_REG_DSC_CON, DSC_SW_RESET);
 	mtk_ddp_write_mask(NULL, 0, &priv->cmdq_reg, priv->regs,
 			   DISP_REG_DSC_CON, DSC_SW_RESET);
+}
+
+bool mtk_ddp_comp_dsc_reset_eof_enabled(void)
+{
+	return mt6878_dsc_reset_eof;
 }
 
 void mtk_ddp_comp_frame_done(void *data)

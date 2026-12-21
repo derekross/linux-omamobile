@@ -1207,7 +1207,8 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		}
 
 		if (dsc_comp && dsi_comp && dsc_comp->funcs &&
-		    dsc_comp->funcs->reset_eof)
+		    dsc_comp->funcs->reset_eof &&
+		    mtk_ddp_comp_dsc_reset_eof_enabled())
 			mtk_ddp_comp_register_frame_done_cb(dsi_comp,
 							     mtk_ddp_comp_frame_done,
 							     dsc_comp);

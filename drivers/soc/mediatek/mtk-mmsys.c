@@ -167,6 +167,20 @@ struct mtk_mmsys {
 	struct cmdq_client_reg cmdq_base;
 };
 
+static bool mt6878_dsc_cleanup = true;
+module_param_named(dsc_cleanup, mt6878_dsc_cleanup, bool, 0644);
+MODULE_PARM_DESC(dsc_cleanup, "program the MT6878 split/comp crossbar DSC cleanup registers");
+
+static bool mtk_mmsys_skip_route(struct mtk_mmsys *mmsys,
+				 const struct mtk_mmsys_routes *route)
+{
+	if (mt6878_dsc_cleanup || mmsys->data != &mt6878_mmsys_driver_data)
+		return false;
+
+	return route->addr == MT6878_SPLIT_OUT_CB2_SEL_IN ||
+	       route->addr == MT6878_COMP_OUT_CB2_MOUT_EN;
+}
+
 static void mtk_mmsys_update_bits(struct mtk_mmsys *mmsys, u32 offset, u32 mask, u32 val,
 				  struct cmdq_pkt *cmdq_pkt)
 {
@@ -197,10 +211,13 @@ void mtk_mmsys_ddp_connect(struct device *dev,
 	const struct mtk_mmsys_routes *routes = mmsys->data->routes;
 	int i;
 
-	for (i = 0; i < mmsys->data->num_routes; i++)
+	for (i = 0; i < mmsys->data->num_routes; i++) {
+		if (mtk_mmsys_skip_route(mmsys, &routes[i]))
+			continue;
 		if (cur == routes[i].from_comp && next == routes[i].to_comp)
 			mtk_mmsys_update_bits(mmsys, routes[i].addr, routes[i].mask,
 					      routes[i].val, NULL);
+	}
 
 	if (mmsys->data->vsync_len)
 		mtk_mmsys_update_bits(mmsys, MT8188_VDO1_MIXER_VSYNC_LEN, GENMASK(31, 0),
@@ -216,9 +233,12 @@ void mtk_mmsys_ddp_disconnect(struct device *dev,
 	const struct mtk_mmsys_routes *routes = mmsys->data->routes;
 	int i;
 
-	for (i = 0; i < mmsys->data->num_routes; i++)
+	for (i = 0; i < mmsys->data->num_routes; i++) {
+		if (mtk_mmsys_skip_route(mmsys, &routes[i]))
+			continue;
 		if (cur == routes[i].from_comp && next == routes[i].to_comp)
 			mtk_mmsys_update_bits(mmsys, routes[i].addr, routes[i].mask, 0, NULL);
+	}
 }
 EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_disconnect);
 

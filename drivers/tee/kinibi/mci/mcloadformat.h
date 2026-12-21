@@ -17,7 +17,7 @@
 #define MCLOADFORMAT_H
 
 #include <linux/uaccess.h>	/* u32 and friends */
-#include "public/mc_user.h"	/* struct mc_uuid_t */
+#include "../public/mc_user.h"	/* struct mc_uuid_t */
 
 /** MCLF flags */
 /** Service has no WSM control interface. */

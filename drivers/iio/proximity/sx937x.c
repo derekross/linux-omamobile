@@ -227,8 +227,8 @@ static irqreturn_t sx937x_irq_handler(int irq, void *priv)
 	if (data->near != was_near && data->events_enabled) {
 		code = IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY, 0,
 					    IIO_EV_TYPE_THRESH,
-					    data->near ? IIO_EV_DIR_RISING :
-							 IIO_EV_DIR_FALLING);
+					    (data->near ? IIO_EV_DIR_RISING :
+						  IIO_EV_DIR_FALLING));
 		iio_push_event(data->indio, code, iio_get_time_ns(data->indio));
 	}
 

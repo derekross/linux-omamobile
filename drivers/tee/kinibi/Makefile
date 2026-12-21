@@ -9,6 +9,7 @@
 # sources compile empty as well.
 
 ccflags-y += -DNDEBUG
+ccflags-y += -I$(src)
 ccflags-y += -Wno-declaration-after-statement
 
 obj-$(CONFIG_KINIBI_MOBICORE) += kinibi-mobicore.o

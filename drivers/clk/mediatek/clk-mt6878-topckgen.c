@@ -1267,16 +1267,6 @@ static const char * const mfgsc_ref_parents[] = {
 	"mainpll_d5_d2"
 };
 
-static const char * const mfg_int0_parents[] = {
-	"mfg_ref_ck",
-	"mfgpll_ck"
-};
-
-static const char * const mfg1_int1_parents[] = {
-	"mfgsc_ref_ck",
-	"mfgscpll_ck"
-};
-
 static const char * const apll_SI0_m_parents[] = {
 	"aud_1_sel",
 	"aud_2_sel"

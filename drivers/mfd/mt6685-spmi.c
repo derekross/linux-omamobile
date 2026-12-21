@@ -24,6 +24,8 @@
 #include <linux/spmi.h>
 #include <linux/mfd/mt6685.h>
 
+#if IS_ENABLED(CONFIG_MFD_MT6685)
+
 /* SCK_TOP interrupt group: 8 sources in one status/enable register. */
 #define MT6685_SCK_TOP_INT_CON0		0x528	/* per-source enable */
 #define MT6685_SCK_TOP_INT_STATUS0	0x534	/* per-source status, W1C */
@@ -267,3 +269,5 @@ module_spmi_driver(mt6685_spmi_driver);
 
 MODULE_DESCRIPTION("MediaTek MT6685 SPMI PMIC core driver");
 MODULE_LICENSE("GPL");
+
+#endif /* IS_ENABLED(CONFIG_MFD_MT6685) */

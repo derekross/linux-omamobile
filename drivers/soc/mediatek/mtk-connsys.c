@@ -34,6 +34,8 @@
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <linux/spinlock.h>
 
+#if IS_ENABLED(CONFIG_MTK_CONNSYS)
+
 /* conn_infra_rgu_on */
 #define CONN_INFRA_OFF_TOP_PWR_CTL	0x00000
 #define WFSYS_ON_TOP_PWR_CTL		0x00010
@@ -1362,3 +1364,5 @@ module_platform_driver(mtk_connsys_driver);
 
 MODULE_DESCRIPTION("MediaTek connectivity subsystem power control");
 MODULE_LICENSE("GPL");
+
+#endif /* IS_ENABLED(CONFIG_MTK_CONNSYS) */

@@ -19,14 +19,12 @@
 #include <linux/kconfig.h> /* IS_REACHABLE */
 
 #if KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE
-#if IS_REACHABLE(CONFIG_ARM_FFA_TRANSPORT)
 
 #include <linux/arm_ffa.h>
 
 int tt_ffa_memory_lend(struct ffa_mem_ops_args *args);
 int tt_ffa_memory_reclaim(u64 handle, u64 tag);
 
-#endif /* CONFIG_ARM_FFA_TRANSPORT */
 #endif /* KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE */
 
 #endif /* TRUSTONIC_FFA_API_H */

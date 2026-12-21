@@ -13,6 +13,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/usb/pd.h>
 #include "../exynos-pinctrl.h"
 #include "zumapro.dtsi"
@@ -174,6 +175,33 @@
 		};
 	};
 
+	/* The cameras' 1.35 V (stock's PP1350_CAM), on the sub-PMIC's GPIO 2. */
+	cam_1v35: regulator-cam-1v35 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp1350-cam";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+		gpio = <&pmic_sub_gpio 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <2000>;
+	};
+
+	/* The main camera's digital supply: a switch on the main PMIC's GPIO 0. */
+	cam_main_vdig: regulator-cam-main-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-main-vdig";
+		gpio = <&pmic_main_gpio 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* The main camera's OIS motor supply: the main PMIC's GPIO 1. */
+	cam_main_ois_vm: regulator-cam-main-ois-vm {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-main-ois-vm";
+		gpio = <&pmic_main_gpio 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	/* UFS VCC, switched by gpp0-1 as on stock. */
 	ufs_vcc: regulator-ufs-vcc {
 		compatible = "regulator-fixed";
@@ -216,6 +244,13 @@
 		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
 		wakeup-source;
 
+		/* GPIO 0: the main camera's digital supply; GPIO 1: its OIS motor supply */
+		pmic_main_gpio: gpio {
+			compatible = "samsung,s2mpg14-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
 		regulators {
 			touch_avdd: ldo4m {
 				regulator-name = "touch-avdd";
@@ -242,6 +277,16 @@
 	pmic-2 {
 		compatible = "samsung,s2mpg15-pmic";
 
+		/*
+		 * GPIO 0 selects the camera PMIC, GPIO 1 enables the camera
+		 * buck-boost and GPIO 2 the cameras' 1.35 V (stock dtbo 34).
+		 */
+		pmic_sub_gpio: gpio {
+			compatible = "samsung,s2mpg15-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
 		regulators {
 			sensor_3v3: ldo5s {
 				regulator-name = "sensor-3v3";
@@ -249,6 +294,11 @@
 
 			sensor_1v8: ldo7s {
 				regulator-name = "sensor-1v8";
+			};
+
+			/* the camera sensors' shared 1.8 V */
+			cam_1v8: ldo12s {
+				regulator-name = "cam-1v8";
 			};
 		};
 	};
@@ -392,7 +442,7 @@
 /*
  * The torch: a TI LM3644 flash driver (stock's flash-lm3644, HWEN on
  * gpp24-1), both LED outputs on one white LED, at the Pixel 9a's dim cap.
- * The camera power chips on this bus are not described here.
+ * The cameras' power chips share the bus.
  */
 &hsi2c4 {
 	clock-frequency = <100000>;
@@ -414,6 +464,89 @@
 			/* A dim flashlight, far below the part's and the LED's limits. */
 			led-max-microamp = <75000>;
 		};
+	};
+
+	/*
+	 * The camera PMIC (stock dtbo 34 fragment 13): an SLG51002 behind the
+	 * camera buck-boost. Stock's "gpio1..4" outputs are its load switches.
+	 */
+	cam_pmic: pmic@75 {
+		compatible = "dlg,slg51002";
+		reg = <0x75>;
+		dlg,cs-gpios = <&pmic_sub_gpio 0 GPIO_ACTIVE_HIGH>;
+		vin1-2-supply = <&cam_bb>;
+		vin3-supply = <&cam_bb>;
+		vin4-supply = <&cam_bb>;
+		vin5-supply = <&cam_bb>;
+		vin6-supply = <&cam_1v35>;
+		vin7-supply = <&cam_1v35>;
+
+		regulators {
+			cam_ldo1: ldo1 {
+				regulator-name = "cam-ldo1";
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <2250000>;
+			};
+
+			cam_ldo2: ldo2 {
+				regulator-name = "cam-ldo2";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo3: ldo3 {
+				regulator-name = "cam-ldo3";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo4: ldo4 {
+				regulator-name = "cam-ldo4";
+				regulator-min-microvolt = <2950000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
+			cam_ldo5: ldo5 {
+				regulator-name = "cam-ldo5";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			cam_ldo6: ldo6 {
+				regulator-name = "cam-ldo6";
+				regulator-min-microvolt = <1150000>;
+				regulator-max-microvolt = <1150000>;
+			};
+
+			cam_ldo7: ldo7 {
+				regulator-name = "cam-ldo7";
+				regulator-min-microvolt = <1150000>;
+				regulator-max-microvolt = <1150000>;
+			};
+
+			cam_sw1: sw1 {
+				regulator-name = "cam-sw1";
+			};
+
+			cam_sw2: sw2 {
+				regulator-name = "cam-sw2";
+			};
+
+			cam_sw3: sw3 {
+				regulator-name = "cam-sw3";
+			};
+		};
+	};
+
+	/* The camera buck-boost (stock's PP3200_CAM_BB), an RT6160. */
+	cam_bb: regulator@77 {
+		compatible = "richtek,rt6160";
+		reg = <0x77>;
+		enable-gpios = <&pmic_sub_gpio 1 GPIO_ACTIVE_HIGH>;
+		regulator-name = "pp3200-cam-bb";
+		regulator-min-microvolt = <3200000>;
+		regulator-max-microvolt = <3200000>;
+		regulator-enable-ramp-delay = <2000>;
 	};
 };
 
@@ -541,6 +674,83 @@
 
 &pinctrl_peric0 {
 	status = "okay";
+
+	/* Camera master clocks (CIS_CLK0..3) and sensor buses, as stock and tegu */
+	cam_uw_mclk: cam-uw-mclk-pins {
+		samsung,pins = "gpp3-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_front_mclk: cam-front-mclk-pins {
+		samsung,pins = "gpp5-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	/*
+	 * The telephoto, as stock's module_power_seq@3: its bus pads stay
+	 * floating inputs and its MCLK pad a low output until the sensor
+	 * is powered, then switch to their functions ("stream").
+	 */
+	cam_tele_i2c_idle: cam-tele-i2c-idle-pins {
+		samsung,pins = "gpp2-0", "gpp2-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_tele_i2c_bus: cam-tele-i2c-bus-pins {
+		samsung,pins = "gpp2-0", "gpp2-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_tele_mclk_idle: cam-tele-mclk-idle-pins {
+		samsung,pins = "gpp7-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <2>;
+		samsung,pin-val = <0>;
+	};
+
+	cam_tele_mclk: cam-tele-mclk-pins {
+		samsung,pins = "gpp7-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_main_mclk: cam-main-mclk-pins {
+		samsung,pins = "gpp9-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_hsi2c2_bus: hsi2c2-bus-pins {
+		samsung,pins = "gpp4-0", "gpp4-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_hsi2c3_bus: hsi2c3-bus-pins {
+		samsung,pins = "gpp6-0", "gpp6-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_hsi2c5_bus: hsi2c5-bus-pins {
+		samsung,pins = "gpp10-0", "gpp10-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
 
 	hsi2c4_bus: hsi2c4-bus-pins {
 		samsung,pins = "gpp8-0", "gpp8-1";
@@ -696,5 +906,291 @@
 };
 
 &watchdog_cl1 {
+	status = "okay";
+};
+
+&usi2 {
+	status = "okay";
+};
+
+&hsi2c2 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c2_bus>;
+	status = "okay";
+
+	/*
+	 * The ultrawide, a Sony IMX858 (stock's sensor-taotie-uw), powered in
+	 * stock's order (module_power_seq@2): PP3200_CAM_BB, PP1350, LDO6,
+	 * LDO2, LDO12S, master clock. LDO4 (2.95 V) is the lens actuator's:
+	 * the lens node below takes it while the sensor streams. Master
+	 * clock: CIS_CLK0 from OSCCLK (24.576 MHz; stock asks for 24 MHz),
+	 * out on gpp3-0. Three C-PHY trios.
+	 */
+	/*
+	 * The ultrawide's focus VCM driver (stock's act-cornerfolk-taotie-uw,
+	 * the HAL's ak73_family): an AK7375-type at 0x0f, powered with the
+	 * module while the sensor streams.
+	 */
+	uw_vcm: lens@f {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0f>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&cam_1v8>;
+		omamobile,powered-with-sensor;
+	};
+
+	cam_uw: camera@1a {
+		compatible = "sony,imx858";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK0>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK0>,
+				  <&cmu_top CLK_DOUT_CIS_CLK0>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_uw_mclk>;
+		/* high runs the sensor; stock waits 6 ms after it */
+		reset-gpios = <&gpp4 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vif-supply = <&cam_1v8>;
+		vdig-supply = <&cam_ldo6>;
+		vana-supply = <&cam_ldo2>;
+		firmware-name = "omamobile/camera/imx858-uw.bin";
+		lens-focus = <&uw_vcm>;
+		rotation = <270>;	/* checked on the phone: 180 from the main camera */
+		orientation = <1>;	/* back */
+
+		port {
+			cam_uw_out: endpoint {
+				remote-endpoint = <&csis1_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+&usi3 {
+	status = "okay";
+};
+
+&hsi2c3 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c3_bus>;
+	status = "okay";
+
+	/* The front IMX858 uses the module's SW1 and SW2 load switches. */
+	cam_front: camera@1a {
+		compatible = "google,komodo-imx858-front";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK1>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK1>,
+				  <&cmu_top CLK_DOUT_CIS_CLK1>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_mclk>;
+		reset-gpios = <&gpp6 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		sw1-supply = <&cam_sw1>;
+		vif-supply = <&cam_1v8>;
+		sw2-supply = <&cam_sw2>;
+		firmware-name = "omamobile/camera/imx858-front.bin";
+		orientation = <0>;	/* front */
+		rotation = <270>;	/* checked on the phone: a selfie stands upright */
+
+		port {
+			cam_front_out: endpoint {
+				remote-endpoint = <&csis6_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+/*
+ * The 5x telephoto, an IMX858 (stock's sensor-taotie-tele) at 0x33 on
+ * HSI2C1. Its OIS/EEPROM (0x61) shares the module's supplies and is
+ * not described yet.
+ */
+&usi1 {
+	status = "okay";
+};
+
+&hsi2c1 {
+	clock-frequency = <950000>;
+	status = "okay";
+
+	cam_tele: camera@33 {
+		compatible = "google,komodo-imx858-tele";
+		reg = <0x33>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK2>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK2>,
+				  <&cmu_top CLK_DOUT_CIS_CLK2>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default", "stream";
+		pinctrl-0 = <&cam_tele_i2c_idle &cam_tele_mclk_idle>;
+		pinctrl-1 = <&cam_tele_i2c_bus &cam_tele_mclk>;
+		reset-gpios = <&gpp2 2 GPIO_ACTIVE_LOW>;
+		afois-reset-gpios = <&gpp24 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vdig-supply = <&cam_ldo7>;
+		vana-supply = <&cam_ldo3>;
+		vif-supply = <&cam_1v8>;
+		vaux-supply = <&cam_ldo5>;
+		sw3-supply = <&cam_sw3>;
+		firmware-name = "omamobile/camera/imx858-tele.bin";
+		orientation = <1>;	/* back */
+		rotation = <90>;	/* checked on the phone, with the flip */
+		/* it looks through a prism: undo the mirror */
+		sony,horizontal-flip;
+
+		port {
+			cam_tele_out: endpoint {
+				remote-endpoint = <&csis2_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2>;	/* two trios, unlike the other modules */
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+&usi5 {
+	status = "okay";
+};
+
+&hsi2c5 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c5_bus>;
+	status = "okay";
+
+	/*
+	 * The main camera, a Samsung GNK (model 0x08ef, stock's sensor-boitata),
+	 * powered in stock's order (module_power_seq@1). Master clock:
+	 * CIS_CLK3 from OSCCLK, out on gpp9-0. Three C-PHY trios.
+	 */
+	/*
+	 * The main camera's focus VCM driver (stock's act-cornerfolk, the HAL's
+	 * ak73_family): an AK7375-type at 0x0c. It answers while the module is
+	 * powered; the sensor keeps it powered while it streams (lens-focus).
+	 */
+	main_vcm: lens@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&cam_1v8>;
+		/* its supplies are the module's: only while the sensor streams */
+		omamobile,powered-with-sensor;
+	};
+
+	cam_main: camera@3d {
+		compatible = "samsung,s5kgnk";
+		reg = <0x3d>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK3>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK3>,
+				  <&cmu_top CLK_DOUT_CIS_CLK3>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_main_mclk>;
+		reset-gpios = <&gpp10 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vana-supply = <&cam_ldo1>;
+		vdig-supply = <&cam_main_vdig>;
+		vio-supply = <&cam_1v8>;
+		vaux-supply = <&cam_ldo5>;
+		vaux2-supply = <&cam_ldo4>;
+		vois-supply = <&cam_main_ois_vm>;
+		firmware-name = "omamobile/camera/s5kgnk-main.bin";
+		lens-focus = <&main_vcm>;
+		orientation = <1>;	/* back */
+		rotation = <90>;	/* as the Pixel 7 Pro's main camera */
+
+		port {
+			cam_main_out: endpoint {
+				remote-endpoint = <&csis0_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1359872000>;
+			};
+		};
+	};
+};
+
+/* The ultrawide's receiver: three C-PHY trios on DC-PHY slave 1. */
+&csis1 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis1_in: endpoint {
+			remote-endpoint = <&cam_uw_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The main camera's receiver: three C-PHY trios on DC-PHY slave 0. */
+&csis0 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis0_in: endpoint {
+			remote-endpoint = <&cam_main_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The front camera's receiver: three C-PHY trios on DC-PHY slave 6. */
+&csis6 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis6_in: endpoint {
+			remote-endpoint = <&cam_front_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The telephoto's receiver: two C-PHY trios on DC-PHY slave 2. */
+&csis2 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis2_in: endpoint {
+			remote-endpoint = <&cam_tele_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2>;
+		};
+	};
+};
+
+/* The receive settings are a data file taken from the owner's own phone. */
+&csis_dcphy {
+	firmware-name = "omamobile/camera/zumapro-dcphy.bin";
+	status = "okay";
+};
+
+&sysreg_ispfe {
 	status = "okay";
 };

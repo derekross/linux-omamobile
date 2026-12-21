@@ -46,8 +46,10 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=10";
-		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyS0,921600n1 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused regulator_ignore_unused pd_ignore_unused panic=10 rdinit=/init transparent_hugepage=never ramoops.max_reason=5 ramoops.ftrace_size=0";
+		stdout-path = "serial0:921600n8";
+		kaslr-seed = /bits/ 64 <0>;
+		mmi,panel_name = "tianma_nt37706";
 	};
 
 	/*
@@ -359,3 +361,101 @@
 };
 &nfc { status = "okay"; };
 &scp { status = "disabled"; };
+
+
+/* ---------------- Stock-LK P0 compatibility contract ------------------- */
+/* Matches the live-validated unified DTB contract (no MKP/hypervisor nodes). */
+/ {
+	/delete-node/ mkp;
+	/delete-node/ hypervisor;
+
+	scp {
+		compatible = "mediatek,scp";
+		status = "okay";
+		scp-sram-size = <0x100000>;
+		secure-dump = "enable";
+		secure-dump-size = <0xe5d000>;
+		scp-protect = "enable";
+		scp-mem-tbl = <0x00 0x00 0x00
+			       0x01 0xca700 0x00
+			       0x02 0x100000 0x00
+			       0x03 0x180000 0x00
+			       0x05 0xa000 0x00
+			       0x07 0x1a000 0x00
+			       0x08 0x10000 0x00
+			       0x09 0x1000 0x00
+			       0x0a 0x2000 0x00
+			       0x0b 0x100 0x00
+			       0x0c 0x100 0x00
+			       0x13 0x200 0x00
+			       0x14 0x100 0x00>;
+		memorydump = <0x100000 0xc4000 0x3c00 0x400 0xc95000>;
+	};
+
+	vcp {
+		compatible = "mediatek,vcp";
+		status = "okay";
+		vcp-support = <0>;
+	};
+
+	scp-audio-mbox {
+		compatible = "mediatek,scp-audio-mbox";
+		status = "okay";
+		adsp-rsv-logger-a = <0x180000>;
+		adsp-rsv-ipidma-a = <0x200000>;
+		adsp-rsv-audio = <0x5c0000>;
+		adsp-rsv-xhci = <0x80000>;
+	};
+
+	/*
+	 * Root LK firmware-load trigger (first path LK looks up).  The
+	 * kernel device remains the /soc/apusys-rv@190e1000 node.
+	 */
+	apusys-rv@190e1000 {
+		reg = <0x0 0x190e1000 0x0 0x1000>;
+		status = "okay";
+		up-code-buf-sz = <0x100000>;
+		up-coredump-buf-sz = <0x160000>;
+		ce-coredump-buf-sz = <0x010000>;
+		regdump-buf-sz = <0x10000>;
+		mdla-coredump-buf-sz = <0x0>;
+		mvpu-coredump-buf-sz = <0x0>;
+		mvpu-sec-coredump-buf-sz = <0x0>;
+	};
+
+	dbg-error-flag {
+		compatible = "mediatek,dbg-error-flag";
+		mediatek,error-flag = <0x4f>;
+	};
+
+	debug-kinfo {
+		status = "disabled";
+	};
+};
+
+&{/reserved-memory} {
+	/delete-node/ mkp-kernel-code-protection-memory;
+};
+
+/* Match the live-validated DTB: mdla keeps direct DMA (no IOMMU consumer). */
+&mdla {
+	/delete-property/ iommus;
+	/delete-property/ dma-ranges;
+};
+
+&{/soc} {
+	emicen@10219000 {
+		compatible = "mediatek,mt6877-emicen";
+		status = "disabled";
+	};
+
+	emiisu {
+		compatible = "mediatek,common-emiisu";
+		status = "disabled";
+	};
+
+	soc-dbg-error-flag@d01a000 {
+		compatible = "mediatek, soc-dbg-error-flag";
+		status = "disabled";
+	};
+};

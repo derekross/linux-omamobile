@@ -100,6 +100,22 @@
 		};
 	};
 
+	/*
+	 * The Qualcomm ultrasonic under-display fingerprint sensor. A trusted
+	 * application in Trusty owns its SPI bus, so the node sits on no bus
+	 * and describes the IPC line on gpa7-6, its supply and the
+	 * touchscreen that reports a finger on it (Google's GPL
+	 * zuma-board-ultrasonic-udfps.dtsi).
+	 */
+	fingerprint {
+		compatible = "qcom,qbt-handler";
+		ipc-gpios = <&gpa7 6 GPIO_ACTIVE_HIGH>;
+		touchscreen = <&touchscreen>;
+		vdd-supply = <&udfps_1v8>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_ipc>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -250,6 +266,18 @@
 			sensor_1v8: ldo7s {
 				regulator-name = "sensor-1v8";
 			};
+
+			/*
+			 * The fingerprint sensor's supply. Stock's DT asks for
+			 * 1.85 V, but the firmware hands it over at 1.80 V and
+			 * owns the selector, so the range takes both and nothing
+			 * changes the voltage; the sensor's driver enables it.
+			 */
+			udfps_1v8: ldo22s {
+				regulator-name = "udfps-1v8";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1850000>;
+			};
 		};
 	};
 };
@@ -371,7 +399,10 @@
 		     <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
 };
 
-/* The NFC controller's interrupt (gpa7-5). */
+/*
+ * The NFC controller's interrupt (gpa7-5) and the fingerprint sensor's IPC
+ * line (gpa7-6).
+ */
 &gpa7 {
 	interrupt-controller;
 	#interrupt-cells = <2>;
@@ -554,6 +585,13 @@
 &pinctrl_alive {
 	status = "okay";
 
+	fp_ipc: fp-ipc-pins {
+		samsung,pins = "gpa7-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
 	usb_pd_irq: usb-pd-irq-pins {
 		samsung,pins = "gpa8-3";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
@@ -657,7 +695,7 @@
 &spi20 {
 	status = "okay";
 
-	touchscreen@0 {
+	touchscreen: touchscreen@0 {
 		compatible = "syna,s3908";
 		reg = <0>;
 		interrupt-parent = <&gpn0>;

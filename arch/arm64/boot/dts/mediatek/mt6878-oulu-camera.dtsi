@@ -262,7 +262,6 @@
 		seninf_csi_port_0: seninf-csi-port-0 {
 			compatible = "mediatek,mt6878-seninf";
 			csi-port = "0";
-			dphy-settle-delay-dt = <17>;
 			status = "disabled";
 
 			port {
@@ -305,7 +304,6 @@
 		seninf_csi_port_3: seninf-csi-port-3 {
 			compatible = "mediatek,mt6878-seninf";
 			csi-port = "3";
-			dphy-settle-delay-dt = <17>;
 			status = "disabled";
 
 			port {

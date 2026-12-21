@@ -337,6 +337,21 @@
 	status = "okay";
 };
 
+/*
+ * The ST54L's chip enable (gpa0-1) powers the whole chip, NFC and its
+ * secure element (stock's eSE node names it ese_chip_enable-gpio); with
+ * it low the controller does not answer at all. Nothing here drives the
+ * eSE, so hold it high, as the Pixel 9a does.
+ */
+&gpa0 {
+	nfc-chip-enable-hog {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "nfc-chip-enable";
+	};
+};
+
 /* The keys' banks raise their own interrupts. */
 &gpa4 {
 	interrupt-controller;
@@ -354,6 +369,20 @@
 		     <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>,
 		     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>,
 		     <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* The NFC controller's interrupt (gpa7-5). */
+&gpa7 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
 };
 
 /* The USB-C port controller's interrupt (gpa8-3). */
@@ -480,7 +509,10 @@
 	};
 };
 
-/* The haptics: a CS40L26 on this phone's LRA, with stock's limits for it. */
+/*
+ * The haptics, a CS40L26 on this phone's LRA with stock's limits for it,
+ * and the NFC controller.
+ */
 &hsi2c9 {
 	clock-frequency = <950000>;
 	pinctrl-names = "default";
@@ -500,6 +532,22 @@
 		cirrus,lra-f0-hz = <130>;
 		cirrus,lra-redc-micro-ohms = <13000000>;
 		cirrus,vpbr-threshold-microvolt = <3008000>;
+	};
+
+	/*
+	 * The ST54L NFC controller: plain NCI over I2C, nxp-nci's transport.
+	 * Its "enable" line is the chip's RST_N (gph1-6) and P_IDLE (gph1-3)
+	 * is held low; the PMU's clock pad gives it its reference clock.
+	 */
+	nfc@8 {
+		compatible = "st,st54l", "nxp,nxp-nci-i2c";
+		reg = <0x08>;
+		clocks = <&pmu_system_controller 0>;
+		interrupt-parent = <&gpa7>;
+		interrupts = <5 IRQ_TYPE_LEVEL_HIGH>;
+		enable-gpios = <&gph1 6 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_reset>, <&nfc_pidle>;
 	};
 };
 
@@ -525,6 +573,20 @@
 	haptic_reset: haptic-reset-pins {
 		samsung,pins = "gph2-3";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	nfc_pidle: nfc-pidle-pins {
+		samsung,pins = "gph1-3";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+	};
+
+	nfc_reset: nfc-reset-pins {
+		samsung,pins = "gph1-6";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
 		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;

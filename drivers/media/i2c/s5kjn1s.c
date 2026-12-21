@@ -355,7 +355,7 @@ err_power:
 
 static void s5kjn1s_remove(struct i2c_client *client)
 {
-	struct v4l2_subdev *sd = i2c_get_subdevdata(client);
+	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct s5kjn1s *s = to_s5kjn1s(sd);
 
 	v4l2_async_unregister_subdev(sd);

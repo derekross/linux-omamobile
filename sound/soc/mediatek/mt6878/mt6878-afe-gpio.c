@@ -166,3 +166,4 @@ int mt6878_afe_gpio_request(struct mtk_base_afe *afe, bool enable,
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(mt6878_afe_gpio_request);

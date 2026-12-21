@@ -247,3 +247,12 @@
 	firmware-name = "qcom/sm8150/oneplus/guacamole/slpi.mbn";
 	status = "disabled";
 };
+
+/*
+ * Cap UFS at HS-G3: at HS-G4 this phone takes repeated DL TCx-replay errors
+ * (saved_uic_err 0x4) whose recovery completes in-flight writes with
+ * OCS_INVALID, corrupting files on disk.
+ */
+&ufs_mem_hc {
+	limit-hs-gear = <3>;
+};

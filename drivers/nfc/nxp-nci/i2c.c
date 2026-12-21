@@ -31,12 +31,18 @@
 
 #define NXP_NCI_I2C_MAX_PAYLOAD	32
 
+/* Margin for the ST54L's boot after RST_N, past the standby retry. */
+#define NXP_NCI_I2C_ST54L_BOOT_STEP_MS	100
+#define NXP_NCI_I2C_ST54L_BOOT_TRIES	15
+
 struct nxp_nci_i2c_phy {
 	struct i2c_client *i2c_dev;
 	struct nci_dev *ndev;
 
 	struct gpio_desc *gpiod_en;
 	struct gpio_desc *gpiod_fw;
+
+	bool st54l;
 
 	int hard_fault; /*
 			 * < 0 if hardware error occurred (e.g. i2c err)
@@ -61,7 +67,7 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
 
 static int nxp_nci_i2c_write(void *phy_id, struct sk_buff *skb)
 {
-	int r;
+	int i, r;
 	struct nxp_nci_i2c_phy *phy = phy_id;
 	struct i2c_client *client = phy->i2c_dev;
 
@@ -72,6 +78,15 @@ static int nxp_nci_i2c_write(void *phy_id, struct sk_buff *skb)
 	if (r < 0) {
 		/* Retry, chip was in standby */
 		msleep(110);
+		r = i2c_master_send(client, skb->data, skb->len);
+	}
+	/*
+	 * The ST54L does not ACK its address until it has booted, about 55 ms
+	 * after RST_N rises with its reference clock running on the Pixel 9
+	 * Pro XL: the standby retry above only just covers that.
+	 */
+	for (i = 0; r < 0 && phy->st54l && i < NXP_NCI_I2C_ST54L_BOOT_TRIES; i++) {
+		msleep(NXP_NCI_I2C_ST54L_BOOT_STEP_MS);
 		r = i2c_master_send(client, skb->data, skb->len);
 	}
 
@@ -292,6 +307,7 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	phy->i2c_dev = client;
+	phy->st54l = device_is_compatible(dev, "st,st54l");
 	i2c_set_clientdata(client, phy);
 
 	r = devm_acpi_dev_add_driver_gpios(dev, acpi_nxp_nci_gpios);

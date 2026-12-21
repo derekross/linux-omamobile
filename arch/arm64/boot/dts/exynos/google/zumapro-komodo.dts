@@ -183,6 +183,30 @@
 		regulator-boot-on;
 		regulator-always-on;
 	};
+
+	/*
+	 * Stand-ins for the speaker amplifiers' supplies, which the
+	 * bootloader leaves on and Linux never switches: VA is the S2MPG15's
+	 * always-on BUCKA (1.8 V nominal), VP sits on VSYS (stock's
+	 * V_SYS_DUMMY, 4.2 V).
+	 */
+	amp_va: regulator-amp-va {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-va";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	amp_vp: regulator-amp-vp {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-vp";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
 };
 
 &{/reserved-memory} {
@@ -345,6 +369,20 @@
 		     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>;
 };
 
+/* The top amplifier's interrupt (gpa5-5); one SPI per pin, as stock's DTB. */
+&gpa5 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>;
+};
+
 &gpa6 {
 	interrupt-controller;
 	#interrupt-cells = <2>;
@@ -354,6 +392,20 @@
 		     <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>,
 		     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>,
 		     <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* The bottom amplifier's interrupt (gpa7-2); one SPI per pin, as stock's DTB. */
+&gpa7 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
 };
 
 /* The USB-C port controller's interrupt (gpa8-3). */
@@ -512,15 +564,50 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 		samsung,pin-drv = <0>;
 	};
+
+	/* Bottom amplifier interrupt, stock dtbo fragment 55 */
+	amp_bottom_irq: amp-bottom-irq-pins {
+		samsung,pins = "gpa7-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
 };
 
 /* Holds gpn0, the touchscreen's interrupt bank. */
 &pinctrl_custom_alive {
 	status = "okay";
+
+	/* Chip select of the bottom amplifier (spi19 CS1), stock fragment 59 */
+	amp_bottom_cs: amp-bottom-cs-pins {
+		samsung,pins = "gpn1-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <1>;
+	};
+};
+
+&pinctrl_far_alive {
+	status = "okay";
+
+	/* Top amplifier interrupt, stock dtbo fragment 56 */
+	amp_top_irq: amp-top-irq-pins {
+		samsung,pins = "gpa5-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
 };
 
 &pinctrl_hsi1 {
 	status = "okay";
+
+	/* Bottom amplifier reset, stock dtbo fragment 58 */
+	amp_bottom_rst: amp-bottom-rst-pins {
+		samsung,pins = "gph2-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
 
 	haptic_reset: haptic-reset-pins {
 		samsung,pins = "gph2-3";
@@ -541,6 +628,15 @@
 
 &pinctrl_peric0 {
 	status = "okay";
+
+	/* Top amplifier reset, stock dtbo fragment 57 */
+	amp_top_rst: amp-top-rst-pins {
+		samsung,pins = "gpp6-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
 
 	hsi2c4_bus: hsi2c4-bus-pins {
 		samsung,pins = "gpp8-0", "gpp8-1";
@@ -589,6 +685,80 @@
 
 &reboot_mode {
 	status = "okay";
+};
+
+/*
+ * The speaker amplifiers: two Cirrus Logic CS35L41 on HSI0 USI1 (stock's
+ * spi_19, dtbo fragments 55-60). Chip select 0 (native) is the top
+ * speaker, which is also the earpiece; chip select 1 (gpn1-0) is the
+ * bottom loudspeaker. Their audio port is TDM 0 of the AoC, so without
+ * the AoC's sound card these nodes give register access only.
+ *
+ * Names follow the Pixel 7 and 8 Pro (Top, Bottom), so the AoC card
+ * driver's speaker limits apply. The boost peak current is the 2.5 A
+ * bring-up limit used on those phones (stock: 3.5 A); inductor and
+ * capacitor are stock's and select the boost loop coefficients. The TDM
+ * slots, like the AoC sound card, come with the sound card's overlay
+ * (omamobile device/komodo), as on the Pixel 7 Pro. The firmware
+ * subsystem "komodo" names the protection firmware files, the owner's own
+ * stock files.
+ */
+&spi19 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&amp_bottom_cs>;
+	num-cs = <2>;
+	cs-gpios = <0>, <&gpn1 0 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	amp_top: amplifier@0 {
+		compatible = "cirrus,cs35l41";
+		reg = <0>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa5 5 IRQ_TYPE_LEVEL_HIGH>;
+		/* AMP1_RESET_L: the driver drives 1 to release reset */
+		reset-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_top_irq &amp_top_rst>;
+		VA-supply = <&amp_va>;
+		VP-supply = <&amp_vp>;
+		sound-name-prefix = "Top";
+		cirrus,subsystem-id = "komodo";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+		/* the stock protection firmware does not survive hibernation */
+		cirrus,dsp-no-hibernate;
+		/* GPIO2 = push-pull interrupt, active high */
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+	};
+
+	amp_bottom: amplifier@1 {
+		compatible = "cirrus,cs35l41";
+		reg = <1>;
+		#sound-dai-cells = <1>;
+		interrupts-extended = <&gpa7 2 IRQ_TYPE_LEVEL_HIGH>;
+		/* AMP2_RESET_L: the driver drives 1 to release reset */
+		reset-gpios = <&gph2 1 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_bottom_irq &amp_bottom_rst>;
+		VA-supply = <&amp_va>;
+		VP-supply = <&amp_vp>;
+		sound-name-prefix = "Bottom";
+		cirrus,subsystem-id = "komodo";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <2500>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <4>;
+		cirrus,asp-sdout-hiz = <3>;
+		/* the stock protection firmware does not survive hibernation */
+		cirrus,dsp-no-hibernate;
+		/* GPIO2 = push-pull interrupt, active high */
+		cirrus,gpio2-src-select = <5>;
+		cirrus,gpio2-output-enable;
+	};
 };
 
 /* The touchscreen on USI2's dedicated pads: native CS0, SPI mode 0. */
@@ -666,6 +836,10 @@
 };
 
 &usbdrd_phy {
+	status = "okay";
+};
+
+&usi1_hsi0 {
 	status = "okay";
 };
 

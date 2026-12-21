@@ -121,7 +121,36 @@ enum apu_smc_rcx_pwr_op {
 #define APU_MBOX_INBOX_IRQ_MASK		0xd0
 #define APU_MBOX_OUTBOX_IRQ_MASK	0xd8
 #define APU_MBOX_HOST_CONFIG_ADDR	0x48
+#define APU_MBOX_DUMMY			0x40
+#define APU_MBOX_ERR_IRQ		0xc8
 #define APU_MBOX_SLOT_SIZE		4
+/* Vendor sw_logger_config_init() zeroes these shared log pointers. */
+#define APU_MBOX_LOG_W_PTR		0x40
+#define APU_MBOX_LOG_R_PTR		0x44
+#define APU_MBOX_LOG_OV_FLG		0x4c
+
+/* MD32 sysctrl (apu_mbox DT reg "md32_sysctrl") debug registers. */
+#define MD32_SYS_CTRL			0x0
+#define MD32_CLK_EN			0xb8
+#define UP_WAKE_HOST_MASK0		0xbc
+#define MD32_SYSCTRL_C0			0xc0
+#define MON_PC				0x838
+#define MON_LR				0x83c
+#define MON_SP				0x840
+#define MD32_STATUS			0x844
+
+/* APU RCX AO control (apu_ao_ctl) registers. */
+#define MD32_PRE_DEFINE			0x0
+#define MD32_BOOT_CTRL			0x4
+#define MD32_RUNSTALL			0x8
+
+/* APU watchdog window (apu_wdt). */
+#define APU_WDT_INT			0x0
+#define APU_WDT_CTRL0			0x4
+
+/* Matches vendor HWLOGR_LOG_SIZE / interrupt-lbc-sz in stock DTB. */
+#define APU_LOG_BUF_SIZE		(1024 * 1024)
+#define APU_LOG_LBC_SZ			0x80000
 
 /* Vendor mt6878_init_remote_data_sync() mailbox registers. */
 #define APU_MBOX_D_ACX_LIMIT_OPP	0x428
@@ -354,6 +383,8 @@ struct mtk_apu_dev {
 	void *conf_buf;
 	u64 ipi_buf_da;
 	void *ipi_buf;
+	u64 log_buf_da;
+	void *log_buf;
 	void *send_buf;
 	void *recv_buf;
 	u8 rx_buf[APU_SHARE_BUFFER_SIZE];

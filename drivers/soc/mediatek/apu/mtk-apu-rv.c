@@ -73,6 +73,91 @@ static void mtk_apu_mbox_sync(struct mtk_apu_dev *apu)
 	writel(0, apu->apu_mbox + APU_MBOX_DRV_CFG_SYNC);
 }
 
+/*
+ * Safe post-hang diagnostics. Only windows already touched by the driver,
+ * ATF or vendor non-secure code are read: md32_sysctrl, apu_ao_ctl, apu_wdt
+ * and apu_mbox. Never touch APU_ACC, TCM, APUMMU/CMU or the secure mblock.
+ * MON_PC/LR/SP/MD32_STATUS are the same registers vendor apu_excep.c reads on
+ * a WDT timeout.
+ */
+static void mtk_apu_dump_state(struct mtk_apu_dev *apu, const char *why)
+{
+	struct device *dev = apu->dev;
+	struct apu_config_v1 *cfg = apu->conf_buf;
+	const struct apu_logger_init_info *log;
+	u32 inbox[APU_MBOX_HDR_SLOTS], outbox[APU_MBOX_HDR_SLOTS];
+	int i;
+
+	if (!apu->powered)
+		return;
+
+	for (i = 0; i < APU_MBOX_HDR_SLOTS; i++) {
+		inbox[i] = readl(apu->apu_mbox + APU_MBOX_INBOX +
+				 i * APU_MBOX_SLOT_SIZE);
+		outbox[i] = readl(apu->apu_mbox + APU_MBOX_OUTBOX +
+				  i * APU_MBOX_SLOT_SIZE);
+	}
+
+	dev_err(dev,
+		"APU state (%s): sysctrl=0x%08x clk_en=0x%08x wake_mask0=0x%08x sysctrl_c0=0x%08x\n",
+		why,
+		readl(apu->md32_sysctrl + MD32_SYS_CTRL),
+		readl(apu->md32_sysctrl + MD32_CLK_EN),
+		readl(apu->md32_sysctrl + UP_WAKE_HOST_MASK0),
+		readl(apu->md32_sysctrl + MD32_SYSCTRL_C0));
+	dev_err(dev,
+		"APU state (%s): mon_pc=0x%08x mon_lr=0x%08x mon_sp=0x%08x md32_status=0x%08x\n",
+		why,
+		readl(apu->md32_sysctrl + MON_PC),
+		readl(apu->md32_sysctrl + MON_LR),
+		readl(apu->md32_sysctrl + MON_SP),
+		readl(apu->md32_sysctrl + MD32_STATUS));
+	dev_err(dev,
+		"APU state (%s): ao_pre_define=0x%08x ao_boot_ctrl=0x%08x ao_runstall=0x%08x wdt_int=0x%08x wdt_ctrl0=0x%08x\n",
+		why,
+		readl(apu->apu_ao_ctl + MD32_PRE_DEFINE),
+		readl(apu->apu_ao_ctl + MD32_BOOT_CTRL),
+		readl(apu->apu_ao_ctl + MD32_RUNSTALL),
+		readl(apu->apu_wdt + APU_WDT_INT),
+		readl(apu->apu_wdt + APU_WDT_CTRL0));
+	dev_err(dev,
+		"APU state (%s): mbox host_conf=0x%08x log_w=0x%08x log_r=0x%08x log_ov=0x%08x lim_opp=0x%08x cfg_sync=0x%08x\n",
+		why,
+		readl(apu->apu_mbox + APU_MBOX_HOST_CONFIG_ADDR),
+		readl(apu->apu_mbox + APU_MBOX_LOG_W_PTR),
+		readl(apu->apu_mbox + APU_MBOX_LOG_R_PTR),
+		readl(apu->apu_mbox + APU_MBOX_LOG_OV_FLG),
+		readl(apu->apu_mbox + APU_MBOX_D_ACX_LIMIT_OPP),
+		readl(apu->apu_mbox + APU_MBOX_DRV_CFG_SYNC));
+	dev_err(dev,
+		"APU state (%s): mbox in_irq=0x%08x out_irq=0x%08x err_irq=0x%08x in_mask=0x%08x out_mask=0x%08x\n",
+		why,
+		readl(apu->apu_mbox + APU_MBOX_INBOX_IRQ),
+		readl(apu->apu_mbox + APU_MBOX_OUTBOX_IRQ),
+		readl(apu->apu_mbox + APU_MBOX_ERR_IRQ),
+		readl(apu->apu_mbox + APU_MBOX_INBOX_IRQ_MASK),
+		readl(apu->apu_mbox + APU_MBOX_OUTBOX_IRQ_MASK));
+	dev_err(dev,
+		"APU state (%s): inbox=%08x %08x %08x %08x outbox=%08x %08x %08x %08x\n",
+		why, inbox[0], inbox[1], inbox[2], inbox[3],
+		outbox[0], outbox[1], outbox[2], outbox[3]);
+
+	if (cfg) {
+		log = (const struct apu_logger_init_info *)cfg->user3_data;
+		dev_err(dev,
+			"APU state (%s): conf_da=0x%llx ipi_da=0x%llx log_da=0x%llx cfg magic=0x%08x rev=%u size=%u entry=0x%x\n",
+			why, apu->conf_da, apu->ipi_buf_da, apu->log_buf_da,
+			cfg->header_magic, cfg->header_rev, cfg->config_size,
+			cfg->entry_offset);
+		dev_err(dev,
+			"APU state (%s): user0 in=0x%llx out=0x%llx user3 iova=0x%08x iova_h=0x%08x lbc=0x%08x\n",
+			why,
+			((const struct apu_ipi_config *)cfg->user0_data)->in_buf_da,
+			((const struct apu_ipi_config *)cfg->user0_data)->out_buf_da,
+			log->iova, log->iova_h, log->lbc_sz);
+	}
+}
+
 static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
 {
 	int ret;
@@ -117,8 +202,32 @@ static int mtk_apu_power_locked(struct mtk_apu_dev *apu, bool on)
 		if (ret)
 			goto err_put_iommu;
 
+		/*
+		 * Stock hw_logger_config_init() gives firmware a coherent
+		 * HWLOGR_LOG_SIZE buffer through config user3 (iova/iova_h and
+		 * DT interrupt-lbc-sz=0x80000).  Allocate the same 1 MiB buffer
+		 * in the APU_CODE IOMMU domain; failure is non-fatal and leaves
+		 * user3 zeroed as before.
+		 */
+		if (!apu->log_buf) {
+			apu->log_buf = dma_alloc_coherent(apu->dev,
+							  APU_LOG_BUF_SIZE,
+							  &apu->log_buf_da,
+							  GFP_KERNEL);
+			if (!apu->log_buf) {
+				dev_warn(apu->dev,
+					 "APU logger buffer alloc failed; user3 left zero\n");
+			} else {
+				memset(apu->log_buf, 0, APU_LOG_BUF_SIZE);
+			}
+		}
+
 		apu->powered = true;
 		mtk_apu_mbox_hw_init(apu);
+		/* Stock sw_logger_config_init() clears these shared pointers. */
+		writel(0, apu->apu_mbox + APU_MBOX_LOG_W_PTR);
+		writel(0, apu->apu_mbox + APU_MBOX_LOG_R_PTR);
+		writel(0, apu->apu_mbox + APU_MBOX_LOG_OV_FLG);
 	} else {
 		/*
 		 * Normal MP power-off does not use ATF STOP_MP: op12 only writes
@@ -204,6 +313,16 @@ static void mtk_apu_config_fill(struct mtk_apu_dev *apu)
 	ipi->in_buf_da = apu->ipi_buf_da + APU_SHARE_BUFFER_SIZE;
 	ipi->out_buf_da = apu->ipi_buf_da;
 
+	if (apu->log_buf_da) {
+		struct apu_logger_init_info *log =
+			(struct apu_logger_init_info *)cfg->user3_data;
+
+		/* Stock hw_logger_config_init(): iova/iova_h/lbc_sz. */
+		log->iova = lower_32_bits(apu->log_buf_da);
+		log->iova_h = upper_32_bits(apu->log_buf_da);
+		log->lbc_sz = APU_LOG_LBC_SZ;
+	}
+
 	/*
 	 * Vendor apu_config.c/apu_deepidle.c cold/warm boot timestamps.
 	 * The RV33 firmware reads offsets 0x1c/0x24/0x2c of apu_config_v1.
@@ -234,6 +353,7 @@ static int mtk_apu_wait_fw_ready(struct mtk_apu_dev *apu, u32 timeout_ms)
 	if (ret == 0) {
 		dev_err(apu->dev, "APU RV33 boot timeout (%u ms)\n",
 			timeout_ms);
+		mtk_apu_dump_state(apu, "boot timeout");
 		mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_STOP_MP, 0,
 			       true);
 		return -ETIMEDOUT;
@@ -401,6 +521,7 @@ static irqreturn_t mtk_apu_wdt_thread(int irq, void *data)
 	disable_irq_nosync(irq);
 	dev_err(apu->dev,
 		"APU watchdog IRQ fired: firmware hung? masking WDT IRQ and clearing via SMC (reboot to recover)\n");
+	mtk_apu_dump_state(apu, "wdt irq");
 	mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_CG_GATING, 0, true);
 	mtk_apu_rv_smc(apu, MTK_APUSYS_KERNEL_OP_APUSYS_RV_DISABLE_WDT_ISR, 0,
 		       true);
@@ -1089,6 +1210,9 @@ static void mtk_apu_remove(struct platform_device *pdev)
 		put_device(apu->iommu_dev);
 	if (apu->power_dev)
 		put_device(apu->power_dev);
+	if (apu->log_buf)
+		dma_free_coherent(apu->dev, APU_LOG_BUF_SIZE, apu->log_buf,
+				  apu->log_buf_da);
 	if (apu->conf_buf)
 		dma_free_coherent(apu->dev, APU_CONFIG_SIZE, apu->conf_buf,
 				  apu->conf_da);

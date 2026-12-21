@@ -19,22 +19,21 @@ properties:
   compatible:
     const: mediatek,mt6369-regulator
 
-  regulators:
+  reg:
+    maxItems: 1
+
+patternProperties:
+  "^vcn33-[12]$":
     type: object
-    additionalProperties: false
-    patternProperties:
-      "^vcn33-[12]$":
-        type: object
-        $ref: regulator.yaml#
-        unevaluatedProperties: false
-      "^(vmch|vmc|vant18|vtp|vfp)$":
-        type: object
-        $ref: regulator.yaml#
-        unevaluatedProperties: false
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
+  "^(vmch|vmc|vant18|vtp|vfp)$":
+    type: object
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
 
 required:
   - compatible
-  - regulators
 
 additionalProperties: false
 

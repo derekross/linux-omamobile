@@ -86,7 +86,7 @@ properties:
       cover glass, aperture), so it is given here rather than in the driver.
 
   mount-matrix:
-    $ref: /schemas/types.yaml#/definitions/string-array
+    $ref: /schemas/types.yaml#/definitions/non-unique-string-array
     minItems: 9
     maxItems: 9
     description:
@@ -134,6 +134,6 @@ examples:
         mediatek,infracfg = <&infracfg_ao>;
         proximity-near-level = <550>;
         mount-matrix = "1", "0", "0",
-                       "0", "1", "0",
+                       "0", "-1", "0",
                        "0", "0", "1";
     };

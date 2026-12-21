@@ -8,7 +8,6 @@ title: MediaTek MT6878 Clock Controllers
 
 maintainers:
   - Igor Belwon <igor.belwon@mentallysanemainliners.org>
-  - MediaTek Inc.
 
 description: |
   The clock architecture in MediaTek SoCs is structured like below:
@@ -61,8 +60,7 @@ properties:
   '#clock-cells':
     const: 1
 
-patternProperties:
-  "^reset-controller$":
+  reset-controller:
     type: object
 
 required:

@@ -36,7 +36,6 @@ properties:
       - const: kpd
 
   mediatek,key-debounce-ms:
-    $ref: /schemas/types.yaml#/definitions/uint32
     description: Debounce time written to the keypad debounce register.
 
   mediatek,hw-map-num:

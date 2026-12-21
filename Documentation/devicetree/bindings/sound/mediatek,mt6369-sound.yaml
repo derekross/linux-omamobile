@@ -40,14 +40,6 @@ properties:
     items:
       - const: pmic_hpofs_cal
 
-  nvmem:
-    maxItems: 1
-    description: MT6369 efuse nvmem device holding the headphone trim.
-
-  nvmem-cell-names:
-    items:
-      - const: pmic-hp-efuse
-
   reg-vant18-supply:
     description: 1.8 V analog supply (MT6369 VANT18).
 

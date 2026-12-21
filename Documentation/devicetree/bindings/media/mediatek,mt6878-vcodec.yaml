@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: MediaTek MT6878 Video Decode/Encode Accelerator (VCP firmware)
 
 maintainers:
-  - MediaTek Inc.
+  - Robert Z <robertzas@gmail.com>
 
 description:
   The MT6878 VDEC and VENC hardware are controlled by firmware running on
@@ -26,16 +26,17 @@ properties:
     maxItems: 6
 
   reg-names:
-    items:
-      enum:
-        - VDEC_BASE
-        - VDEC_SYS
-        - VDEC_VLD
-        - VDEC_MC
-        - VDEC_MV
-        - VDEC_MISC
-        - VENC_SYS
-        - VENC_C1_SYS
+    oneOf:
+      - items:
+          - const: VDEC_BASE
+          - const: VDEC_SYS
+          - const: VDEC_VLD
+          - const: VDEC_MC
+          - const: VDEC_MV
+          - const: VDEC_MISC
+      - items:
+          - const: VENC_SYS
+          - const: VENC_C1_SYS
 
   interrupts:
     maxItems: 1

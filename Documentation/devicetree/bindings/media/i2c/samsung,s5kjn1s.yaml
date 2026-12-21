@@ -99,12 +99,13 @@ examples:
             compatible = "samsung,s5kjn1s";
             reg = <0x10>;
             clocks = <&topckgen 8>;
-            reset-gpios = <<&pio 27 GPIO_ACTIVE_LOW>pio 82 GPIO_ACTIVE_LOW>;
+            reset-gpios = <&pio 27 GPIO_ACTIVE_LOW>;
             avdd-supply = <&cam_f_avdd_ldo>;
             dvdd-supply = <&cam_f_dvdd_ldo>;
             dovdd-supply = <&cam_iovdd_ldo>;
             port {
                 endpoint {
+                    bus-type = <4>;
                     data-lanes = <1 2 3 4>;
                     link-frequencies = /bits/ 64 <700000000>;
                 };

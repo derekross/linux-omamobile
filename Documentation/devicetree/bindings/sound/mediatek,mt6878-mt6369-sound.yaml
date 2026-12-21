@@ -9,6 +9,18 @@ title: MediaTek MT6878 with MT6369 PMIC codec ASoC sound card
 maintainers:
   - Jan Benedikt <karagos01@gmail.com>
 
+$defs:
+  speaker-codec:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        $ref: /schemas/types.yaml#/definitions/phandle-array
+        minItems: 1
+        maxItems: 2
+    required:
+      - sound-dai
+
 allOf:
   - $ref: sound-card-common.yaml#
 
@@ -31,19 +43,11 @@ properties:
       format used by the MT6878 AFE.
 
   mediatek,speaker-codec:
-    type: object
-    additionalProperties: false
+    $ref: '#/$defs/speaker-codec'
     description:
       External I2S/TDM smart amplifiers connected to ETDM_OUT4, such as the
       two AW88261 amplifiers of the Motorola Edge 2025 (oulu). The sound-dai
       list is parsed into the I2SOUT4 back-end DAI link.
-    properties:
-      sound-dai:
-        $ref: /schemas/types.yaml#/definitions/phandle-array
-        minItems: 1
-        maxItems: 2
-    required:
-      - sound-dai
 
   mediatek,speaker-amps:
     $ref: /schemas/types.yaml#/definitions/phandle-array

@@ -78,14 +78,6 @@ properties:
     items:
       - const: pmic_accdet
 
-  nvmem:
-    maxItems: 1
-    description: MT6369 efuse nvmem device holding the accdet trim.
-
-  nvmem-cell-names:
-    items:
-      - const: mt63xx-accdet-efuse
-
   interrupts:
     minItems: 1
     maxItems: 3

@@ -63,5 +63,4 @@ examples:
         version = <0x68780305>;
         #address-cells = <2>;
         #size-cells = <2>;
-        dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
     };

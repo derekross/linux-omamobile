@@ -38,6 +38,8 @@ additionalProperties:
 examples:
   - |
     #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
 
     soc {
         #address-cells = <2>;
@@ -47,13 +49,6 @@ examples:
             compatible = "mediatek,mt6878-audiosys", "syscon";
             reg = <0 0x11050000 0 0x9000>;
             #clock-cells = <1>;
-
-            afe: audio-controller {
-                compatible = "mediatek,mt6878-sound";
-                interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH>;
-                clocks = <&audiosys CLK_AFE_AUDIO_HOPPING>;
-                clock-names = "aud_hopping_clk";
-            };
         };
     };
 ...

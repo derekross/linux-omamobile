@@ -19,9 +19,9 @@ description:
 
 properties:
   compatible:
-    oneOf:
-      - const: goodix,g7-udfps
-      - const: goodix,goodix-fp
+    enum:
+      - goodix,g7-udfps
+      - goodix,goodix-fp
 
   interrupts:
     maxItems: 1

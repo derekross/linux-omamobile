@@ -32,6 +32,9 @@ properties:
               - mediatek,mt6365-auxadc
           - const: mediatek,mt6359-auxadc
 
+  reg:
+    maxItems: 1
+
   "#io-channel-cells":
     const: 1
 

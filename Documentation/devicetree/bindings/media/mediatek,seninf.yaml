@@ -81,15 +81,13 @@ additionalProperties: true
 
 examples:
   - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
     seninf@1a00e000 {
         compatible = "mediatek,mt6878-seninf-core";
         reg = <0x1a00e000 0x18000>, <0x11c80000 0x30000>;
         reg-names = "base", "ana-rx";
         interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH>;
 
-        seninf-csi-port-0 {
-            compatible = "mediatek,mt6878-seninf";
-            csi-port = "0";
-            dphy-settle-delay-dt = <17>;
-        };
     };

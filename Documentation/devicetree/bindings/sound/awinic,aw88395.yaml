@@ -67,7 +67,6 @@ properties:
       mainline driver leaves the line unmasked and does not request it as
       an interrupt yet; the property is kept so downstream board trees can
       be used unchanged.
-    $ref: /schemas/types.yaml#/definitions/phandle-array
     maxItems: 1
 
   aw-re-min:

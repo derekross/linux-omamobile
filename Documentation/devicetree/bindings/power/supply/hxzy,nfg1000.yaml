@@ -90,34 +90,36 @@ examples:
       };
     };
 
-    adc {
-      #address-cells = <0>;
+    / {
+      adc {
+        #address-cells = <0>;
 
-      mt6375_adc: adc@0 {
-        #io-channel-cells = <1>;
+        mt6375_adc: adc {
+          #io-channel-cells = <1>;
+        };
       };
-    };
 
-    i2c {
-      #address-cells = <1>;
-      #size-cells = <0>;
+      i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
 
-      fuel-gauge@55 {
-        compatible = "HXZY,nfg1000";
-        reg = <0x55>;
-        io-channels = <&mt6375_adc MT6375_ADC_BATON>,
-                      <&mt6375_adc MT6375_ADC_VREF>,
-                      <&mt6375_adc MT6375_ADC_VBAT>;
-        io-channel-names = "bat_temp", "vref", "vbat";
-        monitored-battery = <&battery>;
-        pullup-uv = <1840000>;
-        pullup-ohm = <24000>;
-        #thermal-sensor-cells = <0>;
-        temperature-lookup-table = <
-          (-40000) 195652
-          (0) 27219
-          (25000) 10000
-          (70000) 2227>;
+        fuel-gauge@55 {
+          compatible = "HXZY,nfg1000";
+          reg = <0x55>;
+          io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+                        <&mt6375_adc MT6375_ADC_VREF>,
+                        <&mt6375_adc MT6375_ADC_VBAT>;
+          io-channel-names = "bat_temp", "vref", "vbat";
+          monitored-battery = <&battery>;
+          pullup-uv = <1840000>;
+          pullup-ohm = <24000>;
+          #thermal-sensor-cells = <0>;
+          temperature-lookup-table = <
+            (-40000) 195652
+            (0) 27219
+            (25000) 10000
+            (70000) 2227>;
+        };
       };
     };
 

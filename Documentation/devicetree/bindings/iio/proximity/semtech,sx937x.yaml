@@ -60,6 +60,7 @@ properties:
       Flat array of semtech,reg-num pairs of (16-bit register address,
       32-bit value) written in order during probe.
     minItems: 2
+    maxItems: 256
 
 required:
   - compatible

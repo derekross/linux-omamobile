@@ -64,16 +64,21 @@ properties:
       absent or missing, the driver uses its built-in GPL-2.0 register tables.
 
   sony,power-delays-us:
-    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Power sequence delays in microseconds.
     items:
-      minItems: 4
-      maxItems: 4
+      - description: wait after the last supply
+      - description: wait after the clock starts
+      - description: wait after reset is released
+      - description: wait before streaming
 
   sony,vertical-flip:
     type: boolean
+    description: Sensor output is vertically flipped.
 
   sony,max-line-throughput:
     $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum line throughput in pixels per second.
 
   port:
     $ref: /schemas/graph.yaml#/$defs/port-base

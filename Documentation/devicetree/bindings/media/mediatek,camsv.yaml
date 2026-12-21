@@ -49,9 +49,11 @@ properties:
 
   mediatek,camsv-id:
     $ref: /schemas/types.yaml#/definitions/uint32
+    description: CAMSV instance id (0-7).
 
   mediatek,cammux-id:
     $ref: /schemas/types.yaml#/definitions/uint32
+    description: CAMMUX input id routed to this CAMSV unit.
 
   mediatek,smi:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -77,6 +79,8 @@ additionalProperties: false
 
 examples:
   - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
     camsv@1a104000 {
         compatible = "mediatek,mt6878-camsv";
         reg = <0x1a104000 0x1000>, <0x1a10c000 0x1000>,
@@ -87,6 +91,11 @@ examples:
                      <GIC_SPI 664 IRQ_TYPE_LEVEL_HIGH>,
                      <GIC_SPI 665 IRQ_TYPE_LEVEL_HIGH>;
         interrupt-names = "done", "err", "sof";
+        power-domains = <&scpsys 10>;
+        clocks = <&camsys 0>, <&camsys 1>, <&camsys 2>, <&camsys 3>,
+                 <&camsys 4>, <&camsys 5>, <&camsys 6>, <&camsys 7>;
+        clock-names = "camsys", "cam", "cam-0", "cam-1",
+                      "cam-2", "cam-3", "cam-4", "cam-5";
         mediatek,camsv-id = <4>;
         mediatek,cammux-id = <0x20>;
     };

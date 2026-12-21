@@ -102,6 +102,7 @@ examples:
             dovdd-supply = <&cam_iovdd_ldo>;
             port {
                 endpoint {
+                    bus-type = <4>;
                     data-lanes = <1 2 3 4>;
                     link-frequencies = /bits/ 64 <995000000>;
                 };

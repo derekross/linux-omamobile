@@ -92,20 +92,17 @@ properties:
   dma-ranges: true
 
 patternProperties:
-  "^[a-z0-9-]+$":
+  "^(apu|mdla|mvpu|aps|sapu)-.*(rpmsg|ctrl)$":
     type: object
-    description: Tinysys rpmsg endpoint description; matched by mtk,rpmsg-name.
+    description: Tinysys rpmsg endpoint description; matched by mediatek,rpmsg-name.
 
     properties:
-      compatible:
-        type: string
-
-      mtk,rpmsg-name:
+      mediatek,rpmsg-name:
         $ref: /schemas/types.yaml#/definitions/string
         description: Name used by the firmware's rpmsg name service.
 
     required:
-      - mtk,rpmsg-name
+      - mediatek,rpmsg-name
 
     additionalProperties: true
 
@@ -148,6 +145,6 @@ examples:
 
         apu-ctrl {
             compatible = "mediatek,apu-ctrl-rpmsg";
-            mtk,rpmsg-name = "apu-ctrl-rpmsg";
+            mediatek,rpmsg-name = "apu-ctrl-rpmsg";
         };
     };

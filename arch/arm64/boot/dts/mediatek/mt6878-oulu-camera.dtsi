@@ -3,7 +3,7 @@
  * Modular camera description for the Moto Edge 2025 (oulu, MT6878).
  *
  * Include this from the oulu board DTS once the MT6878 SoC DTSI provides
- * the labels used here: &soc, &topckgen, &pio, &spm, &gce, &i2c2/3/4/7/8/10
+ * the labels used here: &soc, &topckgen, &oulu_pio, &spm, &gce, &oulu_i2c2/3/4/7/8/10
  * (added in mt6878-oulu-soc.dtsi) and &smi_common_disp. With the camera nodes disabled by default, an
  * overlay enables one gate at a time (see device/oulu/ports/camera.md).
  *
@@ -33,7 +33,7 @@
 		regulator-name = "cam_ext_1v35";
 		regulator-min-microvolt = <1350000>;
 		regulator-max-microvolt = <1350000>;
-		gpio = <&pio 58 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 58 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-always-on;
 		regulator-boot-on;
@@ -45,7 +45,7 @@
 		regulator-name = "cam_iovdd_gpio_regulator";
 		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <1800000>;
-		gpio = <&pio 193 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 193 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -55,7 +55,7 @@
 		regulator-name = "rm_avdd_gpio_regulator";
 		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <1800000>;
-		gpio = <&pio 18 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 18 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -65,7 +65,7 @@
 		regulator-name = "rm_afdd_gpio_regulator";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
-		gpio = <&pio 21 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 21 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -75,7 +75,7 @@
 		regulator-name = "ft_afdd_gpio_regulator";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
-		gpio = <&pio 20 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 20 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -85,7 +85,7 @@
 		regulator-name = "rw_afdd_gpio_regulator";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
-		gpio = <&pio 22 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 22 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -95,7 +95,7 @@
 		regulator-name = "cam_oisvdd_gpio_regulator";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
-		gpio = <&pio 194 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 194 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -105,7 +105,7 @@
 		regulator-name = "cam_oidvin_gpio_regulator";
 		regulator-min-microvolt = <2800000>;
 		regulator-max-microvolt = <2800000>;
-		gpio = <&pio 23 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 23 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -121,7 +121,7 @@
  * default state ("pin_config_group_set op failed for group 94").
  */
 
-&pio {
+&oulu_pio {
 	camera_pins_cam0_mclk: camera-pins-cam0-mclk {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO94__FUNC_CMMCLK2>;
@@ -383,7 +383,7 @@
  * I2C: sensors, camera LDO PMICs, tele OIS and flash LED
  */
 
-&i2c8 {
+&oulu_i2c8 {
 	clock-frequency = <1000000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&camera_pins_i2c8>;
@@ -396,7 +396,7 @@
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
 		assigned-clock-rates = <24000000>;
-		reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&oulu_pio 26 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam0_mclk &camera_pins_cam0_rst>;
 		dovdd-supply = <&cam_iovdd_ldo>;
@@ -431,7 +431,7 @@
 	};
 };
 
-&i2c4 {
+&oulu_i2c4 {
 	clock-frequency = <1000000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&camera_pins_i2c4>;
@@ -444,7 +444,7 @@
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
 		assigned-clock-rates = <24000000>;
-		reset-gpios = <&pio 82 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&oulu_pio 82 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam1_mclk &camera_pins_cam1_rst>;
 		dvdd-supply = <&cam_f_dvdd_ldo>;
@@ -476,7 +476,7 @@
 	};
 };
 
-&i2c2 {
+&oulu_i2c2 {
 	clock-frequency = <1000000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&camera_pins_i2c2>;
@@ -489,7 +489,7 @@
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
 		assigned-clock-rates = <24000000>;
-		reset-gpios = <&pio 25 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&oulu_pio 25 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam2_mclk &camera_pins_cam2_rst>;
 		avdd-supply = <&cam_rw_avdd_ldo>;
@@ -521,7 +521,7 @@
 	};
 };
 
-&i2c7 {
+&oulu_i2c7 {
 	clock-frequency = <1000000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&camera_pins_i2c7>;
@@ -534,7 +534,7 @@
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
 		assigned-clock-rates = <24000000>;
-		reset-gpios = <&pio 27 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&oulu_pio 27 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_pins_cam4_mclk &camera_pins_cam4_rst>;
 		avdd-supply = <&cam_rt_avdd_ldo>;
@@ -575,7 +575,7 @@
 	};
 };
 
-&i2c3 {
+&oulu_i2c3 {
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&camera_pins_i2c3>;
@@ -584,7 +584,7 @@
 	aw37004: pmic@28 {
 		compatible = "awinic,aw37004";
 		reg = <0x28>;
-		enable-gpios = <&pio 77 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&oulu_pio 77 GPIO_ACTIVE_LOW>;
 		vin1-supply = <&cam_ext_1v35>;
 		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
 		vin2-supply = <&cam_ext_1v35>;
@@ -625,12 +625,12 @@
 	/* Flash LED: SGM37864 lives in mt6878-oulu-input.dtsi (torch). */
 };
 
-&i2c10 {
+&oulu_i2c10 {
 	/* Camera PMIC 2: front and tele DVDD/AVDD */
 	aw37004_2nd: pmic@28 {
 		compatible = "awinic,aw37004-2nd";
 		reg = <0x28>;
-		enable-gpios = <&pio 57 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&oulu_pio 57 GPIO_ACTIVE_LOW>;
 		vin1-supply = <&cam_ext_1v35>;
 		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
 		vin2-supply = <&cam_ext_1v35>;

@@ -28,7 +28,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 
-&pio {
+&oulu_pio {
 	/* SAR NIRQ: GPIO114, input, pull-up, drive 2 (stock sar_int_default/sleep) */
 	sar_int_default: sar-int-default-pins {
 		pins-int {
@@ -67,18 +67,18 @@
 };
 
 /* SX937x SAR/proximity on i2c10@0x2c (stock frag@81) */
-&i2c10 {
+&oulu_i2c10 {
 	sx937x: proximity@2c {
 		compatible = "semtech,sx937x";
 		reg = <0x2c>;
 		status = "disabled";
 
-		vdd-supply = <&mt6363_vio18>;
+		vdd-supply = <&oulu_mt6363_vio18>;
 		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&sar_int_default>;
 		pinctrl-1 = <&sar_int_sleep>;
 
-		interrupt-parent = <&pio>;
+		interrupt-parent = <&oulu_pio>;
 		interrupts = <114 IRQ_TYPE_EDGE_FALLING>;
 		interrupt-names = "sx937x_irq";
 
@@ -154,7 +154,7 @@
 
 /* Hall/phone-case detect on GPIO31 (stock DTBO frag@85); exposed as SW_LID */
 / {
-	hall_phone_case_detect: hall-case-detect {
+	oulu_hall_phone_case_detect: hall-case-detect {
 		compatible = "gpio-keys";
 		status = "disabled";
 		pinctrl-names = "default", "sleep";
@@ -163,7 +163,7 @@
 
 		event-hall {
 			label = "phone_case_hall_sensor";
-			gpios = <&pio 31 GPIO_ACTIVE_HIGH>;
+			gpios = <&oulu_pio 31 GPIO_ACTIVE_HIGH>;
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_LID>;
 		};

@@ -5,7 +5,7 @@
  * The fitted controller is an NXP SN220E (PN560-class) on I2C12 at 0x28,
  * wired as in stock's mt6878-oulu-common-overlay.dtsi:
  *   - IRQ on GPIO2, level-high (stock DTBO sets irq_nfc to <2 0x04>)
- *   - VEN on GPIO40, active-high (qcom,sn-ven = <&pio 40 0>, 0x28 == 40)
+ *   - VEN on GPIO40, active-high (qcom,sn-ven = <&oulu_pio 40 0>, 0x28 == 40)
  *
  * Stock has no supply, clock or firmware-download GPIO property on the
  * node. The reference clock is MT6685's XO-BBCK4 buffer (stock
@@ -15,7 +15,7 @@
  * not described.
  *
  * Included by the oulu board DTS. The node stays disabled until a
- * bring-up overlay enables it; the overlay must also enable &i2c12
+ * bring-up overlay enables it; the overlay must also enable &oulu_i2c12
  * unless the base board DTS already does.
  *
  * GPIO2 is shared with the audio fragment's unreferenced AP DMIC pin
@@ -26,7 +26,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 
-&pio {
+&oulu_pio {
 	nfc_pins_default: nfc-pins {
 		pins-ven {
 			pinmux = <PINMUX_GPIO40__FUNC_GPIO40>;
@@ -41,17 +41,17 @@
 	};
 };
 
-&i2c12 {
+&oulu_i2c12 {
 	clock-frequency = <400000>;
 
 	nfc: nfc@28 {
 		compatible = "qcom,sn-nci", "nxp,nxp-nci-i2c";
 		reg = <0x28>;
 
-		interrupt-parent = <&pio>;
+		interrupt-parent = <&oulu_pio>;
 		interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
 
-		enable-gpios = <&pio 40 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&oulu_pio 40 GPIO_ACTIVE_HIGH>;
 		/* MT6685 XO-BBCK4 (index 3) reference clock */
 		clocks = <&mt6685_clkbuf 3>;
 

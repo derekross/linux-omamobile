@@ -63,7 +63,7 @@
 	};
 };
 
-&pio {
+&oulu_pio {
 	uart0_pins: uart0-pins {
 		pins-tx-rx {
 			pinmux = <PINMUX_GPIO48__FUNC_UTXD0>,
@@ -91,7 +91,7 @@
 	power-domain@8 { status = "okay"; }; /* DISP */
 };
 
-&pio {
+&oulu_pio {
 	oulu_periph_i2c5_pins: periph-i2c5-pins {
 		pins-i2c5 {
 			pinmux = <PINMUX_GPIO135__FUNC_SCL5>,
@@ -115,17 +115,17 @@
 	};
 };
 
-&spmi { status = "okay"; };
+&oulu_spmi { status = "okay"; };
 &mt6363 { status = "okay"; };
 &mt6363keys { status = "okay"; };
 &mt6369 { status = "okay"; };
 &mt6369_vusb { status = "okay"; };
 &mt6369_vant18 { regulator-always-on; };
-&mt6369_vfp { status = "okay"; };
+&oulu_mt6369_vfp { status = "okay"; };
 &mt6685_mfd { status = "okay"; };
 &mt6685_clkbuf { status = "okay"; };
 
-&i2c5 {
+&oulu_i2c5 {
 	status = "okay";
 	clock-frequency = <1000000>;
 	pinctrl-names = "default";
@@ -138,7 +138,7 @@
 	pinctrl-0 = <&oulu_periph_eint15_pins>;
 };
 
-&i2c9 {
+&oulu_i2c9 {
 	status = "okay";
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
@@ -163,16 +163,16 @@
 	/delete-property/ wakeup-source;
 };
 &usbphy { status = "okay"; };
-&u2port0 { status = "okay"; };
+&oulu_u2port0 { status = "okay"; };
 &usb_host { status = "disabled"; };
 
 &oulu_touch_avdd { status = "okay"; };
-&spi3 {
+&oulu_spi3 {
 	status = "okay";
 	touchscreen@0 { status = "okay"; };
 };
 &{/gpio-keys} { status = "okay"; };
-&keypad { status = "okay"; };
+&oulu_keypad { status = "okay"; };
 
 &mmsys { status = "okay"; };
 &mutex0 { status = "okay"; };
@@ -187,8 +187,8 @@
 &postmask0 { status = "okay"; };
 &dither0 { status = "okay"; };
 &dsc0 { status = "okay"; };
-&mipi_tx_config0 { status = "okay"; };
-&dsi0 {
+&oulu_mipi_tx_config0 { status = "okay"; };
+&oulu_dsi0 {
 	status = "okay";
 	panel@0 {
 		compatible = "tianma,nt37706,vdo,667";
@@ -217,7 +217,7 @@
 
 /* ---------------- Combined fresh-install enables ----------------------- */
 /* Final power-domain gate state matching the live validated DTB. */
-&pmic_adc { status = "disabled"; };
+&oulu_pmic_adc { status = "disabled"; };
 &accdet { status = "disabled"; };
 &spm {
 	power-domain@5 { status = "disabled"; }; /* SSUSB (LK-left-on) */
@@ -230,12 +230,12 @@
 &mt6685_audclk { status = "okay"; };
 &mt6369_codec { status = "okay"; };
 &audiosys { status = "okay"; };
-&afe { status = "okay"; };
-&sound { status = "okay"; };
+&oulu_afe { status = "okay"; };
+&oulu_sound { status = "okay"; };
 &aw882xx_smartpa_rcv { status = "okay"; };
 &aw882xx_smartpa_spk { status = "okay"; };
 &fsa4480 { status = "okay"; };
-&pio {
+&oulu_pio {
 	oulu_periph_i2c6_pins: periph-i2c6-pins {
 		pins-i2c6 {
 			pinmux = <PINMUX_GPIO137__FUNC_SCL6>,
@@ -243,7 +243,7 @@
 		};
 	};
 };
-&i2c6 {
+&oulu_i2c6 {
 	status = "okay";
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
@@ -263,11 +263,11 @@
 };
 
 /* Verified four-camera subsystem with VCMs and SENINF/CAMSV pipeline. */
-&i2c2 { status = "okay"; };
-&i2c3 { status = "okay"; };
-&i2c4 { status = "okay"; };
-&i2c7 { status = "okay"; };
-&i2c8 { status = "okay"; };
+&oulu_i2c2 { status = "okay"; };
+&oulu_i2c3 { status = "okay"; };
+&oulu_i2c4 { status = "okay"; };
+&oulu_i2c7 { status = "okay"; };
+&oulu_i2c8 { status = "okay"; };
 &cam_ext_1v35 { status = "okay"; };
 &cam_iovdd_ldo { status = "okay"; };
 &cam_rm_avdd_ldo { status = "okay"; };
@@ -326,12 +326,12 @@
 
 /* Verified TEE /mobicore and JIIOV fingerprint board control. */
 &mobicore { status = "okay"; };
-&spi1 { status = "okay"; };
+&oulu_spi1 { status = "okay"; };
 &jiiov_tee { status = "okay"; };
 &fingerprint_goodix { status = "disabled"; };
 
 /* Verified AP sensors and NFC. */
-&pio {
+&oulu_pio {
 	oulu_periph_i2c10_pins: periph-i2c10-pins {
 		pins-i2c10 {
 			pinmux = <PINMUX_GPIO145__FUNC_SCL10>,
@@ -345,15 +345,15 @@
 		};
 	};
 };
-&i2c10 {
+&oulu_i2c10 {
 	status = "okay";
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&oulu_periph_i2c10_pins>;
 };
 &sx937x { status = "okay"; };
-&hall_phone_case_detect { status = "okay"; };
-&i2c12 {
+&oulu_hall_phone_case_detect { status = "okay"; };
+&oulu_i2c12 {
 	status = "okay";
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
@@ -458,4 +458,8 @@
 		compatible = "mediatek, soc-dbg-error-flag";
 		status = "disabled";
 	};
+};
+
+/ {
+#include "mt6878-oulu-dtbo-placeholders.dtsi"
 };

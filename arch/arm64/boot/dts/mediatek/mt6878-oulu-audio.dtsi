@@ -17,7 +17,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include "mt6878-pinfunc.h"
 
-&pio {
+&oulu_pio {
 	aud_clk_mosi_off_pins: aud-clk-mosi-off-pins {
 		pins {
 			pinmux = <PINMUX_GPIO164__FUNC_GPIO164>;
@@ -156,7 +156,7 @@
 	};
 };
 
-&afe {
+&oulu_afe {
 	pinctrl-names = "aud_clk_mosi_off", "aud_clk_mosi_on",
 			"aud_dat_mosi_off", "aud_dat_mosi_on",
 			"aud_dat_miso0_off", "aud_dat_miso0_on",
@@ -189,12 +189,12 @@
  * integration fragment mt6878-oulu-audio-pmic.dtsi until that branch merges.
  */
 
-&i2c6 {
+&oulu_i2c6 {
 	aw882xx_smartpa_rcv: aw882xx@34 {
 		compatible = "awinic,aw882xx_smartpa";
 		reg = <0x34>;
 		#sound-dai-cells = <0>;
-		irq-gpio = <&pio 17 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&oulu_pio 17 GPIO_ACTIVE_HIGH>;
 		sound-channel = <0>;	/* primary left: receiver */
 		sound-name-prefix = "rcv";
 		aw-re-min = <4000>;
@@ -207,7 +207,7 @@
 		compatible = "awinic,aw882xx_smartpa";
 		reg = <0x35>;
 		#sound-dai-cells = <0>;
-		irq-gpio = <&pio 10 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&oulu_pio 10 GPIO_ACTIVE_HIGH>;
 		sound-channel = <1>;	/* primary right: loudspeaker */
 		sound-name-prefix = "spk";
 		aw-re-min = <4000>;

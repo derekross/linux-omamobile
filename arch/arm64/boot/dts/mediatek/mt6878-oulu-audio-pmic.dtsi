@@ -15,7 +15,7 @@
 		compatible = "mediatek,mt6369-sound";
 		mediatek,dmic-mode = <0>;
 		mediatek,mic-type = <1 1 1>;
-		io-channels = <&mt6369_adc 0x0c>;
+		io-channels = <&oulu_mt6369_adc 0x0c>;
 		io-channel-names = "pmic_hpofs_cal";
 		nvmem = <&mt6369_efuse>;
 		nvmem-cell-names = "pmic-hp-efuse";
@@ -46,7 +46,7 @@
 		headset-three-key-threshold = <0 80 220 400>;
 		headset-three-key-threshold-CDD = <0 121 192 600>;
 		headset-four-key-threshold = <0 58 121 192 400>;
-		io-channels = <&mt6369_adc 0x09>;
+		io-channels = <&oulu_mt6369_adc 0x09>;
 		io-channel-names = "pmic_accdet";
 		nvmem = <&mt6369_efuse>;
 		nvmem-cell-names = "mt63xx-accdet-efuse";
@@ -55,9 +55,9 @@
 };
 
 / {
-	sound: sound {
+	oulu_sound: sound {
 		compatible = "mediatek,mt6878-mt6369-sound";
-		mediatek,platform = <&afe>;
+		mediatek,platform = <&oulu_afe>;
 		mediatek,audio-codec = <&mt6369_codec>;
 		mediatek,ipm = <1>;
 		mediatek,spk-i2s = <25 24>;

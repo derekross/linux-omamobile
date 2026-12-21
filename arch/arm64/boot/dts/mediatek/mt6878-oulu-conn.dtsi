@@ -149,7 +149,7 @@
 	};
 };
 
-&pio {
+&oulu_pio {
 	conn_pins_default: conn-default-pins {
 		pins-conn {
 			pinmux = <PINMUX_GPIO172__FUNC_CONN_TOP_CLK>,

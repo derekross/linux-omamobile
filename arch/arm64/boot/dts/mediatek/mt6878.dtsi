@@ -206,7 +206,7 @@
 		clock-output-names = "ulposc";
 	};
 
-	thermal_zones: thermal-zones {
+	oulu_thermal_zones: thermal-zones {
 	};
 
 	soc: soc {
@@ -248,7 +248,7 @@
 			#clock-cells = <1>;
 		};
 
-		pio: pinctrl@10005000 {
+		oulu_pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6878-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
 			      <0 0x11d10000 0 0x1000>,
@@ -280,7 +280,7 @@
 				    "eint-c";
 			gpio-controller;
 			#gpio-cells = <2>;
-			gpio-ranges = <&pio 0 0 196>;
+			gpio-ranges = <&oulu_pio 0 0 196>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
 			interrupts = <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -366,7 +366,7 @@
 			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
 			clocks = <&clk13m>;
 		};
-		spmi: spmi@1cc04000 {
+		oulu_spmi: spmi@1cc04000 {
 			compatible = "mediatek,mt6878-spmi";
 			reg = <0 0x1cc04000 0 0x8ff>,
 			      <0 0x1cc01000 0 0x100>;
@@ -374,7 +374,7 @@
 			status = "disabled";
 		};
 
-		spi1: spi@11011000 {
+		oulu_spi1: spi@11011000 {
 			compatible = "mediatek,mt6878-spi-ipm", "mediatek,spi-ipm";
 			reg = <0 0x11011000 0 0x100>;
 			interrupts = <GIC_SPI 460 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -388,7 +388,7 @@
 			status = "disabled";
 		};
 
-		spi3: spi@11013000 {
+		oulu_spi3: spi@11013000 {
 			compatible = "mediatek,mt6878-spi-ipm", "mediatek,spi-ipm";
 			reg = <0 0x11013000 0 0x100>;
 			interrupts = <GIC_SPI 462 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -402,7 +402,7 @@
 			status = "disabled";
 		};
 
-		i2c3: i2c@11e00000 {
+		oulu_i2c3: i2c@11e00000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e00000 0 0x1000>,
 			      <0 0x11300400 0 0x80>;
@@ -416,7 +416,7 @@
 			status = "disabled";
 		};
 
-		i2c5: i2c@11280000 {
+		oulu_i2c5: i2c@11280000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11280000 0 0x1000>,
 			      <0 0x11300580 0 0x80>;
@@ -430,7 +430,7 @@
 			status = "disabled";
 		};
 
-		i2c6: i2c@11e01000 {
+		oulu_i2c6: i2c@11e01000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11e01000 0 0x1000>,
 			      <0 0x11300600 0 0x80>;
@@ -444,7 +444,7 @@
 			status = "disabled";
 		};
 
-		i2c9: i2c@11c24000 {
+		oulu_i2c9: i2c@11c24000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11c24000 0 0x1000>,
 			      <0 0x11300880 0 0x100>;
@@ -458,7 +458,7 @@
 			status = "disabled";
 		};
 
-		i2c10: i2c@11d70000 {
+		oulu_i2c10: i2c@11d70000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11d70000 0 0x1000>,
 			      <0 0x11300980 0 0x80>;
@@ -472,7 +472,7 @@
 			status = "disabled";
 		};
 
-		i2c12: i2c@11d72000 {
+		oulu_i2c12: i2c@11d72000 {
 			compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 			reg = <0 0x11d72000 0 0x1000>,
 			      <0 0x11300a80 0 0x80>;
@@ -486,7 +486,7 @@
 			status = "disabled";
 		};
 
-		keypad: keypad@1c00e000 {
+		oulu_keypad: keypad@1c00e000 {
 			compatible = "mediatek,kp";
 			reg = <0 0x1c00e000 0 0x1000>;
 			interrupts = <GIC_SPI 110 IRQ_TYPE_EDGE_RISING 0>;

@@ -74,7 +74,7 @@
 	status = "disabled";
 };
 
-&thermal_zones {
+&oulu_thermal_zones {
 	cpu-thermal {
 		polling-delay = <1000>;
 		polling-delay-passive = <250>;

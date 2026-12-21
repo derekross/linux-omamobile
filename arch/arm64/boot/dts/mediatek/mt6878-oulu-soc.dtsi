@@ -359,7 +359,7 @@
 		status = "disabled";
 	};
 
-	i2c2: i2c@11c22000 {
+	oulu_i2c2: i2c@11c22000 {
 		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 		reg = <0 0x11c22000 0 0x1000>, <0 0x11300300 0 0x100>;
 		#address-cells = <1>;
@@ -372,7 +372,7 @@
 		status = "disabled";
 	};
 
-	i2c4: i2c@11c23000 {
+	oulu_i2c4: i2c@11c23000 {
 		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 		reg = <0 0x11c23000 0 0x1000>, <0 0x11300480 0 0x100>;
 		#address-cells = <1>;
@@ -385,7 +385,7 @@
 		status = "disabled";
 	};
 
-	i2c7: i2c@11e02000 {
+	oulu_i2c7: i2c@11e02000 {
 		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 		reg = <0 0x11e02000 0 0x1000>, <0 0x11300680 0 0x100>;
 		#address-cells = <1>;
@@ -400,7 +400,7 @@
 		status = "disabled";
 	};
 
-	i2c8: i2c@11e03000 {
+	oulu_i2c8: i2c@11e03000 {
 		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
 		reg = <0 0x11e03000 0 0x1000>, <0 0x11300780 0 0x100>;
 		#address-cells = <1>;
@@ -429,7 +429,7 @@
 	/*
 	 * Audio front-end (audiosys) and its AFE child, from the MT6878
 	 * mainline port (karagos01/linux plinius, GPL-2.0, Jan Benedikt).
-	 * Disabled here; the audio board fragment overrides &afe pin states.
+	 * Disabled here; the audio board fragment overrides &oulu_afe pin states.
 	 * The AFE keeps CLK_IGNORE_UNUSED gates until the AUDIO power domain
 	 * is enabled in a gated overlay.
 	 */
@@ -439,7 +439,7 @@
 		#clock-cells = <1>;
 		status = "disabled";
 
-		afe: audio-controller {
+		oulu_afe: audio-controller {
 			compatible = "mediatek,mt6878-sound";
 			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
 			mediatek,topckgen = <&topckgen>;

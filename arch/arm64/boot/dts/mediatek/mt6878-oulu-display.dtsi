@@ -376,7 +376,7 @@
 		};
 	};
 
-	mipi_tx_config0: dsi-phy@11e50000 {
+	oulu_mipi_tx_config0: dsi-phy@11e50000 {
 		compatible = "mediatek,mt6878-mipi-tx";
 		reg = <0 0x11e50000 0 0x1000>;
 		clocks = <&clk26m>;
@@ -386,15 +386,15 @@
 		status = "disabled";
 	};
 
-	dsi0: dsi@1401a000 {
+	oulu_dsi0: dsi@1401a000 {
 		compatible = "mediatek,mt6878-dsi";
 		reg = <0 0x1401a000 0 0x1000>;
 		interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&mmsys CLK_MM_DISP_DSI0>,
 			 <&mmsys CLK_MM_DSI0>,
-			 <&mipi_tx_config0>;
+			 <&oulu_mipi_tx_config0>;
 		clock-names = "engine", "digital", "hs";
-		phys = <&mipi_tx_config0>;
+		phys = <&oulu_mipi_tx_config0>;
 		phy-names = "dphy";
 		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
 		#address-cells = <1>;
@@ -407,7 +407,7 @@
 			vio-supply = <&panel_vio>;
 			dvdd-supply = <&panel_dvdd>;
 			vci-supply = <&panel_vci>;
-			reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&oulu_pio 90 GPIO_ACTIVE_HIGH>;
 			panel-version = <3>;
 			data-rate-mbps = <898>;
 
@@ -443,7 +443,7 @@
  * Fixed regulators must be children of the root node (a populated platform
  * bus), not of the pinctrl node: of_platform_bus_create() only recurses into
  * children of nodes matching of_default_bus_match_table, so regulator-fixed
- * nodes under &pio never become platform devices and devm_regulator_get()
+ * nodes under &oulu_pio never become platform devices and devm_regulator_get()
  * for the panel supplies defers forever. GPIOs 188/28/185 are requested by
  * regulator-fixed via gpiolib (pinctrl switches them to GPIO mode).
  */
@@ -451,7 +451,7 @@
 	panel_vio: regulator-panel-vio {
 		compatible = "regulator-fixed";
 		regulator-name = "panel-vio";
-		gpio = <&pio 188 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 188 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -459,7 +459,7 @@
 	panel_dvdd: regulator-panel-dvdd {
 		compatible = "regulator-fixed";
 		regulator-name = "panel-dvdd";
-		gpio = <&pio 28 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 28 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};
@@ -467,7 +467,7 @@
 	panel_vci: regulator-panel-vci {
 		compatible = "regulator-fixed";
 		regulator-name = "panel-vci";
-		gpio = <&pio 185 GPIO_ACTIVE_HIGH>;
+		gpio = <&oulu_pio 185 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		status = "disabled";
 	};

@@ -22,7 +22,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include "mt6878-pinfunc.h"
 
-&pio {
+&oulu_pio {
 	/* Reset GPIO muxed to GPIO function; level is driven by gpiolib. */
 	fingerfp_rst_pin: fingerfp-rst-pin {
 		pins-cmd-dat {
@@ -81,7 +81,7 @@
  * SPI1 itself is described by the SoC DTSI; this fragment only adds the
  * fingerprint children, disabled by default.
  */
-&spi1 {
+&oulu_spi1 {
 	#address-cells = <1>;
 	#size-cells = <0>;
 
@@ -90,10 +90,10 @@
 		reg = <1>;
 		spi-max-frequency = <8000000>;
 		netlink-event = <30>;
-		interrupt-parent = <&pio>;
+		interrupt-parent = <&oulu_pio>;
 		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
-		reset-gpios = <&pio 155 GPIO_ACTIVE_LOW>;
-		vdd-supply = <&mt6369_vfp>;
+		reset-gpios = <&oulu_pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oulu_mt6369_vfp>;
 		pinctrl-names = "anc_reset_low", "anc_reset_high",
 				"anc_irq_default";
 		pinctrl-0 = <&jiiov_fp_reset_output_low>;
@@ -123,10 +123,10 @@
 	fingerprint_goodix: fingerprint-goodix {
 		compatible = "goodix,goodix-fp";
 		netlink-event = <30>;
-		interrupt-parent = <&pio>;
+		interrupt-parent = <&oulu_pio>;
 		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
-		reset-gpios = <&pio 155 GPIO_ACTIVE_LOW>;
-		vdd-supply = <&mt6369_vfp>;
+		reset-gpios = <&oulu_pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oulu_mt6369_vfp>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&fingerfp_rst_pin>,
 			    <&fingerfp_irq_active>,

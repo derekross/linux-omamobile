@@ -54,7 +54,7 @@
 		regulator-always-on;
 	};
 
-	mt6369_vio28: regulator-mt6369-vio28 {
+	oulu_mt6369_vio28: regulator-mt6369-vio28 {
 		compatible = "regulator-fixed";
 		status = "disabled";
 		regulator-name = "mt6369_vio28";
@@ -73,9 +73,9 @@
 	};
 };
 
-&spmi {
+&oulu_spmi {
 	status = "disabled";
-	interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+	interrupts-extended = <&oulu_pio 212 IRQ_TYPE_LEVEL_HIGH>;
 	interrupt-names = "rcs";
 	interrupt-controller;
 	#interrupt-cells = <3>;
@@ -92,7 +92,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		pmic_adc: adc@1000 {
+		oulu_pmic_adc: adc@1000 {
 			compatible = "mediatek,mt6363-auxadc";
 			reg = <0x1000>;
 			#io-channel-cells = <1>;
@@ -309,7 +309,7 @@
 				regulator-allow-set-load;
 				regulator-always-on;
 			};
-			mt6363_vio18: vio18 {
+			oulu_mt6363_vio18: vio18 {
 				regulator-name = "mt6363_vio18";
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <2100000>;
@@ -421,7 +421,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		mt6369_adc: adc@1000 {
+		oulu_mt6369_adc: adc@1000 {
 			compatible = "mediatek,mt6368-auxadc";
 			reg = <0x1000>;
 			#io-channel-cells = <1>;
@@ -466,14 +466,14 @@
 			};
 
 			/* Touch IOVDD: keep the bootloader voltage range */
-			mt6369_vtp: vtp {
+			oulu_mt6369_vtp: vtp {
 				regulator-name = "mt6369_vtp";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <3500000>;
 			};
 
 			/* Fingerprint sensor LDO, 3.3 V in stock */
-			mt6369_vfp: vfp {
+			oulu_mt6369_vfp: vfp {
 				regulator-name = "mt6369_vfp";
 				regulator-min-microvolt = <3300000>;
 				regulator-max-microvolt = <3300000>;

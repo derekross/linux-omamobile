@@ -27,20 +27,20 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/mfd/mt6375.h>
 
-&i2c5 {
+&oulu_i2c5 {
 	status = "disabled";
 
 	mt6375: pmic@34 {
 		compatible = "mediatek,mt6375";
 		reg = <0x34>;
-		interrupt-parent = <&pio>;
+		interrupt-parent = <&oulu_pio>;
 		interrupts = <15 IRQ_TYPE_LEVEL_LOW>;
 		interrupt-controller;
 		#interrupt-cells = <1>;
 		wakeup-source;
 		status = "disabled";
 
-		mt6375_adc: adc {
+		oulu_mt6375_adc: adc {
 			compatible = "mediatek,mt6375-adc";
 			#io-channel-cells = <1>;
 		};
@@ -52,8 +52,8 @@
 				     <MT6375_FL_BC12_DN>;
 			interrupt-names = "attach", "detach", "bc12_done";
 			monitored-battery = <&battery>;
-			io-channels = <&mt6375_adc MT6375_ADC_CHGVIN>,
-				      <&mt6375_adc MT6375_ADC_IBUS>;
+			io-channels = <&oulu_mt6375_adc MT6375_ADC_CHGVIN>,
+				      <&oulu_mt6375_adc MT6375_ADC_IBUS>;
 			io-channel-names = "vbus", "ibus";
 
 			mt6375_otg_vbus: usb-otg-vbus-regulator {
@@ -74,7 +74,7 @@
 		gauge {
 			compatible = "mediatek,mt6375-gauge";
 			status = "disabled";
-			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
+			io-channels = <&oulu_mt6375_adc MT6375_ADC_VBAT>;
 			io-channel-names = "vbat";
 			monitored-battery = <&battery>;
 		};
@@ -102,7 +102,7 @@
 	};
 };
 
-&i2c9 {
+&oulu_i2c9 {
 	status = "disabled";
 
 	/*
@@ -121,9 +121,9 @@
 		compatible = "HXZY,nfg1000";
 		reg = <0x55>;
 		status = "disabled";
-		io-channels = <&mt6375_adc MT6375_ADC_BATON>,
-			      <&mt6375_adc MT6375_ADC_VREF>,
-			      <&mt6375_adc MT6375_ADC_VBAT>;
+		io-channels = <&oulu_mt6375_adc MT6375_ADC_BATON>,
+			      <&oulu_mt6375_adc MT6375_ADC_VREF>,
+			      <&oulu_mt6375_adc MT6375_ADC_VBAT>;
 		io-channel-names = "bat_temp", "vref", "vbat";
 		monitored-battery = <&battery>;
 		pullup-uv = <1840000>;
@@ -235,7 +235,7 @@
 	};
 };
 
-&thermal_zones {
+&oulu_thermal_zones {
 	battery-thermal {
 		status = "disabled";
 		polling-delay = <5000>;

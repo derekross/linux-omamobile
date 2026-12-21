@@ -176,7 +176,8 @@ MODULE_PARM_DESC(stage,
 
 static unsigned int max_refresh = 120;
 module_param(max_refresh, uint, 0444);
-MODULE_PARM_DESC(max_refresh, "Highest refresh rate to offer, 60 or 120 (default)");
+MODULE_PARM_DESC(max_refresh,
+		 "Highest refresh rate to offer: 60, or the panel's own top rate (default)");
 
 static unsigned int screen_off;
 module_param(screen_off, uint, 0644);
@@ -214,23 +215,27 @@ static const struct drm_display_mode gs_decon_modes[] = {
 
 /*
  * The Pixel 7's S6E3FC3 P10 at 1080x2400, as in Google's panel driver. The
- * bootloader starts it at 60 Hz; its 90 Hz mode is not offered yet.
+ * bootloader starts it at 60 Hz. DECON only needs the active size and the
+ * totals, so 90 Hz reuses the 60 Hz porches.
  */
+#define PANTHER_DECON_MODE(hz) {					\
+	.clock = (1080 + 32 + 12 + 26) * (2400 + 12 + 4 + 26) * (hz) / 1000, \
+	.hdisplay = 1080,						\
+	.hsync_start = 1080 + 32,					\
+	.hsync_end = 1080 + 32 + 12,					\
+	.htotal = 1080 + 32 + 12 + 26,					\
+	.vdisplay = 2400,						\
+	.vsync_start = 2400 + 12,					\
+	.vsync_end = 2400 + 12 + 4,					\
+	.vtotal = 2400 + 12 + 4 + 26,					\
+	.width_mm = 66,							\
+	.height_mm = 146,						\
+	.type = DRM_MODE_TYPE_DRIVER,					\
+}
+
 static const struct drm_display_mode panther_decon_modes[] = {
-	{
-		.clock = (1080 + 32 + 12 + 26) * (2400 + 12 + 4 + 26) * 60 / 1000,
-		.hdisplay = 1080,
-		.hsync_start = 1080 + 32,
-		.hsync_end = 1080 + 32 + 12,
-		.htotal = 1080 + 32 + 12 + 26,
-		.vdisplay = 2400,
-		.vsync_start = 2400 + 12,
-		.vsync_end = 2400 + 12 + 4,
-		.vtotal = 2400 + 12 + 4 + 26,
-		.width_mm = 66,
-		.height_mm = 146,
-		.type = DRM_MODE_TYPE_DRIVER,
-	},
+	PANTHER_DECON_MODE(60),
+	PANTHER_DECON_MODE(90),
 };
 
 /*
@@ -1443,8 +1448,8 @@ static void gs_decon_put_dsim(void *data)
 static int gs_decon_get_dsim(struct gs_decon *dc)
 {
 	struct device_node *np;
-	unsigned int hz;
-	int ret;
+	unsigned int hz, top;
+	int ret, i;
 
 	np = of_graph_get_remote_node(dc->dev->of_node, 0, 0);
 	if (!np) {
@@ -1473,11 +1478,24 @@ static int gs_decon_get_dsim(struct gs_decon *dc)
 	}
 	dc->hz = hz;
 
-	if (max_refresh >= 120 && (dc->mif || dc->soc->floors_optional) &&
-	    gs_dsim_can_set_refresh_rate(dc->dsim, 120))
-		dc->max_hz = 120;
-	else if (max_refresh >= 120)
-		dev_info(dc->dev, "120 Hz needs the mif clock, gs_dsim_cmd.allow_tx and the panel\n");
+	/*
+	 * The highest rate this panel's table offers: 120 Hz on the ones
+	 * that have it, 90 Hz on the Pixel 7's S6E3FC3.
+	 */
+	top = 0;
+	for (i = 0; i < dc->num_modes; i++) {
+		unsigned int h = drm_mode_vrefresh(&dc->modes[i]);
+
+		if (h > top)
+			top = h;
+	}
+	if (top > GS_DECON_BOOT_HZ && max_refresh >= top &&
+	    (dc->mif || dc->soc->floors_optional) &&
+	    gs_dsim_can_set_refresh_rate(dc->dsim, top))
+		dc->max_hz = top;
+	else if (top > GS_DECON_BOOT_HZ && max_refresh >= top)
+		dev_info(dc->dev, "%u Hz needs the mif clock, gs_dsim_cmd.allow_tx and the panel\n",
+			 top);
 	if (dc->hz > dc->max_hz)
 		dc->max_hz = dc->hz;
 	/* a kexec from a kernel that left 120 Hz */

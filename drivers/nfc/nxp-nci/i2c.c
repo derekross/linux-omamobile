@@ -35,12 +35,22 @@
 #define NXP_NCI_I2C_ST54L_BOOT_STEP_MS	100
 #define NXP_NCI_I2C_ST54L_BOOT_TRIES	15
 
+/*
+ * Time for a reference clock to settle on its pad before EN rises: after
+ * some seconds off, the Pixel 9 Pro XL's ST54L misses its boot when EN
+ * rises right after the PMU's clock pad is enabled.
+ */
+#define NXP_NCI_I2C_CLK_SETTLE_MS	20
+
 struct nxp_nci_i2c_phy {
 	struct i2c_client *i2c_dev;
 	struct nci_dev *ndev;
 
 	struct gpio_desc *gpiod_en;
 	struct gpio_desc *gpiod_fw;
+
+	struct clk *clk;
+	bool clk_on;
 
 	bool st54l;
 
@@ -54,13 +64,33 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
 				    enum nxp_nci_mode mode)
 {
 	struct nxp_nci_i2c_phy *phy = (struct nxp_nci_i2c_phy *) phy_id;
+	int r;
+
+	/*
+	 * The reference clock runs only while the controller is out of
+	 * reset: on before EN rises (the ST54L boots only on an EN edge with
+	 * its clock running), off once EN is low.
+	 */
+	if (mode != NXP_NCI_MODE_COLD && !phy->clk_on) {
+		r = clk_prepare_enable(phy->clk);
+		if (r)
+			return r;
+		phy->clk_on = true;
+		if (phy->clk)
+			msleep(NXP_NCI_I2C_CLK_SETTLE_MS);
+	}
 
 	gpiod_set_value_cansleep(phy->gpiod_fw, (mode == NXP_NCI_MODE_FW) ? 1 : 0);
 	gpiod_set_value_cansleep(phy->gpiod_en, (mode != NXP_NCI_MODE_COLD) ? 1 : 0);
 	usleep_range(10000, 15000);
 
-	if (mode == NXP_NCI_MODE_COLD)
+	if (mode == NXP_NCI_MODE_COLD) {
 		phy->hard_fault = 0;
+		if (phy->clk_on) {
+			clk_disable_unprepare(phy->clk);
+			phy->clk_on = false;
+		}
+	}
 
 	return 0;
 }
@@ -293,7 +323,6 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct nxp_nci_i2c_phy *phy;
 	unsigned long irqflags;
-	struct clk *clk;
 	int r;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
@@ -326,10 +355,14 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 		return PTR_ERR(phy->gpiod_fw);
 	}
 
-	/* a reference clock (or its pad's enable) the controller asks for */
-	clk = devm_clk_get_optional_enabled(dev, NULL);
-	if (IS_ERR(clk))
-		return dev_err_probe(dev, PTR_ERR(clk), "Failed to get the clock\n");
+	/*
+	 * A reference clock (or its pad's enable) the controller asks for,
+	 * run by set_mode() while the controller is powered.
+	 */
+	phy->clk = devm_clk_get_optional(dev, NULL);
+	if (IS_ERR(phy->clk))
+		return dev_err_probe(dev, PTR_ERR(phy->clk),
+				     "Failed to get the clock\n");
 
 	r = nxp_nci_probe(phy, &client->dev, &i2c_phy_ops,
 			  NXP_NCI_I2C_MAX_PAYLOAD, &phy->ndev);

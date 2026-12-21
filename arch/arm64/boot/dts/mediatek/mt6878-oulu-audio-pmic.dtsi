@@ -17,8 +17,6 @@
 		mediatek,mic-type = <1 1 1>;
 		io-channels = <&oulu_mt6369_adc 0x0c>;
 		io-channel-names = "pmic_hpofs_cal";
-		nvmem = <&mt6369_efuse>;
-		nvmem-cell-names = "pmic-hp-efuse";
 		reg-vant18-supply = <&mt6369_vant18>;
 		mediatek,bypass-vant18 = <1>;
 	};
@@ -48,8 +46,6 @@
 		headset-four-key-threshold = <0 58 121 192 400>;
 		io-channels = <&oulu_mt6369_adc 0x09>;
 		io-channel-names = "pmic_accdet";
-		nvmem = <&mt6369_efuse>;
-		nvmem-cell-names = "mt63xx-accdet-efuse";
 		status = "disabled";
 	};
 };

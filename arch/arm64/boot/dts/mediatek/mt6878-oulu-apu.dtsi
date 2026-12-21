@@ -121,67 +121,67 @@
 
 		apu-ctrl {
 			compatible = "mediatek,apu-ctrl-rpmsg";
-			mtk,rpmsg-name = "apu-ctrl-rpmsg";
+			mediatek,rpmsg-name = "apu-ctrl-rpmsg";
 		};
 		apu-top-rpmsg {
 			compatible = "mediatek,aputop-rpmsg";
-			mtk,rpmsg-name = "apu_top_3_rpmsg";
+			mediatek,rpmsg-name = "apu_top_3_rpmsg";
 		};
 		apu-mdw-rpmsg {
 			compatible = "mediatek,apu-mdw-rpmsg";
-			mtk,rpmsg-name = "apu-mdw-rpmsg";
+			mediatek,rpmsg-name = "apu-mdw-rpmsg";
 		};
 		apu-apummu-rpmsg {
 			compatible = "mediatek,apu-apummu-rpmsg";
-			mtk,rpmsg-name = "apu-apummu-rpmsg";
+			mediatek,rpmsg-name = "apu-apummu-rpmsg";
 		};
 		apu-edma-rpmsg {
 			compatible = "mediatek,apu-edma-rpmsg";
-			mtk,rpmsg-name = "apu-edma-rpmsg";
+			mediatek,rpmsg-name = "apu-edma-rpmsg";
 		};
 		apu-mnoc-rpmsg {
 			compatible = "mediatek,apu-mnoc-rpmsg";
-			mtk,rpmsg-name = "apu-mnoc-rpmsg";
+			mediatek,rpmsg-name = "apu-mnoc-rpmsg";
 		};
 		mdla-tx-rpmsg {
 			compatible = "mediatek,mdla-tx-rpmsg";
-			mtk,rpmsg-name = "mdla-tx-rpmsg";
+			mediatek,rpmsg-name = "mdla-tx-rpmsg";
 		};
 		mdla-rx-rpmsg {
 			compatible = "mediatek,mdla-rx-rpmsg";
-			mtk,rpmsg-name = "mdla-rx-rpmsg";
+			mediatek,rpmsg-name = "mdla-rx-rpmsg";
 		};
 		mvpu-tx-rpmsg {
 			compatible = "mediatek,mvpu-tx-rpmsg";
-			mtk,rpmsg-name = "mvpu-tx-rpmsg";
+			mediatek,rpmsg-name = "mvpu-tx-rpmsg";
 		};
 		mvpu-rx-rpmsg {
 			compatible = "mediatek,mvpu-rx-rpmsg";
-			mtk,rpmsg-name = "mvpu-rx-rpmsg";
+			mediatek,rpmsg-name = "mvpu-rx-rpmsg";
 		};
 		aps-tx-rpmsg {
 			compatible = "mediatek,aps-tx-rpmsg";
-			mtk,rpmsg-name = "aps-tx-rpmsg";
+			mediatek,rpmsg-name = "aps-tx-rpmsg";
 		};
 		aps-rx-rpmsg {
 			compatible = "mediatek,aps-rx-rpmsg";
-			mtk,rpmsg-name = "aps-rx-rpmsg";
+			mediatek,rpmsg-name = "aps-rx-rpmsg";
 		};
 		sapu-lock-rpmsg {
 			compatible = "mediatek,apu-lock-rv-rpmsg";
-			mtk,rpmsg-name = "apu-lock-rv-rpmsg";
+			mediatek,rpmsg-name = "apu-lock-rv-rpmsg";
 		};
 		apu-scp-mdw-rpmsg {
 			compatible = "mediatek,apu-scp-mdw-rpmsg";
-			mtk,rpmsg-name = "apu-scp-mdw-rpmsg";
+			mediatek,rpmsg-name = "apu-scp-mdw-rpmsg";
 		};
 		apu-scp-np-recover-rpmsg {
 			compatible = "mediatek,apu-scp-np-recover-rpmsg";
-			mtk,rpmsg-name = "apu-scp-np-recover-rpmsg";
+			mediatek,rpmsg-name = "apu-scp-np-recover-rpmsg";
 		};
 		apu-ipi-ut-rpmsg {
 			compatible = "mediatek,apu-ipi-ut-rpmsg";
-			mtk,rpmsg-name = "apu-ipi-ut-rpmsg";
+			mediatek,rpmsg-name = "apu-ipi-ut-rpmsg";
 		};
 	};
 };

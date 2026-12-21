@@ -70,6 +70,8 @@
 		compatible = "mediatek,mt6878-apu-iommu";
 		reg = <0 0x19010000 0 0x5000>;
 		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>;
+		/* Stock APU table id; GZ hyp_mmu type2 discovers it via alias. */
+		table_id = <1>;
 		#iommu-cells = <1>;
 		status = "okay";
 	};

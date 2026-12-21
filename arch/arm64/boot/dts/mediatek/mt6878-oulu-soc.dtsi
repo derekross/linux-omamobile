@@ -264,6 +264,7 @@
 		clocks = <&clk26m>;
 		clock-names = "bclk";
 		mediatek,larbs = <&smi_larb_gce>;
+		table_id = <0>;
 		#iommu-cells = <1>;
 		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
 		status = "disabled";

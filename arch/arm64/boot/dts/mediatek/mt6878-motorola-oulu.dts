@@ -35,6 +35,14 @@
 
 	aliases {
 		serial0 = &uart0;
+		/*
+		 * GZ/MTEE hyp_mmu type2 (mtk_iommu_fdt_scan) discovers M4U
+		 * instances through /aliases/mtksmmuN and each node's
+		 * table_id/reg. Without these, tab 1 (APU) is unknown to GZ
+		 * and neither its PT_BASE trap nor hyp mirror is set up.
+		 */
+		mtksmmu0 = &disp_iommu;
+		mtksmmu1 = &apu_iommu;
 	};
 
 	chosen {

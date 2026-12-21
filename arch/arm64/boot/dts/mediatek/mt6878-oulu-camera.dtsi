@@ -407,9 +407,10 @@
 		dvdd-supply = <&cam_rm_dvdd_ldo>;
 		afvdd-supply = <&cam_rm_afdd_ldo>;
 		firmware-name = "omamobile/camera/imx896-main.bin";
-		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		lens-focus = <&camera_af_main>;
+		/* Android back orientation 90 -> libcamera Rotation 270 (live upright) */
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 		status = "disabled";
 
 		port {
@@ -420,6 +421,15 @@
 				remote-endpoint = <&seninf_csi_port_1_in>;
 			};
 		};
+	};
+
+	/* Main AF VCM: AK7377 at live-verified 7-bit 0x0c (10-bit split-position DAC) */
+	camera_af_main: camera-af-main@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+		vdd-supply = <&cam_rm_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
 	};
 };
 
@@ -442,9 +452,10 @@
 		dvdd-supply = <&cam_f_dvdd_ldo>;
 		avdd-supply = <&cam_f_avdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
-		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: front, 270 degrees */
+		lens-focus = <&camera_af_front>;
+		/* Android front orientation 270 -> libcamera Rotation 90 */
 		orientation = <0>;
-		rotation = <270>;
+		rotation = <90>;
 		status = "disabled";
 
 		port {
@@ -455,6 +466,15 @@
 				remote-endpoint = <&seninf_csi_port_0_in>;
 			};
 		};
+	};
+
+	/* Front AF VCM: GT9764 at 7-bit 0x0c */
+	camera_af_front: camera-af-front@c {
+		compatible = "giantec,gt9764";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ft_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
 	};
 };
 
@@ -477,7 +497,8 @@
 		avdd-supply = <&cam_rw_avdd_ldo>;
 		dvdd-supply = <&cam_rw_dvdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
-		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		lens-focus = <&camera_af_uw>;
+		/* Android back orientation 90; live-verified libcamera Rotation 90 (was 270, upside down) */
 		orientation = <1>;
 		rotation = <90>;
 		status = "disabled";
@@ -490,6 +511,15 @@
 				remote-endpoint = <&seninf_csi_port_3_in>;
 			};
 		};
+	};
+
+	/* Rear ultra-wide AF VCM: DW9800W at live-verified 7-bit 0x0c */
+	camera_af_uw: camera-af-wide@c {
+		compatible = "dongwoon,dw9800w";
+		reg = <0x0c>;
+		vdd-supply = <&cam_rw_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
 	};
 };
 
@@ -513,9 +543,9 @@
 		dvdd-supply = <&cam_rt_dvdd_ldo>;
 		dovdd-supply = <&cam_iovdd_ldo>;
 		lens-focus = <&camera_ois_tele>;
-		/* Stock Android MTK_SENSOR_INFO_ORIENTATION: back, 90 degrees */
+		/* Android back orientation 90 -> libcamera Rotation 270 */
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 		status = "disabled";
 
 		port {
@@ -529,9 +559,12 @@
 	};
 
 	/*
-	 * Tele OIS + AF: Dongwoon DW9784. The driver boots the controller's
-	 * factory-flashed DSP firmware and exposes the 12-bit AF target; it
-	 * does not upload firmware-name to MTP flash.
+	 * Tele OIS + AF: Dongwoon DW9784 at 0x2a. The driver boots the
+	 * controller's factory-flashed DSP firmware and exposes the 12-bit AF
+	 * target; it does not upload firmware-name to MTP flash.  Stock also has
+	 * a main3_vcm@0a placeholder node: that driver is a DW9784 wrapper whose
+	 * runtime ioctl overrides client->addr to 0x54>>1 = 0x2a, so DW9784 @2a
+	 * is the actual tele focus device and is used as sensor4 lens-focus.
 	 */
 	camera_ois_tele: camera-ois-tele@2a {
 		compatible = "mediatek,mot-tele-dw9784";

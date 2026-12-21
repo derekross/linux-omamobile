@@ -111,7 +111,7 @@ static void mtk_apu_mbox_read_hdr(struct mtk_apu_dev *apu,
 
 static void mtk_apu_mbox_inbox_init(struct mtk_apu_dev *apu)
 {
-	writel(~BIT(APU_MBOX_HDR_SLOTS - 1), _INBOX_IRQ_MASK(apu));
+	writel(~(u32)BIT(APU_MBOX_HDR_SLOTS - 1), _INBOX_IRQ_MASK(apu));
 }
 
 void mtk_apu_mbox_hw_init(struct mtk_apu_dev *apu)

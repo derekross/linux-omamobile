@@ -147,8 +147,8 @@
 		avdd-supply = <&oulu_touch_avdd>;
 		vddio-supply = <&mt6369_vtp>;
 		spi-max-frequency = <15000000>;
-		touchscreen-size-x = <1220>;
-		touchscreen-size-y = <2712>;
+		touchscreen-size-x = <19520>;
+		touchscreen-size-y = <43392>;
 		motorola,panel-names = "tianma_nt37706", "csot_nt37706";
 		pinctrl-names = "default";
 		pinctrl-0 = <&oulu_touch_int_pins &oulu_touch_reset_pins

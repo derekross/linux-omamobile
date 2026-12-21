@@ -21,6 +21,11 @@
 #define	BRCMF_BSS_INFO_VERSION	109 /* curr ver of brcmf_bss_info_le struct */
 /* v114 (the BCM4398's firmware): v109 with EHT fields appended */
 #define	BRCMF_BSS_INFO_VERSION_114	114
+/* v115 (v114 plus the AP MLD address) and v116 (a reserved byte now the 6 GHz
+ * regulatory info), as in the BCM4390's bcmdhd: the same v109 prefix
+ */
+#define	BRCMF_BSS_INFO_VERSION_115	115
+#define	BRCMF_BSS_INFO_VERSION_116	116
 #define BRCMF_BSS_RSSI_ON_CHANNEL	0x0004
 
 #define BRCMF_STA_BRCM			0x00000001	/* Running a Broadcom driver */

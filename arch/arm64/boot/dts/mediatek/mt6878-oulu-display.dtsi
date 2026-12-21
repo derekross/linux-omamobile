@@ -24,6 +24,13 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 
+/ {
+	aliases {
+		ccorr0 = &ccorr0;
+		ccorr1 = &ccorr1;
+	};
+};
+
 &soc {
 	mmsys: syscon@14000000 {
 		compatible = "mediatek,mt6878-mmsys0", "syscon";
@@ -75,6 +82,62 @@
 			port@1 {
 				reg = <1>;
 				ovl0_2l_out: endpoint {
+					remote-endpoint = <&rsz0_in>;
+				};
+			};
+		};
+	};
+
+	rsz0: rsz@14008000 {
+		compatible = "mediatek,mt6878-disp-rsz";
+		reg = <0 0x14008000 0 0x1000>;
+		interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_RSZ0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				rsz0_in: endpoint {
+					remote-endpoint = <&ovl0_2l_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				rsz0_out: endpoint {
+					remote-endpoint = <&tdshp0_in>;
+				};
+			};
+		};
+	};
+
+	tdshp0: tdshp@14009000 {
+		compatible = "mediatek,mt6878-disp-tdshp";
+		reg = <0 0x14009000 0 0x1000>;
+		interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_TDSHP0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				tdshp0_in: endpoint {
+					remote-endpoint = <&rsz0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				tdshp0_out: endpoint {
 					remote-endpoint = <&color0_in>;
 				};
 			};
@@ -97,7 +160,7 @@
 			port@0 {
 				reg = <0>;
 				color0_in: endpoint {
-					remote-endpoint = <&ovl0_2l_out>;
+					remote-endpoint = <&tdshp0_out>;
 				};
 			};
 
@@ -133,6 +196,35 @@
 			port@1 {
 				reg = <1>;
 				ccorr0_out: endpoint {
+					remote-endpoint = <&ccorr1_in>;
+				};
+			};
+		};
+	};
+
+	ccorr1: ccorr@1400d000 {
+		compatible = "mediatek,mt6878-disp-ccorr",
+			     "mediatek,mt8192-disp-ccorr";
+		reg = <0 0x1400d000 0 0x1000>;
+		interrupts = <GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_CCORR1>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				ccorr1_in: endpoint {
+					remote-endpoint = <&ccorr0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				ccorr1_out: endpoint {
 					remote-endpoint = <&aal0_in>;
 				};
 			};
@@ -155,7 +247,7 @@
 			port@0 {
 				reg = <0>;
 				aal0_in: endpoint {
-					remote-endpoint = <&ccorr0_out>;
+					remote-endpoint = <&ccorr1_out>;
 				};
 			};
 

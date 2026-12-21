@@ -577,10 +577,10 @@ static const u8 mt8192_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 };
 
 /*
- * MT6878 main path passes through RSZ0 -> TDSHP0 after COLOR0 and CCORR1
- * after CCORR. They are left in their bootloader pass-through state and are
- * not DDP components in this port, but they must be mutex members or their
- * SOF never runs and the OVL underflows.
+ * MT6878 main path passes through RSZ0 -> TDSHP0 before COLOR0 and CCORR1
+ * after CCORR. They are DDP components when the extended DT graph is used;
+ * the extra MOD bits below also cover the legacy graph where only COLOR0 and
+ * CCORR are path members.
  */
 #define MT6878_MUTEX_MOD_DISP_RSZ0	6
 #define MT6878_MUTEX_MOD_DISP_TDSHP0	7
@@ -590,8 +590,11 @@ static const u8 mt6878_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_OVL_2L0] = 0,
 	[DDP_COMPONENT_OVL_2L1] = 1,
 	[DDP_COMPONENT_OVL_2L2] = 2,
+	[DDP_COMPONENT_RSZ0] = MT6878_MUTEX_MOD_DISP_RSZ0,
+	[DDP_COMPONENT_TDSHP0] = MT6878_MUTEX_MOD_DISP_TDSHP0,
 	[DDP_COMPONENT_COLOR0] = 9,
 	[DDP_COMPONENT_CCORR] = 10,
+	[DDP_COMPONENT_CCORR1] = MT6878_MUTEX_MOD_DISP_CCORR1,
 	[DDP_COMPONENT_AAL0] = 12,
 	[DDP_COMPONENT_GAMMA] = 13,
 	[DDP_COMPONENT_POSTMASK0] = 14,
@@ -923,7 +926,24 @@ int mtk_mutex_prepare(struct mtk_mutex *mutex)
 {
 	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
 						 mutex[mutex->id]);
-	return clk_prepare_enable(mtx->clk);
+	int ret;
+
+	ret = clk_prepare_enable(mtx->clk);
+	if (ret)
+		return ret;
+
+	/*
+	 * The bootloader leaves stale component bits in the mutex MOD
+	 * registers. A MediaTek display mutex synchronises every component
+	 * listed in MOD, so a phantom component that is not clocked stalls
+	 * the frame forever. Start from a clean slate before the pipeline
+	 * adds its own components.
+	 */
+	writel_relaxed(0, mtx->regs + DISP_REG_MUTEX_MOD(mtx, 0, mutex->id));
+	writel_relaxed(0, mtx->regs +
+		       mtx->data->mutex_mod1_reg + 0x20 * mutex->id);
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_prepare);
 

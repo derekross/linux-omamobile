@@ -262,6 +262,8 @@ struct mtk_dsi {
 	u32 irq_data;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
+	void (*frame_done_cb)(void *data);
+	void *frame_done_cb_data;
 };
 
 static inline struct mtk_dsi *bridge_to_dsi(struct drm_bridge *b)
@@ -896,6 +898,10 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
 		mtk_dsi_irq_data_set(dsi, status);
 		wake_up(&dsi->irq_wait_queue);
+
+		if (dsi->enabled && (status & VM_DONE_INT_FLAG) &&
+		    dsi->frame_done_cb)
+			dsi->frame_done_cb(dsi->frame_done_cb_data);
 	}
 
 	return IRQ_HANDLED;
@@ -1188,6 +1194,16 @@ const struct drm_dsc_config *mtk_dsi_ddp_get_dsc(struct device *dev)
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
 	return dsi->dsc;
+}
+
+void mtk_dsi_register_frame_done_cb(struct device *dev,
+				    void (*frame_done_cb)(void *data),
+				    void *frame_done_cb_data)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	dsi->frame_done_cb_data = frame_done_cb_data;
+	dsi->frame_done_cb = frame_done_cb;
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)

@@ -146,6 +146,9 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
 
 		comp = mtk_crtc->ddp_comp[i];
 		mtk_ddp_comp_unregister_vblank_cb(comp);
+		if (comp->id >= DDP_COMPONENT_DSI0 &&
+		    comp->id <= DDP_COMPONENT_DSI3)
+			mtk_ddp_comp_register_frame_done_cb(comp, NULL, NULL);
 	}
 
 	drm_crtc_cleanup(crtc);
@@ -1186,6 +1189,28 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 
 		/* increase ddp_comp_nr at the end of mtk_crtc_create */
 		mtk_crtc->ddp_comp_nr++;
+	}
+
+	{
+		struct mtk_ddp_comp *dsc_comp = NULL;
+		struct mtk_ddp_comp *dsi_comp = NULL;
+
+		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+			struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+
+			if (comp->id == DDP_COMPONENT_DSC0 ||
+			    comp->id == DDP_COMPONENT_DSC1)
+				dsc_comp = comp;
+			else if (comp->id >= DDP_COMPONENT_DSI0 &&
+				 comp->id <= DDP_COMPONENT_DSI3)
+				dsi_comp = comp;
+		}
+
+		if (dsc_comp && dsi_comp && dsc_comp->funcs &&
+		    dsc_comp->funcs->reset_eof)
+			mtk_ddp_comp_register_frame_done_cb(dsi_comp,
+							     mtk_ddp_comp_frame_done,
+							     dsc_comp);
 	}
 
 	return 0;

@@ -34,6 +34,7 @@
 
 struct mtk_disp_aal_data {
 	bool has_gamma;
+	bool relay_mode;
 };
 
  /**
@@ -76,6 +77,9 @@ void mtk_aal_config(struct device *dev, unsigned int w,
 
 	mtk_ddp_write(cmdq_pkt, sz, &aal->cmdq_reg, aal->regs, DISP_AAL_SIZE);
 	mtk_ddp_write(cmdq_pkt, sz, &aal->cmdq_reg, aal->regs, DISP_AAL_OUTPUT_SIZE);
+	if (aal->data && aal->data->relay_mode)
+		mtk_ddp_write_mask(cmdq_pkt, AAL_RELAY_MODE, &aal->cmdq_reg,
+				   aal->regs, DISP_AAL_CFG, AAL_RELAY_MODE);
 }
 
 /**
@@ -209,9 +213,14 @@ static const struct mtk_disp_aal_data mt8173_aal_driver_data = {
 	.has_gamma = true,
 };
 
+static const struct mtk_disp_aal_data mt6878_aal_driver_data = {
+	.relay_mode = true,
+};
+
 static const struct of_device_id mtk_disp_aal_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt8173-disp-aal", .data = &mt8173_aal_driver_data },
 	{ .compatible = "mediatek,mt8183-disp-aal" },
+	{ .compatible = "mediatek,mt6878-disp-aal", .data = &mt6878_aal_driver_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mtk_disp_aal_driver_dt_match);

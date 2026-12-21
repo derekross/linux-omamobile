@@ -38,6 +38,8 @@ enum mtk_ddp_comp_type {
 	MTK_DISP_POSTMASK,
 	MTK_DISP_PWM,
 	MTK_DISP_RDMA,
+	MTK_DISP_RSZ,
+	MTK_DISP_TDSHP,
 	MTK_DISP_UFOE,
 	MTK_DISP_WDMA,
 	MTK_DPI,
@@ -59,6 +61,10 @@ struct mtk_ddp_comp_funcs {
 		       unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
 	void (*start)(struct device *dev);
 	void (*stop)(struct device *dev);
+	void (*reset_eof)(struct device *dev);
+	void (*register_frame_done_cb)(struct device *dev,
+				       void (*frame_done_cb)(void *data),
+				       void *frame_done_cb_data);
 	const struct drm_dsc_config *(*get_dsc)(struct device *dev);
 	void (*set_dsc)(struct device *dev, const struct drm_dsc_config *dsc);
 	void (*register_vblank_cb)(struct device *dev,
@@ -119,6 +125,22 @@ static inline void mtk_ddp_comp_power_off(struct mtk_ddp_comp *comp)
 	else
 		pm_runtime_put(comp->dev);
 }
+
+static inline void mtk_ddp_comp_reset_eof(struct mtk_ddp_comp *comp)
+{
+	if (comp && comp->funcs && comp->funcs->reset_eof)
+		comp->funcs->reset_eof(comp->dev);
+}
+
+static inline void mtk_ddp_comp_register_frame_done_cb(struct mtk_ddp_comp *comp,
+						       void (*cb)(void *),
+						       void *data)
+{
+	if (comp && comp->funcs && comp->funcs->register_frame_done_cb)
+		comp->funcs->register_frame_done_cb(comp->dev, cb, data);
+}
+
+void mtk_ddp_comp_frame_done(void *data);
 
 static inline int mtk_ddp_comp_clk_enable(struct mtk_ddp_comp *comp)
 {

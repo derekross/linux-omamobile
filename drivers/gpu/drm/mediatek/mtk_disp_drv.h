@@ -28,6 +28,9 @@ void mtk_ccorr_clk_disable(struct device *dev);
 void mtk_ccorr_config(struct device *dev, unsigned int w,
 		      unsigned int h, unsigned int vrefresh,
 		      unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
+void mtk_ccorr_relay_config(struct device *dev, unsigned int w,
+			    unsigned int h, unsigned int vrefresh,
+			    unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
 void mtk_ccorr_start(struct device *dev);
 void mtk_ccorr_stop(struct device *dev);
 
@@ -40,8 +43,9 @@ void mtk_color_config(struct device *dev, unsigned int w,
 void mtk_color_start(struct device *dev);
 
 void mtk_dither_set_common(void __iomem *regs, struct cmdq_client_reg *cmdq_reg,
-			   unsigned int bpc, unsigned int cfg,
-			   unsigned int dither_en, struct cmdq_pkt *cmdq_pkt);
+			   unsigned int bpc, unsigned int pipe_bpc,
+			   unsigned int cfg, unsigned int dither_en,
+			   struct cmdq_pkt *cmdq_pkt);
 
 void mtk_dpi_start(struct device *dev);
 void mtk_dpi_stop(struct device *dev);
@@ -51,6 +55,9 @@ void mtk_dsi_ddp_start(struct device *dev);
 void mtk_dsi_ddp_stop(struct device *dev);
 const struct drm_dsc_config *mtk_dsi_ddp_get_dsc(struct device *dev);
 unsigned int mtk_dsi_encoder_index(struct device *dev);
+void mtk_dsi_register_frame_done_cb(struct device *dev,
+				    void (*frame_done_cb)(void *data),
+				    void *frame_done_cb_data);
 
 int mtk_gamma_clk_enable(struct device *dev);
 void mtk_gamma_clk_disable(struct device *dev);

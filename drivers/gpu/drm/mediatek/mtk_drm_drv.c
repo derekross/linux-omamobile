@@ -233,8 +233,11 @@ static const unsigned int mt8195_mtk_ddp_ext[] = {
 
 static const unsigned int mt6878_mtk_ddp_main[] = {
 	DDP_COMPONENT_OVL_2L0,
+	DDP_COMPONENT_RSZ0,
+	DDP_COMPONENT_TDSHP0,
 	DDP_COMPONENT_COLOR0,
 	DDP_COMPONENT_CCORR,
+	DDP_COMPONENT_CCORR1,
 	DDP_COMPONENT_AAL0,
 	DDP_COMPONENT_GAMMA,
 	DDP_COMPONENT_POSTMASK0,
@@ -834,6 +837,10 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	  .data = (void *)MTK_DISP_RDMA },
 	{ .compatible = "mediatek,mt8195-disp-rdma",
 	  .data = (void *)MTK_DISP_RDMA },
+	{ .compatible = "mediatek,mt6878-disp-rsz",
+	  .data = (void *)MTK_DISP_RSZ },
+	{ .compatible = "mediatek,mt6878-disp-tdshp",
+	  .data = (void *)MTK_DISP_TDSHP },
 	{ .compatible = "mediatek,mt8173-disp-ufoe",
 	  .data = (void *)MTK_DISP_UFOE },
 	{ .compatible = "mediatek,mt8173-disp-wdma",

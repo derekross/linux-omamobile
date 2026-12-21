@@ -45,6 +45,7 @@
 #define DSC_EN					BIT(0)
 #define DSC_DUAL_INOUT				BIT(2)
 #define DSC_BYPASS				BIT(4)
+#define DSC_SW_RESET				BIT(8)
 #define DSC_UFOE_SEL				BIT(16)
 #define DSC_CON_DEFAULT				0x80
 #define DISP_REG_DSC_PIC_W			0x0018
@@ -79,17 +80,31 @@
 #define POSTMASK_RELAY_MODE				BIT(0)
 #define DISP_REG_POSTMASK_SIZE			0x0030
 
+#define DISP_REG_RSZ_ENABLE			0x0000
+#define DISP_REG_RSZ_INPUT_IMAGE		0x0010
+#define DISP_REG_RSZ_OUTPUT_IMAGE		0x0014
+
+#define DISP_REG_TDSHP_CTRL			0x0100
+#define DISP_TDSHP_CTRL_EN			BIT(0)
+#define DISP_REG_TDSHP_CFG			0x0110
+#define DISP_TDSHP_RELAY_MODE			BIT(0)
+#define DISP_REG_TDSHP_INPUT_SIZE		0x0120
+#define DISP_REG_TDSHP_OUTPUT_OFFSET		0x0124
+#define DISP_REG_TDSHP_OUTPUT_SIZE		0x0128
+
 #define DISP_REG_UFO_START			0x0000
 #define UFO_BYPASS				BIT(2)
 
 struct mtk_disp_dsc_data {
 	u32 shadow_ctrl;
 	u32 obuf;
+	bool reset_after_eof;
 };
 
 static const struct mtk_disp_dsc_data mt6878_dsc_data = {
 	.shadow_ctrl = 0x228,
 	.obuf = 0x800002d9,
+	.reset_after_eof = true,
 };
 
 struct mtk_ddp_comp_dev {
@@ -98,6 +113,7 @@ struct mtk_ddp_comp_dev {
 	struct cmdq_client_reg cmdq_reg;
 	const struct drm_dsc_config *dsc;
 	const struct mtk_disp_dsc_data *dsc_data;
+	unsigned int pipe_bpc;
 };
 
 void mtk_ddp_write(struct cmdq_pkt *cmdq_pkt, unsigned int value,
@@ -160,26 +176,30 @@ static void mtk_ddp_clk_disable(struct device *dev)
 }
 
 void mtk_dither_set_common(void __iomem *regs, struct cmdq_client_reg *cmdq_reg,
-			   unsigned int bpc, unsigned int cfg,
-			   unsigned int dither_en, struct cmdq_pkt *cmdq_pkt)
+			   unsigned int bpc, unsigned int pipe_bpc,
+			   unsigned int cfg, unsigned int dither_en,
+			   struct cmdq_pkt *cmdq_pkt)
 {
+	unsigned int shift;
+
 	/* If bpc equal to 0, the dithering function didn't be enabled */
 	if (bpc == 0)
 		return;
 
-	if (bpc >= MTK_MIN_BPC) {
+	if (bpc >= MTK_MIN_BPC && bpc <= pipe_bpc) {
+		shift = pipe_bpc - bpc;
 		mtk_ddp_write(cmdq_pkt, 0, cmdq_reg, regs, DISP_REG_DITHER_5);
 		mtk_ddp_write(cmdq_pkt, 0, cmdq_reg, regs, DISP_REG_DITHER_7);
 		mtk_ddp_write(cmdq_pkt,
-			      DITHER_LSB_ERR_SHIFT_R(MTK_MAX_BPC - bpc) |
-			      DITHER_ADD_LSHIFT_R(MTK_MAX_BPC - bpc) |
+			      DITHER_LSB_ERR_SHIFT_R(shift) |
+			      DITHER_ADD_LSHIFT_R(shift) |
 			      DITHER_NEW_BIT_MODE,
 			      cmdq_reg, regs, DISP_REG_DITHER_15);
 		mtk_ddp_write(cmdq_pkt,
-			      DITHER_LSB_ERR_SHIFT_B(MTK_MAX_BPC - bpc) |
-			      DITHER_ADD_LSHIFT_B(MTK_MAX_BPC - bpc) |
-			      DITHER_LSB_ERR_SHIFT_G(MTK_MAX_BPC - bpc) |
-			      DITHER_ADD_LSHIFT_G(MTK_MAX_BPC - bpc),
+			      DITHER_LSB_ERR_SHIFT_B(shift) |
+			      DITHER_ADD_LSHIFT_B(shift) |
+			      DITHER_LSB_ERR_SHIFT_G(shift) |
+			      DITHER_ADD_LSHIFT_G(shift),
 			      cmdq_reg, regs, DISP_REG_DITHER_16);
 		mtk_ddp_write(cmdq_pkt, dither_en, cmdq_reg, regs, cfg);
 	}
@@ -194,8 +214,8 @@ static void mtk_dither_config(struct device *dev, unsigned int w,
 	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs, DISP_REG_DITHER_SIZE);
 	mtk_ddp_write(cmdq_pkt, DITHER_RELAY_MODE, &priv->cmdq_reg, priv->regs,
 		      DISP_REG_DITHER_CFG);
-	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, DISP_REG_DITHER_CFG,
-			      DITHER_ENGINE_EN, cmdq_pkt);
+	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, priv->pipe_bpc,
+			      DISP_REG_DITHER_CFG, DITHER_ENGINE_EN, cmdq_pkt);
 }
 
 static void mtk_dither_start(struct device *dev)
@@ -217,8 +237,8 @@ static void mtk_dither_set(struct device *dev, unsigned int bpc,
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
 
-	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, cfg,
-			      DISP_DITHERING, cmdq_pkt);
+	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, MTK_MAX_BPC,
+			      cfg, DISP_DITHERING, cmdq_pkt);
 }
 
 static void mtk_dsc_encoder_config(struct mtk_ddp_comp_dev *priv,
@@ -353,6 +373,74 @@ static void mtk_dsc_stop(struct device *dev)
 		writel_relaxed(0x0, priv->regs + DISP_REG_DSC_CON);
 }
 
+static void mtk_dsc_reset_eof(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	if (!priv->dsc || !priv->dsc_data || !priv->dsc_data->reset_after_eof)
+		return;
+
+	mtk_ddp_write_mask(NULL, DSC_SW_RESET, &priv->cmdq_reg, priv->regs,
+			   DISP_REG_DSC_CON, DSC_SW_RESET);
+	mtk_ddp_write_mask(NULL, 0, &priv->cmdq_reg, priv->regs,
+			   DISP_REG_DSC_CON, DSC_SW_RESET);
+}
+
+void mtk_ddp_comp_frame_done(void *data)
+{
+	struct mtk_ddp_comp *comp = data;
+
+	mtk_ddp_comp_reset_eof(comp);
+}
+
+/*
+ * The display resizer only scales up. Without scaling it is left disabled,
+ * which passes the pixels through unchanged.
+ */
+static void mtk_rsz_config(struct device *dev, unsigned int w,
+			   unsigned int h, unsigned int vrefresh,
+			   unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_ENABLE);
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_INPUT_IMAGE);
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_OUTPUT_IMAGE);
+}
+
+static void mtk_tdshp_config(struct device *dev, unsigned int w,
+			     unsigned int h, unsigned int vrefresh,
+			     unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_INPUT_SIZE);
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_OUTPUT_SIZE);
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_OUTPUT_OFFSET);
+	mtk_ddp_write(cmdq_pkt, DISP_TDSHP_RELAY_MODE, &priv->cmdq_reg,
+		      priv->regs, DISP_REG_TDSHP_CFG);
+}
+
+static void mtk_tdshp_start(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(DISP_TDSHP_CTRL_EN, priv->regs + DISP_REG_TDSHP_CTRL);
+}
+
+static void mtk_tdshp_stop(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(0, priv->regs + DISP_REG_TDSHP_CTRL);
+}
+
 static void mtk_od_config(struct device *dev, unsigned int w,
 			  unsigned int h, unsigned int vrefresh,
 			  unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
@@ -423,6 +511,15 @@ static const struct mtk_ddp_comp_funcs ddp_ccorr = {
 	.ctm_set = mtk_ccorr_ctm_set,
 };
 
+/* a second CCORR in the path is kept in relay, the CTM goes to the first */
+static const struct mtk_ddp_comp_funcs ddp_ccorr_relay = {
+	.clk_enable = mtk_ccorr_clk_enable,
+	.clk_disable = mtk_ccorr_clk_disable,
+	.config = mtk_ccorr_relay_config,
+	.start = mtk_ccorr_start,
+	.stop = mtk_ccorr_stop,
+};
+
 static const struct mtk_ddp_comp_funcs ddp_color = {
 	.clk_enable = mtk_color_clk_enable,
 	.clk_disable = mtk_color_clk_disable,
@@ -450,12 +547,14 @@ static const struct mtk_ddp_comp_funcs ddp_dsc = {
 	.config = mtk_dsc_config,
 	.start = mtk_dsc_start,
 	.stop = mtk_dsc_stop,
+	.reset_eof = mtk_dsc_reset_eof,
 	.set_dsc = mtk_dsc_set_dsc,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_dsi = {
 	.start = mtk_dsi_ddp_start,
 	.stop = mtk_dsi_ddp_stop,
+	.register_frame_done_cb = mtk_dsi_register_frame_done_cb,
 	.get_dsc = mtk_dsi_ddp_get_dsc,
 	.encoder_index = mtk_dsi_encoder_index,
 };
@@ -513,6 +612,20 @@ static const struct mtk_ddp_comp_funcs ddp_postmask = {
 	.config = mtk_postmask_config,
 	.start = mtk_postmask_start,
 	.stop = mtk_postmask_stop,
+};
+
+static const struct mtk_ddp_comp_funcs ddp_rsz = {
+	.clk_enable = mtk_ddp_clk_enable,
+	.clk_disable = mtk_ddp_clk_disable,
+	.config = mtk_rsz_config,
+};
+
+static const struct mtk_ddp_comp_funcs ddp_tdshp = {
+	.clk_enable = mtk_ddp_clk_enable,
+	.clk_disable = mtk_ddp_clk_disable,
+	.config = mtk_tdshp_config,
+	.start = mtk_tdshp_start,
+	.stop = mtk_tdshp_stop,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_rdma = {
@@ -579,6 +692,8 @@ static const char * const mtk_ddp_comp_stem[MTK_DDP_COMP_TYPE_MAX] = {
 	[MTK_DISP_POSTMASK] = "postmask",
 	[MTK_DISP_PWM] = "pwm",
 	[MTK_DISP_RDMA] = "rdma",
+	[MTK_DISP_RSZ] = "rsz",
+	[MTK_DISP_TDSHP] = "tdshp",
 	[MTK_DISP_UFOE] = "ufoe",
 	[MTK_DISP_WDMA] = "wdma",
 	[MTK_DP_INTF] = "dp-intf",
@@ -597,6 +712,7 @@ static const struct mtk_ddp_comp_match mtk_ddp_matches[DDP_COMPONENT_DRM_ID_MAX]
 	[DDP_COMPONENT_AAL1]		= { MTK_DISP_AAL,		1, &ddp_aal },
 	[DDP_COMPONENT_BLS]		= { MTK_DISP_BLS,		0, NULL },
 	[DDP_COMPONENT_CCORR]		= { MTK_DISP_CCORR,		0, &ddp_ccorr },
+	[DDP_COMPONENT_CCORR1]		= { MTK_DISP_CCORR,		1, &ddp_ccorr_relay },
 	[DDP_COMPONENT_COLOR0]		= { MTK_DISP_COLOR,		0, &ddp_color },
 	[DDP_COMPONENT_COLOR1]		= { MTK_DISP_COLOR,		1, &ddp_color },
 	[DDP_COMPONENT_DITHER0]		= { MTK_DISP_DITHER,		0, &ddp_dither },
@@ -633,6 +749,8 @@ static const struct mtk_ddp_comp_match mtk_ddp_matches[DDP_COMPONENT_DRM_ID_MAX]
 	[DDP_COMPONENT_RDMA1]		= { MTK_DISP_RDMA,		1, &ddp_rdma },
 	[DDP_COMPONENT_RDMA2]		= { MTK_DISP_RDMA,		2, &ddp_rdma },
 	[DDP_COMPONENT_RDMA4]		= { MTK_DISP_RDMA,		4, &ddp_rdma },
+	[DDP_COMPONENT_RSZ0]		= { MTK_DISP_RSZ,		0, &ddp_rsz },
+	[DDP_COMPONENT_TDSHP0]		= { MTK_DISP_TDSHP,		0, &ddp_tdshp },
 	[DDP_COMPONENT_UFOE]		= { MTK_DISP_UFOE,		0, &ddp_ufoe },
 	[DDP_COMPONENT_WDMA0]		= { MTK_DISP_WDMA,		0, NULL },
 	[DDP_COMPONENT_WDMA1]		= { MTK_DISP_WDMA,		1, NULL },
@@ -830,6 +948,16 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 
 	if (of_device_is_compatible(node, "mediatek,mt6878-disp-dsc"))
 		priv->dsc_data = &mt6878_dsc_data;
+
+	/*
+	 * The MT6878 display pipeline carries 12 bits per component up to the
+	 * dither engine, so the dither has to drop two more bits than on the
+	 * SoCs with a 10-bit pipeline; with the 10-bit shifts the engine
+	 * corrupts the upper half of every component.
+	 */
+	priv->pipe_bpc = MTK_MAX_BPC;
+	if (of_device_is_compatible(node, "mediatek,mt6878-disp-dither"))
+		priv->pipe_bpc = 12;
 
 	priv->clk = of_clk_get(node, 0);
 	if (IS_ERR(priv->clk))

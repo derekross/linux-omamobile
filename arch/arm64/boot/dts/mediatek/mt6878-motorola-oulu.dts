@@ -211,3 +211,151 @@
 	memory-region = <&gpueb_lk_shared>;
 };
 &gpu { status = "okay"; };
+
+
+/* ---------------- Combined fresh-install enables ----------------------- */
+/* Final power-domain gate state matching the live validated DTB. */
+&pmic_adc { status = "disabled"; };
+&accdet { status = "disabled"; };
+&spm {
+	power-domain@5 { status = "disabled"; }; /* SSUSB (LK-left-on) */
+	power-domain@9 { status = "disabled"; }; /* VEN0 (media gate) */
+	power-domain@19 { status = "disabled"; }; /* VDE0 (media gate) */
+	power-domain@20 { status = "disabled"; }; /* MM_PROC */
+};
+
+/* Verified audio subsystem (MT6369 codec, MT6878 AFE, AW88261 amps, FSA4480). */
+&mt6685_audclk { status = "okay"; };
+&mt6369_codec { status = "okay"; };
+&audiosys { status = "okay"; };
+&afe { status = "okay"; };
+&sound { status = "okay"; };
+&aw882xx_smartpa_rcv { status = "okay"; };
+&aw882xx_smartpa_spk { status = "okay"; };
+&fsa4480 { status = "okay"; };
+&pio {
+	oulu_periph_i2c6_pins: periph-i2c6-pins {
+		pins-i2c6 {
+			pinmux = <PINMUX_GPIO137__FUNC_SCL6>,
+				 <PINMUX_GPIO138__FUNC_SDA6>;
+		};
+	};
+};
+&i2c6 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c6_pins>;
+};
+&spm {
+	power-domain@2 { status = "okay"; }; /* AUDIO */
+};
+
+/* Verified connectivity subsystem (MT6637 connsys, WiFi, BT, GNSS). */
+&oulu_connsys { status = "okay"; };
+&oulu_wifi { status = "okay"; };
+&oulu_bluetooth { status = "okay"; };
+&oulu_gnss { status = "okay"; };
+&spm {
+	power-domain@1 { status = "okay"; }; /* CONN prerequisite */
+};
+
+/* Verified four-camera subsystem with VCMs and SENINF/CAMSV pipeline. */
+&i2c2 { status = "okay"; };
+&i2c3 { status = "okay"; };
+&i2c4 { status = "okay"; };
+&i2c7 { status = "okay"; };
+&i2c8 { status = "okay"; };
+&cam_ext_1v35 { status = "okay"; };
+&cam_iovdd_ldo { status = "okay"; };
+&cam_rm_avdd_ldo { status = "okay"; };
+&cam_rm_afdd_ldo { status = "okay"; };
+&cam_ft_afdd_ldo { status = "okay"; };
+&cam_rw_afdd_ldo { status = "okay"; };
+&cam_oisvdd_ldo { status = "okay"; };
+&cam_oidvin_ldo { status = "okay"; };
+&aw37004 { status = "okay"; };
+&aw37004_2nd { status = "okay"; };
+&sensor0 { status = "okay"; };
+&sensor1 { status = "okay"; };
+&sensor2 { status = "okay"; };
+&sensor4 { status = "okay"; };
+&camera_af_main { status = "okay"; };
+&camera_af_front { status = "okay"; };
+&camera_af_uw { status = "okay"; };
+&camera_ois_tele { status = "okay"; };
+&camsys_main { status = "okay"; };
+&mminfra_config { status = "okay"; };
+&smi_common_disp { status = "okay"; };
+&smi_common_gce { status = "okay"; };
+&smi_larb_gce { status = "okay"; };
+&smi_larb29 { status = "okay"; };
+&disp_iommu {
+	status = "okay";
+	table_id = <0>;
+};
+&gce { status = "okay"; };
+&seninf { status = "okay"; };
+&seninf_csi_port_0 { status = "okay"; };
+&seninf_csi_port_1 { status = "okay"; };
+&seninf_csi_port_2 { status = "okay"; };
+&seninf_csi_port_3 { status = "okay"; };
+&camsv5 {
+	status = "okay";
+	mediatek,seninf = <&seninf_csi_port_0>, <&seninf_csi_port_1>,
+			  <&seninf_csi_port_2>, <&seninf_csi_port_3>;
+};
+&spm {
+	power-domain@3 { status = "okay"; }; /* CSI_RX */
+	power-domain@10 {
+		status = "okay"; /* CAM_VCORE */
+		power-domain@13 { status = "okay"; }; /* CAM_MAIN */
+	};
+};
+
+/* Verified APU/RV33/MDLA stack. */
+&apu_top { status = "okay"; };
+&apu_iommu { status = "okay"; };
+&apusys_rv { status = "okay"; };
+&mdla { status = "okay"; };
+
+/* Verified modem CCCI probe gate. */
+&{/soc/modem@10209000} { status = "okay"; };
+
+/* Verified TEE /mobicore and JIIOV fingerprint board control. */
+&mobicore { status = "okay"; };
+&spi1 { status = "okay"; };
+&jiiov_tee { status = "okay"; };
+&fingerprint_goodix { status = "disabled"; };
+
+/* Verified AP sensors and NFC. */
+&pio {
+	oulu_periph_i2c10_pins: periph-i2c10-pins {
+		pins-i2c10 {
+			pinmux = <PINMUX_GPIO145__FUNC_SCL10>,
+				 <PINMUX_GPIO146__FUNC_SDA10>;
+		};
+	};
+	oulu_periph_i2c12_pins: periph-i2c12-pins {
+		pins-i2c12 {
+			pinmux = <PINMUX_GPIO24__FUNC_SCL12>,
+				 <PINMUX_GPIO55__FUNC_SDA12>;
+		};
+	};
+};
+&i2c10 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c10_pins>;
+};
+&sx937x { status = "okay"; };
+&hall_phone_case_detect { status = "okay"; };
+&i2c12 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c12_pins>;
+};
+&nfc { status = "okay"; };
+&scp { status = "disabled"; };

@@ -46,6 +46,8 @@ struct s6e3fc3_desc {
 	bool wrap_lvl0_on_off;
 	bool has_te2;
 	bool has_c2_9d;
+	/* 0x60 selects 60 or 90 Hz (the P10 panel) */
+	bool has_90hz;
 	/*
 	 * A panel taken over from the bootloader counts as prepared and
 	 * enabled, for a display driver that starts on the bootloader's
@@ -441,12 +443,46 @@ static int s6e3fc3_get_modes(struct drm_panel *panel,
 	return drm_connector_helper_get_modes_fixed(connector, ctx->desc->mode);
 }
 
+/*
+ * 60 and 90 Hz on the P10 panel, with the register its own init sequence
+ * writes: 0x60 0x00 for 60 Hz, 0x60 0x08 for 90 Hz, then the frequency
+ * update that latches it. The caller sets the DSIM's TE and underrun
+ * timers for the new rate first.
+ */
+static int s6e3fc3_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
+{
+	struct s6e3fc3 *ctx = to_s6e3fc3(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	if (!ctx->desc->has_90hz || (hz != 60 && hz != 90))
+		return -EINVAL;
+
+	guard(mutex)(&ctx->lock);
+	/*
+	 * The level 2 unlock below is not ours alone: the backlight update
+	 * sends DCS under the same lock and can turn the display off.
+	 */
+	if (!ctx->prepared || ctx->display_off)
+		return -ENODEV;
+
+	s6e3fc3_unlock_lvl2(&dsi_ctx);
+	if (hz == 90)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x08);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+	s6e3fc3_freq_update(&dsi_ctx);
+	s6e3fc3_lock_lvl2(&dsi_ctx);
+
+	return dsi_ctx.accum_err;
+}
+
 static const struct drm_panel_funcs s6e3fc3_panel_funcs = {
 	.prepare = s6e3fc3_prepare,
 	.enable = s6e3fc3_enable,
 	.disable = s6e3fc3_disable,
 	.unprepare = s6e3fc3_unprepare,
 	.get_modes = s6e3fc3_get_modes,
+	.set_refresh_rate = s6e3fc3_set_refresh_rate,
 };
 
 /*
@@ -644,6 +680,7 @@ static const struct s6e3fc3_desc s6e3fc3_p10_desc = {
 	.wrap_lvl0_on_off = false,
 	.has_te2 = true,
 	.has_c2_9d = true,
+	.has_90hz = true,
 	.handover_enabled = true,
 	.init = s6e3fc3_p10_init,
 	.post_dsc = NULL,

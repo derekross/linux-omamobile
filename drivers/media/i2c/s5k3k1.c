@@ -71,6 +71,7 @@ struct s5k3k1 {
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *link_freq;
+	s64 link_freq_val;	/* stable storage for V4L2_CID_LINK_FREQ qmenu_int */
 	struct v4l2_ctrl *pixel_rate;
 	struct v4l2_ctrl *hblank;
 	struct v4l2_ctrl *vblank;
@@ -273,7 +274,6 @@ static int s5k3k1_init_controls(struct s5k3k1 *s)
 {
 	struct v4l2_ctrl_handler *hdl = &s->ctrls;
 	struct v4l2_fwnode_device_properties props;
-	s64 link_freq = S5K3K1_LINK_FREQ;
 	u32 hblank = S5K3K1_HTS - S5K3K1_WIDTH;
 	u32 vblank = S5K3K1_VTS - S5K3K1_HEIGHT;
 	u32 exp_max = S5K3K1_VTS - S5K3K1_EXPOSURE_MARGIN;
@@ -281,9 +281,15 @@ static int s5k3k1_init_controls(struct s5k3k1 *s)
 
 	v4l2_ctrl_handler_init(hdl, 10);
 
+	/*
+	 * v4l2_ctrl_new_int_menu() keeps the qmenu_int pointer for the life of
+	 * the control (v4l2_querymenu reads it later), so it must not point at
+	 * a stack local; keep the value in the device struct.
+	 */
+	s->link_freq_val = S5K3K1_LINK_FREQ;
 	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &s5k3k1_ctrl_ops,
 					      V4L2_CID_LINK_FREQ, 0, 0,
-					      &link_freq);
+					      &s->link_freq_val);
 	if (s->link_freq)
 		s->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	s->pixel_rate = v4l2_ctrl_new_std(hdl, &s5k3k1_ctrl_ops,

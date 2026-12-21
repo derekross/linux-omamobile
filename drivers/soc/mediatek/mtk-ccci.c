@@ -706,6 +706,8 @@ static int ccci_parse_smem_layout(struct mtk_ccci *ccci, const char *tag,
 	return 0;
 }
 
+static bool ccci_md_mem_contains(phys_addr_t base, u64 size);
+
 static int ccci_parse_tags(struct mtk_ccci *ccci)
 {
 	const struct ccci_tag_hdr_tbl *hdr;

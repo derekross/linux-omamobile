@@ -13,6 +13,7 @@
 struct device;
 struct page;
 struct scatterlist;
+struct reserved_mem_ops;
 
 #define SWIOTLB_VERBOSE	(1 << 0) /* verbose initialization */
 #define SWIOTLB_ANY	(1 << 1) /* allow any memory for the buffer */
@@ -294,6 +295,7 @@ struct page *swiotlb_alloc(struct device *dev, size_t size,
 bool swiotlb_free(struct device *dev, struct page *page, size_t size);
 void swiotlb_free_from_pool(struct device *dev,
 		phys_addr_t tlb_addr, struct io_tlb_pool *pool);
+const struct reserved_mem_ops *swiotlb_reserved_mem_ops(void);
 
 static inline bool is_swiotlb_for_alloc(struct device *dev)
 {
@@ -314,6 +316,12 @@ static inline void swiotlb_free_from_pool(struct device *dev,
 		phys_addr_t tlb_addr, struct io_tlb_pool *pool)
 {
 }
+
+static inline const struct reserved_mem_ops *swiotlb_reserved_mem_ops(void)
+{
+	return NULL;
+}
+
 static inline bool is_swiotlb_for_alloc(struct device *dev)
 {
 	return false;

@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/mediatek/mediatek,mt6878-disp-rsz.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 display resizer
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  The MT6878 display resizer (RSZ0) scales frames in the display pipeline.
+  It is modelled as a DRM DDP component with a single input and output port.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-disp-rsz
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    minItems: 1
+    maxItems: 2
+
+  mediatek,gce-client-reg:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+    description: GCE client register description for command queue writes.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    description: Display pipeline input and output ports.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - power-domains
+  - ports
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    rsz@14008000 {
+        compatible = "mediatek,mt6878-disp-rsz";
+        reg = <0x14008000 0x1000>;
+        interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&mmsys 6>;
+        power-domains = <&spm 8>;
+
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@0 {
+                reg = <0>;
+                endpoint {
+                    remote-endpoint = <&ovl_out>;
+                };
+            };
+
+            port@1 {
+                reg = <1>;
+                endpoint {
+                    remote-endpoint = <&tdshp_in>;
+                };
+            };
+        };
+    };
+...

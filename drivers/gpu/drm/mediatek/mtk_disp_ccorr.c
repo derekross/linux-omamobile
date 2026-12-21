@@ -66,6 +66,18 @@ void mtk_ccorr_config(struct device *dev, unsigned int w,
 		      DISP_CCORR_CFG);
 }
 
+void mtk_ccorr_relay_config(struct device *dev, unsigned int w,
+			    unsigned int h, unsigned int vrefresh,
+			    unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_disp_ccorr *ccorr = dev_get_drvdata(dev);
+
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &ccorr->cmdq_reg, ccorr->regs,
+		      DISP_CCORR_SIZE);
+	mtk_ddp_write(cmdq_pkt, CCORR_RELAY_MODE, &ccorr->cmdq_reg, ccorr->regs,
+		      DISP_CCORR_CFG);
+}
+
 void mtk_ccorr_start(struct device *dev)
 {
 	struct mtk_disp_ccorr *ccorr = dev_get_drvdata(dev);
@@ -180,6 +192,8 @@ static const struct mtk_disp_ccorr_data mt8192_ccorr_driver_data = {
 static const struct of_device_id mtk_disp_ccorr_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt8183-disp-ccorr",
 	  .data = &mt8183_ccorr_driver_data},
+	{ .compatible = "mediatek,mt6878-disp-ccorr",
+	  .data = &mt8192_ccorr_driver_data},
 	{ .compatible = "mediatek,mt8192-disp-ccorr",
 	  .data = &mt8192_ccorr_driver_data},
 	{},

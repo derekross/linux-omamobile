@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,camsv.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 ISP7.x CAMSV raw capture unit
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description:
+  CAMSV writes the raw Bayer frames from one SENINF cam mux to memory
+  without processing. On MT6878 each CAMSV has a base, inner, DMA and SCQ
+  window plus the shared camsys registers.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-camsv
+
+  reg:
+    maxItems: 5
+
+  reg-names:
+    items:
+      - const: base
+      - const: inner
+      - const: dma
+      - const: scq
+      - const: camsys
+
+  interrupts:
+    maxItems: 3
+
+  interrupt-names:
+    items:
+      - const: done
+      - const: err
+      - const: sof
+
+  power-domains:
+    maxItems: 1
+
+  clocks:
+    minItems: 8
+
+  clock-names:
+    minItems: 8
+
+  mediatek,camsv-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: CAMSV instance id (0-7).
+
+  mediatek,cammux-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: CAMMUX input id routed to this CAMSV unit.
+
+  mediatek,smi:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI common device kept runtime-resumed while streaming.
+
+  mediatek,gce:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: GCE mailbox device kept runtime-resumed while streaming.
+
+  mediatek,seninf:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    minItems: 1
+    maxItems: 4
+    items:
+      maxItems: 1
+    description: Phandles to the SENINF CSI ports feeding this CAMSV unit.
+
+  iommus:
+    minItems: 1
+    maxItems: 2
+    description: SMMU/IOMMU stream specifiers used by the CAMSV DMA masters.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - power-domains
+  - clocks
+  - clock-names
+  - mediatek,camsv-id
+  - mediatek,cammux-id
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    camsv@1a104000 {
+        compatible = "mediatek,mt6878-camsv";
+        reg = <0x1a104000 0x1000>, <0x1a10c000 0x1000>,
+              <0x1a114000 0x1000>, <0x1a124000 0x1000>,
+              <0x1a000000 0x1000>;
+        reg-names = "base", "inner", "dma", "scq", "camsys";
+        interrupts = <GIC_SPI 663 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 664 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 665 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "done", "err", "sof";
+        power-domains = <&scpsys 10>;
+        clocks = <&camsys 0>, <&camsys 1>, <&camsys 2>, <&camsys 3>,
+                 <&camsys 4>, <&camsys 5>, <&camsys 6>, <&camsys 7>;
+        clock-names = "camsys", "cam", "cam-0", "cam-1",
+                      "cam-2", "cam-3", "cam-4", "cam-5";
+        mediatek,camsv-id = <4>;
+        mediatek,cammux-id = <0x20>;
+    };

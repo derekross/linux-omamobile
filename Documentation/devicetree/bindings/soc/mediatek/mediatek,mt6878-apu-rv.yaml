@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-apu-rv.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 APU RV33 controller / tinysys mailbox
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  The APU RV33 controller runs the LK-preloaded apusys.img firmware and
+  communicates with the AP through the two tinysys mailbox windows and four
+  interrupts (watchdog, mailbox0, mailbox1 and CE exception). The firmware
+  image is loaded into an mblock by LK and started through ATF
+  (MTK_SIP_APUSYS_CONTROL); no firmware blob is part of the kernel or DT.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-apusys-rv
+
+  reg:
+    maxItems: 8
+
+  reg-names:
+    items:
+      - const: apu_mbox
+      - const: md32_sysctrl
+      - const: apu_wdt
+      - const: apu_sctrl_reviser
+      - const: md32_cache_dump
+      - const: apu_ao_ctl
+      - const: md32_tcm
+      - const: md32_debug_apb
+
+  interrupts:
+    maxItems: 4
+
+  interrupt-names:
+    items:
+      - const: apu_wdt
+      - const: mbox0_irq
+      - const: mbox1_irq
+      - const: ce_exp_irq
+
+  mediatek,apusys-power:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the APU top power controller.
+
+  apu-iommu0:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the APU IOMMU companion device.
+
+  mediatek,preload-firmware:
+    type: boolean
+    description: Firmware is preloaded by LK into an mblock; the kernel does not request firmware.
+
+  mediatek,auto-boot:
+    type: boolean
+    description: Boot the RV33 firmware at probe. Disabled by default for gated bring-up.
+
+  up-code-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the APU code buffer used by the stock firmware layout.
+
+  up-coredump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  ce-coredump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  regdump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  mdla-coredump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  mvpu-coredump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  mvpu-sec-coredump-buf-sz:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  "#address-cells":
+    const: 2
+
+  "#size-cells":
+    const: 2
+
+  dma-ranges: true
+
+  iommus:
+    maxItems: 1
+    description: APU IOMMU consumer specifier for the APU_CODE domain.
+
+patternProperties:
+  "^(apu|mdla|mvpu|aps|sapu)-.*(rpmsg|ctrl)$":
+    type: object
+    description: Tinysys rpmsg endpoint description; matched by mediatek,rpmsg-name.
+
+    properties:
+      mediatek,rpmsg-name:
+        $ref: /schemas/types.yaml#/definitions/string
+        description: Name used by the firmware's rpmsg name service.
+
+    required:
+      - mediatek,rpmsg-name
+
+    additionalProperties: true
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - mediatek,apusys-power
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    apusys_rv: apusys-rv@190e1000 {
+        compatible = "mediatek,mt6878-apusys-rv";
+        reg = <0x190e1000 0x1000>,
+              <0x19001000 0x1000>,
+              <0x19002000 0x10>,
+              <0x1903c000 0x8000>,
+              <0x19050000 0x10000>,
+              <0x190f2000 0x1000>,
+              <0x1d000000 0x20000>,
+              <0x0d2a0000 0x10000>;
+        reg-names = "apu_mbox", "md32_sysctrl", "apu_wdt",
+                    "apu_sctrl_reviser", "md32_cache_dump", "apu_ao_ctl",
+                    "md32_tcm", "md32_debug_apb";
+        interrupts = <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "apu_wdt", "mbox0_irq", "mbox1_irq", "ce_exp_irq";
+        mediatek,apusys-power = <&apu_top>;
+        mediatek,preload-firmware;
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        apu-ctrl {
+            compatible = "mediatek,apu-ctrl-rpmsg";
+            mediatek,rpmsg-name = "apu-ctrl-rpmsg";
+        };
+    };

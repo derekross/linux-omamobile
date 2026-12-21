@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/samsung,s5kjn1s.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S5KJNS image sensor
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description:
+  Samsung S5KJNS front (4080x3060) and S5KJNS-UW ultra-wide (3840x2880)
+  Bayer sensor of the Motorola Edge 2025 (oulu), RAW10 over a 4-lane MIPI
+  D-PHY link. The driver streams with built-in GPL-2.0 register tables from
+  Motorola's mtkcam sensor sources.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    enum:
+      - samsung,s5kjn1s
+      - samsung,s5kjns-uw
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+    description: 24 MHz MCLK.
+
+  assigned-clocks:
+    maxItems: 1
+
+  assigned-clock-parents:
+    maxItems: 1
+
+  assigned-clock-rates:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog supply, 2.8 V.
+
+  dvdd-supply:
+    description: Digital core supply, 1.05 V.
+
+  dovdd-supply:
+    description: I/O supply, 1.8 V.
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            const: 4
+
+          data-lanes:
+            items:
+              - const: 1
+              - const: 2
+              - const: 3
+              - const: 4
+
+        required:
+          - bus-type
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - reset-gpios
+  - avdd-supply
+  - dvdd-supply
+  - dovdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        sensor@10 {
+            compatible = "samsung,s5kjn1s";
+            reg = <0x10>;
+            clocks = <&topckgen 8>;
+            reset-gpios = <&pio 27 GPIO_ACTIVE_LOW>;
+            avdd-supply = <&cam_f_avdd_ldo>;
+            dvdd-supply = <&cam_f_dvdd_ldo>;
+            dovdd-supply = <&cam_iovdd_ldo>;
+            port {
+                endpoint {
+                    bus-type = <4>;
+                    data-lanes = <1 2 3 4>;
+                    link-frequencies = /bits/ 64 <700000000>;
+                };
+            };
+        };
+    };

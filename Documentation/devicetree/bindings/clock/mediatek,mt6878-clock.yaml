@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6878-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Clock Controllers
+
+maintainers:
+  - Igor Belwon <igor.belwon@mentallysanemainliners.org>
+
+description: |
+  The clock architecture in MediaTek SoCs is structured like below:
+  PLLs -->
+          dividers -->
+                      muxes
+                           -->
+                              clock gate
+
+  The apmixedsys provides the PLLs generated from the 26 MHz reference.
+  The topckgen provides dividers and muxes that feed the peripheral and
+  infrastructure blocks.  The remaining controllers provide the clock gates
+  of their respective IP blocks.
+
+  The MT6878 multimedia subsystems (video codec, MDP/MML, MMSYS and camera
+  CCU) expose their gate registers through clock controllers described by
+  the second set of compatibles below. Clock IDs are defined in
+  include/dt-bindings/clock/mediatek,mt6878-clock.h.
+
+properties:
+  compatible:
+    oneOf:
+      - items:
+          - enum:
+              - mediatek,mt6878-apmixedsys
+              - mediatek,mt6878-imp_iic_wrap-cs
+              - mediatek,mt6878-imp_iic_wrap-es
+              - mediatek,mt6878-imp_iic_wrap-ess
+              - mediatek,mt6878-imp_iic_wrap-ws
+              - mediatek,mt6878-pericfg-ao
+              - mediatek,mt6878-topckgen
+              - mediatek,mt6878-ufscfg-ao
+              - mediatek,mt6878-ufscfg-pdn
+          - const: syscon
+      - items:
+          - enum:
+              - mediatek,mt6878-ufscfg-ao
+              - mediatek,mt6878-ufscfg-pdn
+          - const: syscon
+          - const: simple-mfd
+      - enum:
+          - mediatek,mt6878-camsys-main
+          - mediatek,mt6878-mminfra-config
+          - mediatek,mt6878-vdecsys
+          - mediatek,mt6878-vencsys
+          - mediatek,mt6878-mdpsys
+          - mediatek,mt6878-ccu
+
+  reg:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+  mediatek,hardware-voter:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the hardware voter controller that gates the clock
+      registers while the power domain is off.
+
+  reset-controller:
+    type: object
+
+required:
+  - compatible
+  - reg
+  - '#clock-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    topckgen: syscon@10000000 {
+        compatible = "mediatek,mt6878-topckgen", "syscon";
+        reg = <0x10000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+
+    imp_iic_wrap_es: syscon@11c25000 {
+        compatible = "mediatek,mt6878-imp_iic_wrap-es", "syscon";
+        reg = <0x11c25000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+
+    vdecsys: clock-controller@1602f000 {
+        compatible = "mediatek,mt6878-vdecsys";
+        reg = <0x1602f000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    vencsys: clock-controller@17000000 {
+        compatible = "mediatek,mt6878-vencsys";
+        reg = <0x17000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    mdpsys: clock-controller@1f000000 {
+        compatible = "mediatek,mt6878-mdpsys";
+        reg = <0x1f000000 0x1000>;
+        #clock-cells = <1>;
+    };
+
+    ccu: clock-controller@1b200000 {
+        compatible = "mediatek,mt6878-ccu";
+        reg = <0x1b200000 0x1000>;
+        #clock-cells = <1>;
+    };
+...

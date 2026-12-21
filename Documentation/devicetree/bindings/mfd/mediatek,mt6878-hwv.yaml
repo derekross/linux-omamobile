@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6878-hwv.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Hardware Voter syscon
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description: |
+  The MT6878 hardware voter (HWV) is a small always-on controller that
+  votes on the MM_INFRA power domain for the AP and remote processors.
+  Linux drives the voter indirectly through its child power controller;
+  the syscon/simple-mfd combination lets that child be populated.
+
+properties:
+  compatible:
+    items:
+      - const: mediatek,mt6878-hwv
+      - const: syscon
+      - const: simple-mfd
+
+  reg:
+    maxItems: 1
+
+  power-controller:
+    $ref: /schemas/power/mediatek,power-controller.yaml#
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    syscon@10320000 {
+        compatible = "mediatek,mt6878-hwv", "syscon", "simple-mfd";
+        reg = <0x10320000 0x2000>;
+
+        power-controller {
+            compatible = "mediatek,mt6878-hwv-power-controller";
+            #address-cells = <1>;
+            #size-cells = <0>;
+            #power-domain-cells = <1>;
+        };
+    };
+...

@@ -14,6 +14,7 @@
 
 #include <asm/barrier.h>
 
+#include <drm/display/drm_dsc.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_print.h>
@@ -145,6 +146,9 @@ static void mtk_crtc_destroy(struct drm_crtc *crtc)
 
 		comp = mtk_crtc->ddp_comp[i];
 		mtk_ddp_comp_unregister_vblank_cb(comp);
+		if (comp->id >= DDP_COMPONENT_DSI0 &&
+		    comp->id <= DDP_COMPONENT_DSI3)
+			mtk_ddp_comp_register_frame_done_cb(comp, NULL, NULL);
 	}
 
 	drm_crtc_cleanup(crtc);
@@ -345,6 +349,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 	struct drm_encoder *encoder;
 	struct drm_connector_list_iter conn_iter;
 	struct drm_device *dev = mtk_crtc->base.dev;
+	const struct drm_dsc_config *dsc;
 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
 	int ret;
 	int i;
@@ -403,12 +408,14 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
 	mtk_mutex_enable(mtk_crtc->mutex);
 
+	dsc = mtk_ddp_comp_get_dsc(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
 
 		if (i == 1)
 			mtk_ddp_comp_bgclr_in_on(comp);
 
+		mtk_ddp_comp_set_dsc(comp, dsc);
 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
 		mtk_ddp_comp_start(comp);
 	}
@@ -1182,6 +1189,29 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 
 		/* increase ddp_comp_nr at the end of mtk_crtc_create */
 		mtk_crtc->ddp_comp_nr++;
+	}
+
+	{
+		struct mtk_ddp_comp *dsc_comp = NULL;
+		struct mtk_ddp_comp *dsi_comp = NULL;
+
+		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+			struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+
+			if (comp->id == DDP_COMPONENT_DSC0 ||
+			    comp->id == DDP_COMPONENT_DSC1)
+				dsc_comp = comp;
+			else if (comp->id >= DDP_COMPONENT_DSI0 &&
+				 comp->id <= DDP_COMPONENT_DSI3)
+				dsi_comp = comp;
+		}
+
+		if (dsc_comp && dsi_comp && dsc_comp->funcs &&
+		    dsc_comp->funcs->reset_eof &&
+		    mtk_ddp_comp_dsc_reset_eof_enabled())
+			mtk_ddp_comp_register_frame_done_cb(dsi_comp,
+							     mtk_ddp_comp_frame_done,
+							     dsc_comp);
 	}
 
 	return 0;

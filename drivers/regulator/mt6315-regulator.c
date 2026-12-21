@@ -208,6 +208,8 @@ static const struct of_device_id mt6315_of_match[] = {
 	{
 		.compatible = "mediatek,mt6315-regulator",
 	}, {
+		.compatible = "mediatek,mt6319-regulator",
+	}, {
 		/* sentinel */
 	},
 };

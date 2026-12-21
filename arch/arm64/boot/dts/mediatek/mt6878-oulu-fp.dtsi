@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Fingerprint sensor descriptions for the Motorola Edge 2025 (oulu,
+ * MT6878).  Stock DT (oulu-fps.dtsi, DTBO fragment@53/54) enables both a
+ * JiiOV sensor on SPI1 chip select 1 and a Goodix GF9578 on chip select 0
+ * because the overlay is shared across SKUs; the JiiOV stack is the one
+ * declared in VINTF, the Goodix one is the alternate.
+ *
+ * Both sensors are driven through the Trustonic Kinibi TEE in stock
+ * Android: JiiOV uses the ANC trustlet 0302 and DrSpi 031c, Goodix uses
+ * GF_TA 0506 and DrGoodixUtils 0507, all in /app/mcRegistry.  The normal
+ * world owns MT6369 VFP (3.3 V), reset GPIO155 and interrupt GPIO8.
+ * Nodes stay disabled here and are enabled by a bring-up overlay.
+ *
+ * SPI1 pins: GPIO60 CLK, GPIO61 CSB, GPIO62 MO, GPIO63 MI (SPI1_MI on 63).
+ * The pinctrl groups and state names mirror the stock oulu-fps.dtsi so the
+ * JIIOV driver can switch between the reset-asserted state and the
+ * reset-released + SPI-muxed operating state described there.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "mt6878-pinfunc.h"
+
+&oulu_pio {
+	/* Reset GPIO muxed to GPIO function; level is driven by gpiolib. */
+	fingerfp_rst_pin: fingerfp-rst-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
+			slew-rate = <1>;
+		};
+	};
+
+	fingerfp_irq_active: fingerfp-irq-active-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	jiiov_fp_reset_output_low: jiiov-fp-reset-low-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	jiiov_fp_reset_output_high: jiiov-fp-reset-high-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	jiiov_fp_irq_default: jiiov-fp-irq-default-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	jiiov_fp_spi_active: jiiov-fp-spi-active-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO63__FUNC_SPI1_MI>,
+				 <PINMUX_GPIO61__FUNC_SPI1_CSB>,
+				 <PINMUX_GPIO62__FUNC_SPI1_MO>,
+				 <PINMUX_GPIO60__FUNC_SPI1_CLK>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * Stock marks SPI1 "tee-only" with mediatek,pad-select = <0>, <1>, because
+ * DrSpi performs the transfers from the secure world while Kinibi runs.
+ * SPI1 itself is described by the SoC DTSI; this fragment only adds the
+ * fingerprint children, disabled by default.
+ */
+&oulu_spi1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	jiiov_tee: fingerprint@1 {
+		compatible = "jiiov,fingerprint";
+		reg = <1>;
+		spi-max-frequency = <8000000>;
+		netlink-event = <30>;
+		interrupt-parent = <&oulu_pio>;
+		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&oulu_pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oulu_mt6369_vfp>;
+		pinctrl-names = "anc_reset_low", "anc_reset_high",
+				"anc_irq_default";
+		pinctrl-0 = <&jiiov_fp_reset_output_low>;
+		pinctrl-1 = <&jiiov_fp_reset_output_high>,
+			    <&jiiov_fp_spi_active>;
+		pinctrl-2 = <&jiiov_fp_irq_default>;
+		status = "disabled";
+	};
+
+	/*
+	 * The alternate Goodix GF9578 is on SPI1 chip select 0 in stock DT
+	 * (goodix_tee@0, a stub with no board-control properties).  It is
+	 * modelled below as a platform node because the secure world owns
+	 * the SPI bus; only one of the two fingerprint devices is fitted.
+	 */
+};
+
+/*
+ * Alternate Goodix GF9578 path: stock puts the board-control properties on
+ * the &odm/goodix_fp node (mediatek,fingerprint-goodix) rather than on
+ * goodix_tee@0, and uses SPI1 chip select 0.  Model it as a platform node
+ * for goodix-fp, which owns only the supply, reset and IRQ lines and
+ * exposes /dev/goodix_fp + netlink 30.  Enabling both fingerprint nodes at
+ * once is invalid.
+ */
+/ {
+	fingerprint_goodix: fingerprint-goodix {
+		compatible = "goodix,goodix-fp";
+		netlink-event = <30>;
+		interrupt-parent = <&oulu_pio>;
+		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&oulu_pio 155 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oulu_mt6369_vfp>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fingerfp_rst_pin>,
+			    <&fingerfp_irq_active>,
+			    <&jiiov_fp_spi_active>;
+		status = "disabled";
+	};
+};

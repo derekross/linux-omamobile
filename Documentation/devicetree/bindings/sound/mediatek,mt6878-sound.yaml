@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6878-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Audio Front-End (AFE)
+
+maintainers:
+  - Jan Benedikt <karagos01@gmail.com>
+
+description:
+  The MT6878 AFE is the ASoC platform/DMA controller for the on-SoC audio
+  front-end. It lives in the 0x11050000 audiosys register block, which also
+  provides the AFE gate clocks through a clock controller.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-sound
+
+  interrupts:
+    maxItems: 1
+
+  mediatek,topckgen:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Top clock generator syscon used for the audio clock tree.
+
+  mediatek,apmixedsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: APMIXEDSYS syscon holding the audio APLL control words.
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: INFRA_AO syscon used for the audio bus clock handshake.
+
+  power-domains:
+    maxItems: 1
+
+  clocks:
+    minItems: 34
+    maxItems: 34
+    description:
+      Thirteen AFE gate clocks from the audiosys controller, 18 topckgen
+      muxes/dividers and three always-on peripheral bus clocks.
+
+  clock-names:
+    items:
+      - const: aud_hopping_clk
+      - const: aud_f26m_clk
+      - const: aud_dl0_dac_clk
+      - const: aud_dl0_dac_hires_clk
+      - const: aud_dl0_dac_predis_clk
+      - const: aud_ul0_adc_clk
+      - const: aud_ul0_adc_hires_clk
+      - const: aud_ul1_adc_clk
+      - const: aud_ul1_adc_hires_clk
+      - const: aud_apll1_clk
+      - const: aud_apll2_clk
+      - const: aud_apll_tuner1_clk
+      - const: aud_apll_tuner2_clk
+      - const: top_mux_audio_int
+      - const: top_mainpll_d4_d4
+      - const: top_mux_aud_1
+      - const: top_apll1_ck
+      - const: top_mux_aud_2
+      - const: top_apll2_ck
+      - const: top_mux_aud_eng1
+      - const: top_apll1_d4
+      - const: top_mux_aud_eng2
+      - const: top_apll2_d4
+      - const: top_mux_audio_h
+      - const: top_apll1_d2
+      - const: top_apll2_d2
+      - const: top_i2sin1_m_sel
+      - const: top_fmi2s_m_sel
+      - const: top_apll12_div_i2sin1
+      - const: top_apll12_div_fmi2s
+      - const: top_clk26m_clk
+      - const: aud_slv_ck_peri
+      - const: aud_mst_ck_peri
+      - const: aud_intbus_ck_peri
+
+  mediatek,ap-dmic:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Selects the AP DMIC interface configuration on boards that wire the
+      DMIC pads to the AP. The current driver does not implement the AP DMIC
+      DAI yet; the property is kept for compatibility with the board tree.
+
+  pinctrl-names:
+    description:
+      Pin states for the MTKAIF link to the MT6369 codec and for the ETDM_OUT4
+      I2S speaker bus. The names are looked up verbatim by the AFE GPIO
+      helper and may be provided in any order.
+    items:
+      - const: aud_clk_mosi_off
+      - const: aud_clk_mosi_on
+      - const: aud_dat_mosi_off
+      - const: aud_dat_mosi_on
+      - const: aud_dat_miso0_off
+      - const: aud_dat_miso0_on
+      - const: aud_dat_miso1_off
+      - const: aud_dat_miso1_on
+      - const: aud_gpio_i2s_out4_off
+      - const: aud_gpio_i2s_out4_on
+
+  pinctrl-0: true
+  pinctrl-1: true
+  pinctrl-2: true
+  pinctrl-3: true
+  pinctrl-4: true
+  pinctrl-5: true
+  pinctrl-6: true
+  pinctrl-7: true
+  pinctrl-8: true
+  pinctrl-9: true
+
+required:
+  - compatible
+  - interrupts
+  - mediatek,topckgen
+  - mediatek,apmixedsys
+  - mediatek,infracfg
+  - clocks
+  - clock-names
+
+additionalProperties: false

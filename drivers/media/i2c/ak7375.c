@@ -10,7 +10,22 @@
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
+enum ak73xx_proto {
+	/* AK7345/AK7375: 16-bit big-endian at reg_position, val << shift_pos */
+	AK73XX_PROTO_SHIFTED16,
+	AK73XX_PROTO_SPLIT10,	/* AK7377: reg 0x00 = val >> 2, reg 0x01 = (val & 3) << 6 */
+	AK73XX_PROTO_DUAL8,	/* DW9800W/GT9764: reg 0x03 = val >> 8, reg 0x04 = val & 0xff */
+};
+
+/* One entry of a chip's init/release write sequence; reg 0xff is a delay (ms). */
+struct ak73xx_reg {
+	u8 reg;
+	u8 val;
+	u8 delay_ms;
+};
+
 struct ak73xx_chipdef {
+	enum ak73xx_proto proto;
 	u8 reg_position;
 	u8 reg_cont;
 	u8 shift_pos;
@@ -18,6 +33,7 @@ struct ak73xx_chipdef {
 	u8 mode_standby;
 	bool has_standby;	/* Some chips may not have standby mode */
 	u16 focus_pos_max;
+	u16 focus_pos_default;
 	/*
 	 * This sets the minimum granularity for the focus positions.
 	 * A value of 1 gives maximum accuracy for a desired focus position
@@ -36,22 +52,33 @@ struct ak73xx_chipdef {
 	 * I2C messages.
 	 */
 	u16 power_delay_us;
+	/* Optional init/release write sequences (used instead of mode reg) */
+	const struct ak73xx_reg *init_seq;
+	unsigned int init_len;
+	const struct ak73xx_reg *release_seq;
+	unsigned int release_len;
+	/* Position parked to on suspend, or 0xffff for none */
+	u16 park_pos;
 };
 
 static const struct ak73xx_chipdef ak7345_cdef = {
+	.proto		= AK73XX_PROTO_SHIFTED16,
 	.reg_position	= 0x0,
 	.reg_cont	= 0x2,
 	.shift_pos	= 7,	/* 9 bits position values, need to << 7 */
 	.mode_active	= 0x0,
 	.has_standby	= false,
 	.focus_pos_max	= 511,
+	.focus_pos_default = 0,
 	.focus_steps	= 1,
 	.ctrl_steps	= 16,
 	.ctrl_delay_us	= 1000,
 	.power_delay_us	= 20000,
+	.park_pos	= 0xffff,
 };
 
 static const struct ak73xx_chipdef ak7375_cdef = {
+	.proto		= AK73XX_PROTO_SHIFTED16,
 	.reg_position	= 0x0,
 	.reg_cont	= 0x2,
 	.shift_pos	= 4,	/* 12 bits position values, need to << 4 */
@@ -59,10 +86,99 @@ static const struct ak73xx_chipdef ak7375_cdef = {
 	.mode_standby	= 0x40,
 	.has_standby	= true,
 	.focus_pos_max	= 4095,
+	.focus_pos_default = 0,
 	.focus_steps	= 1,
 	.ctrl_steps	= 64,
 	.ctrl_delay_us	= 1000,
 	.power_delay_us	= 10000,
+	.park_pos	= 0xffff,
+};
+
+/*
+ * AK7377 (oulu main camera VCM, sensor 0x0898). Motorola's GPL main_vcm
+ * configuration (libcameracustom.lens.so table, 10-bit DAC): active
+ * sequence writes reg 0x02 = 0x00, release writes reg 0x02 = 0x20; focus
+ * position is split over reg 0x00 (val >> 2) and reg 0x01 ((val & 3) << 6).
+ */
+static const struct ak73xx_chipdef ak7377_cdef = {
+	.proto		= AK73XX_PROTO_SPLIT10,
+	.reg_position	= 0x00,
+	.reg_cont	= 0x02,
+	.mode_active	= 0x00,
+	.mode_standby	= 0x20,
+	.has_standby	= true,
+	.focus_pos_max	= 1023,
+	.focus_pos_default = 512,
+	.focus_steps	= 1,
+	.ctrl_steps	= 64,
+	.ctrl_delay_us	= 10000,
+	.power_delay_us	= 10000,
+	.park_pos	= 0xffff,
+};
+
+/*
+ * GT9764 (oulu front camera VCM, sensor 0x38f0): init reg 0x02=2,
+ * 0x06=0x40, 0x07=0x69; position reg 0x03 (high) / 0x04 (low); parks at
+ * origin 0x200 on release; no standby sequence.
+ */
+static const struct ak73xx_reg gt9764_init[] = {
+	{ 0x02, 0x02, 0 },
+	{ 0x06, 0x40, 0 },
+	{ 0x07, 0x69, 0 },
+};
+
+static const struct ak73xx_chipdef gt9764_cdef = {
+	.proto		= AK73XX_PROTO_DUAL8,
+	.reg_position	= 0x03,
+	.reg_cont	= 0x02,
+	.mode_active	= 0x02,
+	.focus_pos_max	= 1023,
+	.focus_pos_default = 512,
+	.focus_steps	= 1,
+	.ctrl_steps	= 64,
+	.ctrl_delay_us	= 6000,
+	.power_delay_us	= 10000,
+	.init_seq	= gt9764_init,
+	.init_len	= ARRAY_SIZE(gt9764_init),
+	.park_pos	= 0x200,
+};
+
+/*
+ * DW9800W (oulu ultra-wide camera VCM, sensor 0x38f1): init delay 2 ms,
+ * reg 0x02=0, delay 1 ms, reg 0x02=2, 0x06=0x40, 0x07=0x5f; release
+ * reg 0x02=1; position reg 0x03 (high) / 0x04 (low).
+ */
+static const struct ak73xx_reg dw9800w_init[] = {
+	{ 0xff, 2, 0 },	/* delay 2 ms */
+	{ 0x02, 0x00, 0 },
+	{ 0xff, 1, 0 },	/* delay 1 ms */
+	{ 0x02, 0x02, 0 },
+	{ 0x06, 0x40, 0 },
+	{ 0x07, 0x5f, 0 },
+};
+
+static const struct ak73xx_reg dw9800w_release[] = {
+	{ 0x02, 0x01, 0 },
+};
+
+static const struct ak73xx_chipdef dw9800w_cdef = {
+	.proto		= AK73XX_PROTO_DUAL8,
+	.reg_position	= 0x03,
+	.reg_cont	= 0x02,
+	.mode_active	= 0x02,
+	.mode_standby	= 0x01,
+	.has_standby	= true,
+	.focus_pos_max	= 1023,
+	.focus_pos_default = 512,
+	.focus_steps	= 1,
+	.ctrl_steps	= 64,
+	.ctrl_delay_us	= 10000,
+	.power_delay_us	= 10000,
+	.init_seq	= dw9800w_init,
+	.init_len	= ARRAY_SIZE(dw9800w_init),
+	.release_seq	= dw9800w_release,
+	.release_len	= ARRAY_SIZE(dw9800w_release),
+	.park_pos	= 0xffff,
 };
 
 /* about 250 ms in all: a camera PMIC's first enable after probe is slow */
@@ -73,6 +189,22 @@ static const char * const ak7375_supply_names[] = {
 	"vdd",
 	"vio",
 };
+
+/*
+ * Optional 7-bit I2C address overrides (0 = use the DT reg).  The stock
+ * drivers overwrite client->addr at runtime from the lens configuration;
+ * these parameters let the same DT test candidate addresses without a
+ * rebuild (main-only DT: modprobe ak7375 ak7377_addr=0x0b).
+ */
+static unsigned int ak7377_addr;
+static unsigned int gt9764_addr;
+static unsigned int dw9800w_addr;
+module_param_named(ak7377_addr, ak7377_addr, uint, 0444);
+module_param_named(gt9764_addr, gt9764_addr, uint, 0444);
+module_param_named(dw9800w_addr, dw9800w_addr, uint, 0444);
+MODULE_PARM_DESC(ak7377_addr, "7-bit I2C address override for AK7377 (0=DT)");
+MODULE_PARM_DESC(gt9764_addr, "7-bit I2C address override for GT9764 (0=DT)");
+MODULE_PARM_DESC(dw9800w_addr, "7-bit I2C address override for DW9800W (0=DT)");
 
 /* ak7375 device structure */
 struct ak7375_device {
@@ -119,24 +251,110 @@ static int ak7375_i2c_write(struct ak7375_device *ak7375,
 	return 0;
 }
 
+static int ak7375_write_seq(struct ak7375_device *dev_vcm,
+			    const struct ak73xx_reg *seq, unsigned int len)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < len; i++) {
+		if (seq[i].reg == 0xff) {
+			msleep(seq[i].val);
+			continue;
+		}
+		ret = ak7375_i2c_write(dev_vcm, seq[i].reg, seq[i].val, 1);
+		if (ret)
+			return ret;
+		if (seq[i].delay_ms)
+			msleep(seq[i].delay_ms);
+	}
+
+	return 0;
+}
+
+static int ak7375_write_active(struct ak7375_device *dev_vcm)
+{
+	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+	int ret;
+
+	if (cdef->init_seq)
+		ret = ak7375_write_seq(dev_vcm, cdef->init_seq, cdef->init_len);
+	else
+		ret = ak7375_i2c_write(dev_vcm, cdef->reg_cont,
+				       cdef->mode_active, 1);
+	if (!ret)
+		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 100);
+
+	return ret;
+}
+
+static int ak7375_write_release(struct ak7375_device *dev_vcm)
+{
+	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+
+	if (cdef->release_seq)
+		return ak7375_write_seq(dev_vcm, cdef->release_seq,
+					cdef->release_len);
+	if (!cdef->has_standby)
+		return 0;
+
+	return ak7375_i2c_write(dev_vcm, cdef->reg_cont, cdef->mode_standby, 1);
+}
+
+static int ak7375_write_position(struct ak7375_device *dev_vcm, u16 val)
+{
+	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+	int ret, try;
+
+	for (try = 0; try < 3; try++) {
+		switch (cdef->proto) {
+		case AK73XX_PROTO_SHIFTED16:
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position,
+					       val << cdef->shift_pos, 2);
+			break;
+		case AK73XX_PROTO_SPLIT10:
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position,
+					       (val >> 2) & 0xff, 1);
+			if (ret)
+				break;
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position + 1,
+					       (val & 0x3) << 6, 1);
+			break;
+		case AK73XX_PROTO_DUAL8:
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position,
+					       (val >> 8) & 0xff, 1);
+			if (ret)
+				break;
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position + 1,
+					       val & 0xff, 1);
+			break;
+		default:
+			return -EINVAL;
+		}
+		if (!ret)
+			return 0;
+		if (try < 2)
+			usleep_range(1000, 1500);
+	}
+
+	return ret;
+}
+
 static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
-	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
 	int ret;
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && dev_vcm->active &&
 	    !dev_vcm->ready) {
-		ret = ak7375_i2c_write(dev_vcm, cdef->reg_cont,
-				       cdef->mode_active, 1);
+		ret = ak7375_write_active(dev_vcm);
 		if (ret)
 			return ret;
 		dev_vcm->ready = true;
 	}
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
-					ctrl->val << cdef->shift_pos, 2);
+		return ak7375_write_position(dev_vcm, ctrl->val);
 
 	return -EINVAL;
 }
@@ -180,7 +398,8 @@ static int ak7375_init_controls(struct ak7375_device *dev_vcm)
 	v4l2_ctrl_handler_init(hdl, 1);
 
 	dev_vcm->focus = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
-		0, cdef->focus_pos_max, cdef->focus_steps, 0);
+		0, cdef->focus_pos_max, cdef->focus_steps,
+		cdef->focus_pos_default);
 
 	if (hdl->error)
 		dev_err(dev_vcm->sd.dev, "%s fail error: 0x%x\n",
@@ -202,6 +421,23 @@ static int ak7375_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ak7375_dev->cdef = device_get_match_data(&client->dev);
+
+	if ((ak7375_dev->cdef == &ak7377_cdef && ak7377_addr) ||
+	    (ak7375_dev->cdef == &gt9764_cdef && gt9764_addr) ||
+	    (ak7375_dev->cdef == &dw9800w_cdef && dw9800w_addr)) {
+		u32 a = ak7375_dev->cdef == &ak7377_cdef ? ak7377_addr :
+			ak7375_dev->cdef == &gt9764_cdef ? gt9764_addr :
+			dw9800w_addr;
+
+		if (a > 0x7f) {
+			dev_err(&client->dev, "invalid address override 0x%x\n",
+				a);
+			return -EINVAL;
+		}
+		dev_info(&client->dev, "I2C address override: 7-bit 0x%02x (DT 0x%02x)\n",
+			 a, client->addr);
+		client->addr = a;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(ak7375_supply_names); i++)
 		ak7375_dev->supplies[i].supply = ak7375_supply_names[i];
@@ -272,22 +508,27 @@ static int __maybe_unused ak7375_vcm_suspend(struct device *dev)
 	if (!ak7375_dev->ready)
 		goto power_off;
 
-	for (val = ak7375_dev->focus->val & ~(cdef->ctrl_steps - 1);
-	     val >= 0; val -= cdef->ctrl_steps) {
-		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_position,
-				       val << cdef->shift_pos, 2);
+	if (cdef->proto == AK73XX_PROTO_SHIFTED16) {
+		for (val = ak7375_dev->focus->val & ~(cdef->ctrl_steps - 1);
+		     val >= 0; val -= cdef->ctrl_steps) {
+			ret = ak7375_write_position(ak7375_dev, val);
+			if (ret)
+				dev_err_once(dev, "%s I2C failure: %d\n",
+					     __func__, ret);
+			usleep_range(cdef->ctrl_delay_us,
+				     cdef->ctrl_delay_us + 10);
+		}
+	} else if (cdef->park_pos != 0xffff) {
+		ret = ak7375_write_position(ak7375_dev, cdef->park_pos);
 		if (ret)
-			dev_err_once(dev, "%s I2C failure: %d\n",
+			dev_err_once(dev, "%s park I2C failure: %d\n",
 				     __func__, ret);
 		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
 	}
 
-	if (cdef->has_standby) {
-		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_cont,
-				       cdef->mode_standby, 1);
-		if (ret)
-			dev_err(dev, "%s I2C failure: %d\n", __func__, ret);
-	}
+	ret = ak7375_write_release(ak7375_dev);
+	if (ret)
+		dev_err(dev, "%s I2C failure: %d\n", __func__, ret);
 
 power_off:
 	ret = regulator_bulk_disable(ARRAY_SIZE(ak7375_supply_names),
@@ -336,8 +577,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 			usleep_range(AK7375_RESUME_RETRY_US, AK7375_RESUME_RETRY_US + 500);
 		else
 			usleep_range(cdef->power_delay_us, cdef->power_delay_us + 500);
-		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_cont,
-				       cdef->mode_active, 1);
+		ret = ak7375_write_active(ak7375_dev);
 		if (!ret)
 			break;
 	}
@@ -350,15 +590,22 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	if (tries)
 		dev_info(dev, "answered after %u retries\n", tries);
 
-	for (val = ak7375_dev->focus->val % cdef->ctrl_steps;
-	     val <= ak7375_dev->focus->val;
-	     val += cdef->ctrl_steps) {
-		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_position,
-				       val << cdef->shift_pos, 2);
+	if (cdef->proto == AK73XX_PROTO_SHIFTED16) {
+		for (val = ak7375_dev->focus->val % cdef->ctrl_steps;
+		     val <= ak7375_dev->focus->val;
+		     val += cdef->ctrl_steps) {
+			ret = ak7375_write_position(ak7375_dev, val);
+			if (ret)
+				dev_err_ratelimited(dev, "%s I2C failure: %d\n", __func__, ret);
+			usleep_range(cdef->ctrl_delay_us,
+				     cdef->ctrl_delay_us + 10);
+		}
+	} else {
+		ret = ak7375_write_position(ak7375_dev,
+					    ak7375_dev->focus->val);
 		if (ret)
 			dev_err_ratelimited(dev, "%s I2C failure: %d\n",
-						__func__, ret);
-		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
+					    __func__, ret);
 	}
 
 	ak7375_dev->active = true;
@@ -369,6 +616,9 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 static const struct of_device_id ak7375_of_table[] = {
 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+	{ .compatible = "asahi-kasei,ak7377", .data = &ak7377_cdef, },
+	{ .compatible = "giantec,gt9764", .data = &gt9764_cdef, },
+	{ .compatible = "dongwoon,dw9800w", .data = &dw9800w_cdef, },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, ak7375_of_table);

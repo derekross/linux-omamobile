@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-apu-top.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 APU top power/clock/reset controller
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description: |
+  The MT6878 APU top block (stock compatible "mt6878,apu_top_3") owns the
+  APU RPC, PCU, PLL/ACC and AO register windows. Power-up, PLL/clock
+  configuration and reset are performed by the secure firmware through
+  MTK_SIP_APUSYS_CONTROL (0x8200051e); the non-secure kernel only sequences
+  the SMC calls, polls the RPC status registers and claims the APU supplies.
+
+  Registers are mapped at probe but never read there; the block is unpowered
+  until the runtime PM resume callback runs.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-apu-top
+
+  reg:
+    maxItems: 13
+
+  reg-names:
+    items:
+      - const: sys_vlp
+      - const: sys_spm
+      - const: apu_rcx
+      - const: apu_rcx_dla
+      - const: apu_are
+      - const: apu_vcore
+      - const: apu_md32_mbox
+      - const: apu_rpc
+      - const: apu_pcu
+      - const: apu_ao_ctl
+      - const: apu_acc
+      - const: apu_pll
+      - const: apu_rpctop_mdla
+
+  vapu-supply:
+    description: APU core supply (BUCK_VAPU, MT6319 vbuck3 on oulu); held by ATF in the MP path.
+
+  vcore-supply:
+    description: VCORE supply (BUCK_VCORE).
+
+  vsram-supply:
+    description: APU SRAM supply (BUCK_VSRAM / mt6363_vsram_apu).
+
+required:
+  - compatible
+  - reg
+  - reg-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    apu_top: apu-top@1c000000 {
+        compatible = "mediatek,mt6878-apu-top";
+        reg = <0x1c000000 0x1000>,
+              <0x1c001000 0x1000>,
+              <0x19020000 0x1000>,
+              <0x19040000 0x1000>,
+              <0x190a0000 0x11000>,
+              <0x190e0000 0x4000>,
+              <0x190e1000 0x2000>,
+              <0x190f0000 0x1000>,
+              <0x190f1000 0x1000>,
+              <0x190f2000 0x1000>,
+              <0x190f3000 0x3000>,
+              <0x190f6000 0x3000>,
+              <0x190f7400 0x500>;
+        reg-names = "sys_vlp", "sys_spm", "apu_rcx", "apu_rcx_dla",
+                    "apu_are", "apu_vcore", "apu_md32_mbox", "apu_rpc",
+                    "apu_pcu", "apu_ao_ctl", "apu_acc", "apu_pll",
+                    "apu_rpctop_mdla";
+    };

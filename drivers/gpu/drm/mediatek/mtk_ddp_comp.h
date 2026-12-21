@@ -38,6 +38,8 @@ enum mtk_ddp_comp_type {
 	MTK_DISP_POSTMASK,
 	MTK_DISP_PWM,
 	MTK_DISP_RDMA,
+	MTK_DISP_RSZ,
+	MTK_DISP_TDSHP,
 	MTK_DISP_UFOE,
 	MTK_DISP_WDMA,
 	MTK_DPI,
@@ -48,6 +50,7 @@ enum mtk_ddp_comp_type {
 
 struct mtk_ddp_comp;
 struct cmdq_pkt;
+struct drm_dsc_config;
 struct mtk_ddp_comp_funcs {
 	int (*power_on)(struct device *dev);
 	void (*power_off)(struct device *dev);
@@ -58,6 +61,12 @@ struct mtk_ddp_comp_funcs {
 		       unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
 	void (*start)(struct device *dev);
 	void (*stop)(struct device *dev);
+	void (*reset_eof)(struct device *dev);
+	void (*register_frame_done_cb)(struct device *dev,
+				       void (*frame_done_cb)(void *data),
+				       void *frame_done_cb_data);
+	const struct drm_dsc_config *(*get_dsc)(struct device *dev);
+	void (*set_dsc)(struct device *dev, const struct drm_dsc_config *dsc);
 	void (*register_vblank_cb)(struct device *dev,
 				   void (*vblank_cb)(void *),
 				   void *vblank_cb_data);
@@ -117,6 +126,23 @@ static inline void mtk_ddp_comp_power_off(struct mtk_ddp_comp *comp)
 		pm_runtime_put(comp->dev);
 }
 
+static inline void mtk_ddp_comp_reset_eof(struct mtk_ddp_comp *comp)
+{
+	if (comp && comp->funcs && comp->funcs->reset_eof)
+		comp->funcs->reset_eof(comp->dev);
+}
+
+static inline void mtk_ddp_comp_register_frame_done_cb(struct mtk_ddp_comp *comp,
+						       void (*cb)(void *),
+						       void *data)
+{
+	if (comp && comp->funcs && comp->funcs->register_frame_done_cb)
+		comp->funcs->register_frame_done_cb(comp->dev, cb, data);
+}
+
+bool mtk_ddp_comp_dsc_reset_eof_enabled(void);
+void mtk_ddp_comp_frame_done(void *data);
+
 static inline int mtk_ddp_comp_clk_enable(struct mtk_ddp_comp *comp)
 {
 	if (comp->funcs && comp->funcs->clk_enable)
@@ -159,6 +185,21 @@ static inline void mtk_ddp_comp_stop(struct mtk_ddp_comp *comp)
 {
 	if (comp->funcs && comp->funcs->stop)
 		comp->funcs->stop(comp->dev);
+}
+
+static inline const struct drm_dsc_config *
+mtk_ddp_comp_get_dsc(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->get_dsc)
+		return comp->funcs->get_dsc(comp->dev);
+	return NULL;
+}
+
+static inline void mtk_ddp_comp_set_dsc(struct mtk_ddp_comp *comp,
+					const struct drm_dsc_config *dsc)
+{
+	if (comp->funcs && comp->funcs->set_dsc)
+		comp->funcs->set_dsc(comp->dev, dsc);
 }
 
 static inline void mtk_ddp_comp_register_vblank_cb(struct mtk_ddp_comp *comp,

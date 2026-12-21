@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-mdla.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 MDLA v3.5 controller
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  MDLA v3.5 NPU core attached to the APU subsystem. The core is controlled by
+  the APU RV33 firmware through the mdla-tx/mdla-rx rpmsg endpoints; this node
+  only describes the core version, count and the APU it belongs to.
+  There is no open-source MDLA compiler or runtime; a handcrafted command
+  buffer can be submitted through /dev/mdlactl once the firmware protocol is
+  wired up.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-mdla
+
+  mediatek,apu:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the APU RV33 controller that owns the MDLA firmware.
+
+  core-num:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 16
+
+  version:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: MDLA IP version (0x68780305 for MT6878 MDLA v3.5).
+
+  dma-ranges: true
+
+  iommus:
+    maxItems: 1
+
+  "#address-cells":
+    const: 2
+
+  "#size-cells":
+    const: 2
+
+required:
+  - compatible
+  - mediatek,apu
+  - core-num
+  - version
+
+additionalProperties: false
+
+examples:
+  - |
+    mdla: mdla {
+        compatible = "mediatek,mt6878-mdla";
+        mediatek,apu = <&apusys_rv>;
+        core-num = <1>;
+        version = <0x68780305>;
+        #address-cells = <2>;
+        #size-cells = <2>;
+    };

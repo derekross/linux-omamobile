@@ -13,6 +13,7 @@ properties:
   compatible:
     oneOf:
       - const: fcs,fsa4480
+      - const: fsa,fsa4480-i2c
       - items:
           - enum:
               - ocs,ocp96011
@@ -69,14 +70,27 @@ properties:
                   - AUX+ connected to SBU2
                   - AUX- connected to SBU1
 
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+
 required:
   - compatible
   - reg
-  - port
 
 allOf:
   - $ref: usb-switch.yaml#
-  - $ref: usb-switch-ports.yaml#
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: fsa,fsa4480-i2c
+    then:
+      anyOf:
+        - required:
+            - port
+        - required:
+            - ports
 
 additionalProperties: false
 

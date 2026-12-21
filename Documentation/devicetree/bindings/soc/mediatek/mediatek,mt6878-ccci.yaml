@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-ccci.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 modem control and communication interface (CCCI)
+
+maintainers:
+  - Jan Benedikt <karagos01@gmail.com>
+
+description: |
+  The MT6878 integrated modem (MD1) is loaded and authenticated by the
+  bootloader from the modem partition. Linux talks to it through the CCIF
+  mailbox registers, shared-memory rings in the AP/MD carveouts and the
+  DPMAIF v3 data queues, which are exported as CCCI character devices and
+  ccmni network interfaces.
+
+  The driver never opens block devices and never writes the modem firmware
+  or NV partitions (modem_a/b, mcf_ota_a/b, nvram, nvcfg, nvdata, md_sec,
+  persist). The firmware has to remain the stock, bootloader-verified image.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-ccci
+
+  reg:
+    items:
+      - description: AP CCIF0 registers
+      - description: MD CCIF0 registers
+      - description: INFRACFG registers
+      - description: SPM registers
+      - description: TOPCKGEN registers
+      - description: INFRACFG AO registers
+      - description: NEMICFG registers
+      - description: DPMAIF AO registers
+      - description: DPMAIF PD registers
+
+  reg-names:
+    items:
+      - const: ap-ccif
+      - const: md-ccif
+      - const: infracfg
+      - const: spm
+      - const: topckgen
+      - const: infracfg-ao
+      - const: nemicfg
+      - const: dpmaif-ao
+      - const: dpmaif-pd
+
+  interrupts:
+    minItems: 3
+    items:
+      - description: CCIF0 interrupt
+      - description: CCIF0 exception interrupt
+      - description: DPMAIF receive interrupt
+      - description: modem watchdog interrupt
+      - description: second DPMAIF receive interrupt
+
+  interrupt-names:
+    minItems: 3
+    items:
+      - const: ccif
+      - const: ccif-ex
+      - const: dpmaif
+      - const: wdt
+      - const: dpmaif2
+
+  memory-region:
+    description: |
+      Optional phandles to the bootloader tag area, the non-cacheable AP/MD
+      shared memory and the cached AP/MD shared memory, in that order. If
+      omitted, the driver finds the carveouts by their compatible strings in
+      the nodes the bootloader appends to /reserved-memory
+      (mediatek,ccci_tag_mem, mediatek,ap_md_nc_smem, mediatek,ap_md_c_smem).
+      The bootloader also fills the 32-byte ccci,modem_info_v2 property with
+      the tag area address, size, flags and version at boot.
+    items:
+      - description: bootloader CCCI tag area
+      - description: non-cacheable AP/MD shared memory
+      - description: cached AP/MD shared memory
+
+  ccci,modem_info_v2:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 8
+    maxItems: 8
+    description:
+      Bootloader-written modem load information (tag area address and size,
+      error codes, format version, tag count and load flags).
+
+  firmware-name:
+    description: |
+      Optional read-only check of a copy of the modem image from the user's
+      own device (for example "mediatek/mt6878/modem.img"). The driver only
+      validates the mtk md1rom header and never loads it into the modem or
+      writes it anywhere.
+
+  md-vmodem-supply:
+    description: Modem core supply (0.8 V on MT6878)
+
+  md-vsram-supply:
+    description: Modem SRAM supply (0.8 V on MT6878)
+
+  md-vdigrf-supply:
+    description: Modem digital RF supply (0.7 V on MT6878)
+
+  clocks:
+    maxItems: 8
+
+  clock-names:
+    maxItems: 8
+
+  wakeup-source:
+    type: boolean
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <1>;
+
+        modem@10209000 {
+            compatible = "mediatek,mt6878-ccci";
+            reg = <0x0 0x10209000 0x1000>,
+                  <0x0 0x1020a000 0x1000>,
+                  <0x0 0x1020e000 0x1000>,
+                  <0x0 0x1c001000 0x1000>,
+                  <0x0 0x10000000 0x1000>,
+                  <0x0 0x10001000 0x1000>,
+                  <0x0 0x10270000 0x1000>,
+                  <0x0 0x10014000 0x1000>,
+                  <0x0 0x1022d000 0x1000>;
+            reg-names = "ap-ccif", "md-ccif", "infracfg", "spm", "topckgen",
+                        "infracfg-ao", "nemicfg", "dpmaif-ao", "dpmaif-pd";
+            interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-names = "ccif", "ccif-ex", "dpmaif";
+        };
+    };

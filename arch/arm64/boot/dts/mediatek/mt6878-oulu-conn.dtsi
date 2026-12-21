@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Moto Edge 2025 (oulu, XT2519V) connectivity subsystem: connsys, WiFi,
+ * Bluetooth and GNSS, with the MT6637 A-die (CONNAC2).
+ *
+ * Hardware description derived from the stock oulu DT/DTBO
+ * (Motorola kernel-kernel_device_modules-6.1, GPL-2.0, commit
+ * e247395aa6017b7c7ed19ab7d3ffaa107075e9f2, mt6878.dts and
+ * mt6878-oulu-common-overlay.dtsi) and the MT6878 Plinius mainline port
+ * (karagos01/linux plinius, GPL-2.0-only).
+ *
+ * Stock-LK boot contract (oulu lk__lk.bin platform_load_connsys 0x5076eaf4):
+ * - it looks up /soc/consys or /consys, /soc/gps or /gps, /soc/wifi or
+ *   /wifi and /soc/connscp or /connscp;
+ * - from the consys node it reads mot-sku, emi-size, ro-emi-size,
+ *   rw-emi-size, ro-bt-emi-size, ro-gps-emi-size, ro-wifi-emi-size,
+ *   emi-alignment and emi-max-addr, rewrites compatible to
+ *   "mediatek,mt6878-6637-consys" and patches emi-addr (64-bit) with the
+ *   runtime mblock base;
+ * - from the wifi node it reads emi-size, emi-alignment and emi-max-addr,
+ *   allocates the WiFi DMA mblock and attaches it as memory-region;
+ * - from the gps node it reads emi-size and patches emi-addr;
+ * - from connscp it reads scp-shm-size, scp-remap-offset and
+ *   scp-remap-size (offsets relative to the combined consys allocation).
+ * The kernel therefore must NOT describe a static reserved-memory reg for
+ * these mblocks (LK's mblock conflict check rejects overlaps); mtk-connsys
+ * and mtk-connsys-gnss read the bootloader-patched emi-addr instead.
+ *
+ * All four nodes are disabled by default: enable them through a bring-up
+ * board DTS / overlay after the EMI, owner NVRAM and RF prerequisites.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+#include "mt6878-pinfunc.h"
+
+/ {
+	/*
+	 * Root placement makes the node reachable at both /consys (LK) and
+	 * as the mainline connsys platform device. LK rewrites compatible to
+	 * "mediatek,mt6878-6637-consys" (also matched by mtk-connsys).
+	 */
+	oulu_connsys: consys@18000000 {
+		compatible = "mediatek,mt6878-connsys";
+		reg = <0x0 0x18000000 0x0 0x80000>,
+		      <0x0 0x1c00d000 0x0 0x1000>;
+		reg-names = "conn", "srclken-rc";
+		/* LK patches the 64-bit runtime base here (zero until then) */
+		emi-addr = /bits/ 64 <0x0>;
+		emi-size = <0xc00000>;
+		ro-bt-emi-size = <0x2e0000>;
+		ro-gps-emi-size = <0xa0000>;
+		ro-wifi-emi-size = <0x300000>;
+		ro-emi-size = <0x680000>;
+		rw-emi-size = <0x480000>;
+		emi-alignment = <0x100000>;
+		emi-max-addr = <0x90000000>;
+		mot-sku = <0>;	/* MT6637 */
+		power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+		mediatek,topckgen = <&topckgen>;
+		pinctrl-names = "default", "sleep", "adie-cfg";
+		pinctrl-0 = <&conn_pins_default>;
+		pinctrl-1 = <&conn_pins_sleep>;
+		pinctrl-2 = <&conn_pins_adie_cfg>;
+		vrfio18-supply = <&mt6363_vrfio18>;
+		vcn13-supply = <&mt6363_vcn13>;
+		vcn33-1-supply = <&mt6369_vcn33_1>;
+		vcn33-2-supply = <&mt6369_vcn33_2>;
+		vant18-supply = <&mt6369_vant18>;
+		status = "disabled";
+	};
+
+	oulu_bluetooth: bluetooth@18800000 {
+		compatible = "mediatek,mt6878-bluetooth";
+		reg = <0x0 0x18000000 0x0 0x61000>,
+		      <0x0 0x18800000 0x0 0x21000>;
+		reg-names = "conn", "bgf";
+		interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,connsys = <&oulu_connsys>;
+		/*
+		 * The firmware has no valid BD address of its own; add
+		 * local-bd-address = [..] from the phone's own stock
+		 * nvdata/APCFG/APRDEB/BT_Addr in a per-device overlay. Never
+		 * commit a real address here.
+		 */
+		status = "disabled";
+	};
+
+	oulu_gnss: gps@18c00000 {
+		compatible = "mediatek,mt6878-gps";
+		reg = <0x0 0x18c00000 0x0 0x100000>,
+		      <0x0 0x18000000 0x0 0x100000>;
+		reg-names = "conn_gps", "conn_infra";
+		/* link0 data/nodata/mcub, link1 data/nodata/mcub, dma */
+		interrupts = <GIC_SPI 379 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 380 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 381 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 382 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 383 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 389 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 129 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,connsys = <&oulu_connsys>;
+		/* LK patches the 64-bit runtime base here (zero until then) */
+		emi-addr = /bits/ 64 <0x0>;
+		emi-size = <0x100000>;
+		/*
+		 * Stock claims GPIO143/144 for the external L1/L5 eLNA, but
+		 * those pads are also I2C9 SCL/SDA on oulu (NFG1000 gauge).
+		 * Keep the state defined but unreferenced until the pin
+		 * ownership is resolved; attaching it would fight I2C9.
+		 */
+		status = "disabled";
+	};
+
+	/*
+	 * Stock connscp node consumed by LK's platform_load_connsys for the
+	 * SCP shared-memory remap validation (no mainline driver).
+	 */
+	connscp {
+		compatible = "mediatek,mt6897-conn_scp";
+		scp-shm-size = <0x20000>;
+		scp-remap-offset = <0x2100000>;
+		scp-remap-size = <0x20000>;
+		scp-remap-addr = <0>;
+		ipi-mbox-size = <0x40>;
+		status = "disabled";
+	};
+};
+
+/*
+ * Place the WiFi device on the SoC simple-bus: it shares the 0x18000000 base
+ * with connsys, so keeping both under the root node trips dtc's
+ * unique_unit_address warning even though only the WiFi block spans 0x700000.
+ * LK finds it at /soc/wifi, reads the emi-* sizing properties, and attaches
+ * the WiFi DMA reserved-memory node it creates as memory-region.
+ */
+&soc {
+	oulu_wifi: wifi@18000000 {
+		compatible = "mediatek,mt6878-wifi";
+		reg = <0x0 0x18000000 0x0 0x700000>;
+		interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
+		emi-size = <0x1400000>;
+		emi-alignment = <0x1000000>;
+		emi-max-addr = <0xc0000000>;
+		mediatek,connsys = <&oulu_connsys>;
+		status = "disabled";
+	};
+};
+
+&oulu_pio {
+	conn_pins_default: conn-default-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO173__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO174__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO175__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO176__FUNC_CONN_HRST_B>,
+				 <PINMUX_GPIO177__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO178__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO179__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO180__FUNC_CONN_WF_CTRL2>,
+				 <PINMUX_GPIO181__FUNC_CONN_WF_CTRL3>,
+				 <PINMUX_GPIO182__FUNC_CONN_WF_CTRL4>;
+			drive-strength = <4>;
+		};
+	};
+
+	/* CONN_WF_CTRL2 low selects a 26 MHz clock while the A-die is set up */
+	conn_pins_adie_cfg: conn-adie-cfg-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO173__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO174__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO175__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO176__FUNC_CONN_HRST_B>,
+				 <PINMUX_GPIO177__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO178__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO179__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO181__FUNC_CONN_WF_CTRL3>,
+				 <PINMUX_GPIO182__FUNC_CONN_WF_CTRL4>;
+			drive-strength = <4>;
+		};
+
+		pins-clk-sel {
+			pinmux = <PINMUX_GPIO180__FUNC_GPIO180>;
+			output-low;
+		};
+	};
+
+	conn_pins_sleep: conn-sleep-pins {
+		pins-conn {
+			pinmux = <PINMUX_GPIO172__FUNC_GPIO172>,
+				 <PINMUX_GPIO173__FUNC_GPIO173>,
+				 <PINMUX_GPIO174__FUNC_GPIO174>,
+				 <PINMUX_GPIO175__FUNC_GPIO175>,
+				 <PINMUX_GPIO176__FUNC_GPIO176>,
+				 <PINMUX_GPIO177__FUNC_GPIO177>,
+				 <PINMUX_GPIO178__FUNC_GPIO178>,
+				 <PINMUX_GPIO179__FUNC_GPIO179>,
+				 <PINMUX_GPIO180__FUNC_GPIO180>,
+				 <PINMUX_GPIO181__FUNC_GPIO181>,
+				 <PINMUX_GPIO182__FUNC_GPIO182>;
+		};
+	};
+
+	/* External GPS L1/L5 eLNA enables (conflicts with I2C9 pins) */
+	gps_elna_pins: gps-elna-pins {
+		pins-elna {
+			pinmux = <PINMUX_GPIO143__FUNC_GPIO143>,
+				 <PINMUX_GPIO144__FUNC_GPIO144>;
+			output-high;
+		};
+	};
+};

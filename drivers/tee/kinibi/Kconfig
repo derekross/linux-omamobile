@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config KINIBI_MOBICORE
+	tristate "Trustonic Kinibi FF-A MobiCore TEE driver"
+	depends on ARM64 && OF && ARM_FFA_TRANSPORT
+	help
+	  Driver for the Trustonic Kinibi TEE running as an FF-A secure
+	  partition (SP) under an SPMD/SPMC (ATF) or a hypervisor such as
+	  MediaTek GenieZone.
+
+	  It exposes the MobiCore character devices /dev/mobicore (admin,
+	  used by mcDriverDaemon) and /dev/mobicore-user (client sessions),
+	  and talks to Kinibi over FF-A memory sharing and direct messages.
+	  The TEE firmware itself is verified and loaded by the bootloader
+	  before Linux starts; this driver does not load it.
+
+	  The driver is a port of Trustonic's GPL-2.0 Kinibi kernel driver
+	  as published in the MT6878 vendor kernel source.  To compile this
+	  driver as a module, choose M here: the module will be called
+	  kinibi-mobicore.
+
+config KINIBI_MOBICORE_DEBUG
+	bool "Trustonic Kinibi MobiCore verbose debug logging"
+	depends on KINIBI_MOBICORE
+	help
+	  Enable verbose development logging in the Kinibi MobiCore driver.

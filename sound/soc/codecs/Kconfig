@@ -2861,6 +2861,17 @@ config SND_SOC_MT6359_ACCDET
 	  for ASoC codec soc-jack detection mechanism.
 	  Select N if you don't have jack on board.
 
+config SND_SOC_MT6369
+	tristate "MediaTek MT6369 Codec"
+	depends on REGMAP
+	help
+	  Enable support for the audio codec inside the MediaTek MT6369 SPMI
+	  sub-PMIC. It provides the downlink (playback) path to the receiver,
+	  headphone and line-out and the uplink (microphone) capture path.
+	  The codec obtains the MT6369 register map from its parent MFD
+	  device, and the 26 MHz audio DCXO buffer helpers from the companion
+	  MT6685 PMIC driver when that is enabled.
+
 config SND_SOC_MT6660
 	tristate "Mediatek MT6660 Speaker Amplifier"
 	depends on I2C

@@ -74,6 +74,8 @@ properties:
           - mediatek,mt2712-m4u  # generation two
           - mediatek,mt6779-m4u  # generation two
           - mediatek,mt6795-m4u  # generation two
+          - mediatek,mt6878-apu-iommu        # generation two
+          - mediatek,mt6878-disp-iommu       # generation two
           - mediatek,mt6893-iommu-mm         # generation two
           - mediatek,mt8167-m4u  # generation two
           - mediatek,mt8173-m4u  # generation two
@@ -113,6 +115,11 @@ properties:
   mediatek,infracfg:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The phandle to the mediatek infracfg syscon
+
+  table_id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      GZ/MTEE hyp_mmu table selector used to identify this IOMMU instance.
 
   mediatek,larbs:
     $ref: /schemas/types.yaml#/definitions/phandle-array
@@ -163,6 +170,7 @@ allOf:
               - mediatek,mt2701-m4u
               - mediatek,mt2712-m4u
               - mediatek,mt6795-m4u
+              - mediatek,mt6878-disp-iommu
               - mediatek,mt6893-iommu-mm
               - mediatek,mt8173-m4u
               - mediatek,mt8186-iommu-mm
@@ -213,6 +221,7 @@ allOf:
           compatible:
             contains:
               enum:
+                - mediatek,mt6878-apu-iommu
                 - mediatek,mt8188-iommu-infra
                 - mediatek,mt8189-iommu-apu
                 - mediatek,mt8189-iommu-infra

@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Modular camera description for the Moto Edge 2025 (oulu, MT6878).
+ *
+ * Include this from the oulu board DTS once the MT6878 SoC DTSI provides
+ * the labels used here: &soc, &topckgen, &oulu_pio, &spm, &gce, &oulu_i2c2/3/4/7/8/10
+ * (added in mt6878-oulu-soc.dtsi) and &smi_common_disp. With the camera nodes disabled by default, an
+ * overlay enables one gate at a time (see device/oulu/ports/camera.md).
+ *
+ * Node data (addresses, IRQs, supplies, GPIOs, clock IDs, mux ids) comes
+ * from Motorola's GPL MT6878 oulu device tree sources:
+ *   cust_oulu_camera_v4l2.dtsi, mot-oulu-external-camera-pmic.dtsi,
+ *   mt6878.dts (MMI-V2VDS35.63-38-4-1-2 / W1VDS 6.1.157), GPL-2.0.
+ * Platform nodes and properties follow the mainline ISP7.x SENINF/CAMSV
+ * drivers and the AW37004/SGM37864/DW9784/IMX896 drivers on this branch.
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+#include "mt6878-pinfunc.h"
+
+/* --------------------------------------------------------------------------
+ * Fixed GPIO camera rails (MT6369/GPIO switches, from cust_oulu_camera_v4l2)
+ */
+
+/ {
+	cam_ext_1v35: regulator-cam-ext-1v35 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_ext_1v35";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+		gpio = <&oulu_pio 58 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+		status = "disabled";
+	};
+
+	cam_iovdd_ldo: regulator-cam-iovdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_iovdd_gpio_regulator";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&oulu_pio 193 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_rm_avdd_ldo: regulator-cam-rm-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rm_avdd_gpio_regulator";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&oulu_pio 18 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_rm_afdd_ldo: regulator-cam-rm-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rm_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&oulu_pio 21 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_ft_afdd_ldo: regulator-cam-ft-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "ft_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&oulu_pio 20 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_rw_afdd_ldo: regulator-cam-rw-afdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rw_afdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&oulu_pio 22 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_oisvdd_ldo: regulator-cam-oisvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_oisvdd_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&oulu_pio 194 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	cam_oidvin_ldo: regulator-cam-oidvin {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_oidvin_gpio_regulator";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&oulu_pio 23 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+};
+
+/* --------------------------------------------------------------------------
+ * CAMTG MCLK and reset/HWEN pins
+ *
+ * mtk-paris rev1 drive-strength is in mA for DRV_GRP4 (valid 2..16 step 2).
+ * The stock vendor DT uses raw index 1 (its "4ma" state), which equals
+ * mainline drive-strength <4> (field value (4/2-1)*1 = 1). <1> is rejected
+ * by mtk_pinconf_drive_set_rev1 (-ENOTSUPP) and fails the whole pinctrl
+ * default state ("pin_config_group_set op failed for group 94").
+ */
+
+&oulu_pio {
+	camera_pins_cam0_mclk: camera-pins-cam0-mclk-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO94__FUNC_CMMCLK2>;
+			drive-strength = <4>;
+		};
+	};
+
+	camera_pins_cam0_rst: camera-pins-cam0-rst-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO26__FUNC_GPIO26>;
+			slew-rate = <1>;
+		};
+	};
+
+	camera_pins_cam1_mclk: camera-pins-cam1-mclk-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO96__FUNC_CMMCLK4>;
+			drive-strength = <4>;
+		};
+	};
+
+	camera_pins_cam1_rst: camera-pins-cam1-rst-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO82__FUNC_GPIO82>;
+			slew-rate = <1>;
+		};
+	};
+
+	camera_pins_cam2_mclk: camera-pins-cam2-mclk-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO95__FUNC_CMMCLK3>;
+			drive-strength = <4>;
+		};
+	};
+
+	camera_pins_cam2_rst: camera-pins-cam2-rst-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO25__FUNC_GPIO25>;
+			slew-rate = <1>;
+		};
+	};
+
+	camera_pins_cam4_mclk: camera-pins-cam4-mclk-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO93__FUNC_CMMCLK1>;
+			drive-strength = <4>;
+		};
+	};
+
+	camera_pins_cam4_rst: camera-pins-cam4-rst-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO27__FUNC_GPIO27>;
+			slew-rate = <1>;
+		};
+	};
+
+	/*
+	 * Camera I2C bus pin states (stock GPIO mux; the camera fragment has
+	 * no stock pinctrl nodes, so rely on these instead of bootloader state).
+	 */
+	camera_pins_i2c2: camera-pins-i2c2-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO129__FUNC_SCL2>,
+				 <PINMUX_GPIO130__FUNC_SDA2>;
+		};
+	};
+
+	camera_pins_i2c3: camera-pins-i2c3-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO131__FUNC_SCL3>,
+				 <PINMUX_GPIO132__FUNC_SDA3>;
+		};
+	};
+
+	camera_pins_i2c4: camera-pins-i2c4-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO133__FUNC_SCL4>,
+				 <PINMUX_GPIO134__FUNC_SDA4>;
+		};
+	};
+
+	camera_pins_i2c7: camera-pins-i2c7-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO139__FUNC_SCL7>,
+				 <PINMUX_GPIO140__FUNC_SDA7>;
+		};
+	};
+
+	camera_pins_i2c8: camera-pins-i2c8-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO141__FUNC_SCL8>,
+				 <PINMUX_GPIO142__FUNC_SDA8>;
+		};
+	};
+};
+
+/* --------------------------------------------------------------------------
+ * Camera subsystem platform nodes
+ */
+
+&soc {
+	/*
+	 * SENINF endpoints carry data-lanes matching the remote sensor so
+	 * mtk_cam-seninf accepts the remote lane count (remote_lanes <=
+	 * local_lanes). bus-type stays on the sensor endpoint and is read from
+	 * there by the driver (DT 1 = C-PHY, 4 = D-PHY).
+	 */
+	seninf: seninf@1a00e000 {
+		compatible = "mediatek,mt6878-seninf-core";
+		reg = <0 0x1a00e000 0 0x18000>,
+		      <0 0x11c80000 0 0x30000>;
+		reg-names = "base", "ana-rx";
+		interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_CAM_MAIN>,
+				<&spm MT6878_POWER_DOMAIN_CSI_RX>;
+		clocks = <&camsys_main CLK_CAM_MAIN_SENINF>,
+			 <&camsys_main CLK_CAM_MAIN_CAM>,
+			 <&camsys_main CLK_CAM_MAIN_CAMTG>,
+			 <&topckgen CLK_TOP_SENINF_SEL>,
+			 <&topckgen CLK_TOP_SENINF1_SEL>,
+			 <&topckgen CLK_TOP_SENINF2_SEL>,
+			 <&topckgen CLK_TOP_SENINF3_SEL>,
+			 <&topckgen CLK_TOP_CAMTM_SEL>;
+		clock-names = "cam-seninf", "cam-cam", "cam-camtg",
+			      "seninf0", "seninf1", "seninf2", "seninf3",
+			      "camtm";
+		/* 312 MHz, the lowest seninf operating point (stock: 312 MHz) */
+		assigned-clocks = <&topckgen CLK_TOP_SENINF_SEL>,
+				  <&topckgen CLK_TOP_SENINF1_SEL>,
+				  <&topckgen CLK_TOP_SENINF2_SEL>,
+				  <&topckgen CLK_TOP_SENINF3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
+					 <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
+					 <&topckgen CLK_TOP_UNIVPLL_D4_D2>,
+					 <&topckgen CLK_TOP_UNIVPLL_D4_D2>;
+		status = "disabled";
+
+		seninf_csi_port_0: seninf-csi-port-0 {
+			compatible = "mediatek,mt6878-seninf";
+			csi-port = "0";
+			status = "disabled";
+
+			port {
+				seninf_csi_port_0_in: endpoint {
+					remote-endpoint = <&sensor1_out>;
+					data-lanes = <1 2 3 4>;
+				};
+			};
+		};
+
+		seninf_csi_port_1: seninf-csi-port-1 {
+			compatible = "mediatek,mt6878-seninf";
+			csi-port = "1";
+			dphy-settle-delay-dt = <20>;
+			cphy-settle-delay-dt = <73>;
+			status = "disabled";
+
+			port {
+				seninf_csi_port_1_in: endpoint {
+					remote-endpoint = <&sensor0_out>;
+					data-lanes = <1 2 3>;
+				};
+			};
+		};
+
+		seninf_csi_port_2: seninf-csi-port-2 {
+			compatible = "mediatek,mt6878-seninf";
+			csi-port = "2";
+			hs-trail-parameter = <0x20>;
+			status = "disabled";
+
+			port {
+				seninf_csi_port_2_in: endpoint {
+					remote-endpoint = <&sensor4_out>;
+					data-lanes = <1 2 3 4>;
+				};
+			};
+		};
+
+		seninf_csi_port_3: seninf-csi-port-3 {
+			compatible = "mediatek,mt6878-seninf";
+			csi-port = "3";
+			status = "disabled";
+
+			port {
+				seninf_csi_port_3_in: endpoint {
+					remote-endpoint = <&sensor2_out>;
+					data-lanes = <1 2 3 4>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * CAMSV5 (stock camsv5@1a104000, id 4, cammux 0x20). The Plinius
+	 * driver maps base/inner/dma/scq/camsys and takes phandles to every
+	 * SENINF port it may be fed from.
+	 */
+	camsv5: camsv@1a104000 {
+		compatible = "mediatek,mt6878-camsv";
+		reg = <0 0x1a104000 0 0x1000>,
+		      <0 0x1a10c000 0 0x1000>,
+		      <0 0x1a114000 0 0x1000>,
+		      <0 0x1a124000 0 0x1000>,
+		      <0 0x1a000000 0 0x1000>;
+		reg-names = "base", "inner", "dma", "scq", "camsys";
+		interrupts = <GIC_SPI 663 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 664 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 665 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "done", "err", "sof";
+		power-domains = <&spm MT6878_POWER_DOMAIN_CAM_MAIN>;
+		clocks = <&camsys_main CLK_CAM_MAIN_CAM>,
+			 <&camsys_main CLK_CAM_MAIN_LARB29>,
+			 <&camsys_main CLK_CAM_MAIN_CAMSV_TOP>,
+			 <&camsys_main CLK_CAM_MAIN_CAM2MM0_GALS>,
+			 <&camsys_main CLK_CAM_MAIN_CAM2MM1_GALS>,
+			 <&camsys_main CLK_CAM_MAIN_CAMSV_E_CON_1>,
+			 <&topckgen CLK_TOP_CAM_SEL>,
+			 <&topckgen CLK_TOP_CAMTM_SEL>;
+		clock-names = "cam", "larb", "camsv-top", "gals0", "gals1",
+			      "camsv", "top-cam", "top-camtm";
+		mediatek,camsv-id = <4>;
+		mediatek,cammux-id = <0x20>;
+		mediatek,seninf = <&seninf_csi_port_0>,
+				  <&seninf_csi_port_1>,
+				  <&seninf_csi_port_2>,
+				  <&seninf_csi_port_3>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,gce = <&gce>;
+		iommus = <&disp_iommu M4U_L29_P2_CAMSV_CQI_E4>,
+			 <&disp_iommu M4U_L29_P6_CAMSV_E4_WDMA>;
+		status = "disabled";
+	};
+
+	/* Camera SMI larb: CAMSV5's write DMA port (stock smi_larb29) */
+	smi_larb29: smi@1a004000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1a004000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <29>;
+		clocks = <&camsys_main CLK_CAM_MAIN_LARB29>,
+			 <&camsys_main CLK_CAM_MAIN_CAM2MM0_GALS>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6878_POWER_DOMAIN_CAM_MAIN>;
+		status = "disabled";
+	};
+};
+
+/*
+ * CAMSV5 goes through the display IOMMU via larb29 (stock port IDs).
+ * larb_gce and larb29 both resolve to smi_common_disp; mtk_iommu requires
+ * all larbs attached to one IOMMU to share the same smi-common.
+ */
+&disp_iommu {
+	mediatek,larbs = <&smi_larb_gce &smi_larb29>;
+};
+
+/* --------------------------------------------------------------------------
+ * I2C: sensors, camera LDO PMICs, tele OIS and flash LED
+ */
+
+&oulu_i2c8 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c8>;
+
+	/* Main: Sony IMX896, C-PHY 3-lane on SENINF port 1 */
+	sensor0: sensor@10 {
+		compatible = "sony,imx896";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&oulu_pio 26 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_pins_cam0_mclk &camera_pins_cam0_rst>;
+		dovdd-supply = <&cam_iovdd_ldo>;
+		avdd-supply = <&cam_rm_avdd_ldo>;
+		avdd2-supply = <&cam_rm_avdd2_ldo>;
+		dvdd-supply = <&cam_rm_dvdd_ldo>;
+		afvdd-supply = <&cam_rm_afdd_ldo>;
+		firmware-name = "omamobile/camera/imx896-main.bin";
+		lens-focus = <&camera_af_main>;
+		/* Android back orientation 90 -> libcamera Rotation 270 (live upright) */
+		orientation = <1>;
+		rotation = <270>;
+		status = "disabled";
+
+		port {
+			sensor0_out: endpoint {
+				bus-type = <1>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1200000000>;
+				remote-endpoint = <&seninf_csi_port_1_in>;
+			};
+		};
+	};
+
+	/* Main AF VCM: AK7377 at live-verified 7-bit 0x0c (10-bit split-position DAC) */
+	camera_af_main: camera-af-main@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+		vdd-supply = <&cam_rm_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
+	};
+};
+
+&oulu_i2c4 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c4>;
+
+	/* Front: Samsung S5KJNS, D-PHY 4-lane on SENINF port 0 */
+	sensor1: sensor@10 {
+		compatible = "samsung,s5kjn1s";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG5_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&oulu_pio 82 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_pins_cam1_mclk &camera_pins_cam1_rst>;
+		dvdd-supply = <&cam_f_dvdd_ldo>;
+		avdd-supply = <&cam_f_avdd_ldo>;
+		dovdd-supply = <&cam_iovdd_ldo>;
+		lens-focus = <&camera_af_front>;
+		/* Android front orientation 270 -> libcamera Rotation 90 */
+		orientation = <0>;
+		rotation = <90>;
+		status = "disabled";
+
+		port {
+			sensor1_out: endpoint {
+				bus-type = <4>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&seninf_csi_port_0_in>;
+			};
+		};
+	};
+
+	/* Front AF VCM: GT9764 at 7-bit 0x0c */
+	camera_af_front: camera-af-front@c {
+		compatible = "giantec,gt9764";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ft_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
+	};
+};
+
+&oulu_i2c2 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c2>;
+
+	/* Rear ultra-wide: Samsung S5KJNS, D-PHY 4-lane on SENINF port 3 */
+	sensor2: sensor@10 {
+		compatible = "samsung,s5kjns-uw";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&oulu_pio 25 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_pins_cam2_mclk &camera_pins_cam2_rst>;
+		avdd-supply = <&cam_rw_avdd_ldo>;
+		dvdd-supply = <&cam_rw_dvdd_ldo>;
+		dovdd-supply = <&cam_iovdd_ldo>;
+		lens-focus = <&camera_af_uw>;
+		/* Android back orientation 90; live-verified libcamera Rotation 90 (was 270, upside down) */
+		orientation = <1>;
+		rotation = <90>;
+		status = "disabled";
+
+		port {
+			sensor2_out: endpoint {
+				bus-type = <4>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <700000000>;
+				remote-endpoint = <&seninf_csi_port_3_in>;
+			};
+		};
+	};
+
+	/* Rear ultra-wide AF VCM: DW9800W at live-verified 7-bit 0x0c */
+	camera_af_uw: camera-af-wide@c {
+		compatible = "dongwoon,dw9800w";
+		reg = <0x0c>;
+		vdd-supply = <&cam_rw_afdd_ldo>;
+		vio-supply = <&cam_iovdd_ldo>;
+		status = "disabled";
+	};
+};
+
+&oulu_i2c7 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c7>;
+
+	/* Telephoto: Samsung S5K3K1, D-PHY 4-lane on SENINF port 2 */
+	sensor4: sensor@10 {
+		compatible = "samsung,s5k3k1";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UVPLL192M_D8>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&oulu_pio 27 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_pins_cam4_mclk &camera_pins_cam4_rst>;
+		avdd-supply = <&cam_rt_avdd_ldo>;
+		dvdd-supply = <&cam_rt_dvdd_ldo>;
+		dovdd-supply = <&cam_iovdd_ldo>;
+		lens-focus = <&camera_ois_tele>;
+		/* Android back orientation 90 -> libcamera Rotation 270 */
+		orientation = <1>;
+		rotation = <270>;
+		status = "disabled";
+
+		port {
+			sensor4_out: endpoint {
+				bus-type = <4>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <995000000>;
+				remote-endpoint = <&seninf_csi_port_2_in>;
+			};
+		};
+	};
+
+	/*
+	 * Tele OIS + AF: Dongwoon DW9784 at 0x2a. The driver boots the
+	 * controller's factory-flashed DSP firmware and exposes the 12-bit AF
+	 * target; it does not upload firmware-name to MTP flash.  Stock also has
+	 * a main3_vcm@0a placeholder node: that driver is a DW9784 wrapper whose
+	 * runtime ioctl overrides client->addr to 0x54>>1 = 0x2a, so DW9784 @2a
+	 * is the actual tele focus device and is used as sensor4 lens-focus.
+	 */
+	camera_ois_tele: camera-ois-tele@2a {
+		compatible = "mediatek,mot-tele-dw9784";
+		reg = <0x2a>;
+		rst-supply = <&cam_iovdd_ldo>;
+		vdd-supply = <&cam_oisvdd_ldo>;
+		vin-supply = <&cam_oidvin_ldo>;
+		firmware-name = "mot_tele_dw9784.prog";
+		status = "disabled";
+	};
+};
+
+&oulu_i2c3 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_pins_i2c3>;
+
+	/* Camera PMIC 1: main DVDD/AVDD2 and rear wide DVDD/AVDD */
+	aw37004: pmic@28 {
+		compatible = "awinic,aw37004";
+		reg = <0x28>;
+		enable-gpios = <&oulu_pio 77 GPIO_ACTIVE_LOW>;
+		vin1-supply = <&cam_ext_1v35>;
+		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
+		vin2-supply = <&cam_ext_1v35>;
+		init-value = <0x00>;
+		status = "disabled";
+
+		regulators {
+			/* IMX896 DVDD 1.104 V = 0x54 (600 mV + 84 * 6 mV) */
+			cam_rm_dvdd_ldo: ldo1 {
+				regulator-name = "aw37004_ldo1";
+				regulator-min-microvolt = <1104000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			/* UW S5KJNS DVDD 1.05 V = 0x4b (600 mV + 75 * 6 mV) */
+			cam_rw_dvdd_ldo: ldo2 {
+				regulator-name = "aw37004_ldo2";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			/* UW S5KJNS AVDD 2.8 V = 0x80 (1200 mV + 128 * 12.5 mV) */
+			cam_rw_avdd_ldo: ldo3 {
+				regulator-name = "aw37004_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* IMX896 AVDD2 2.8 V = 0x80 */
+			cam_rm_avdd2_ldo: ldo4 {
+				regulator-name = "aw37004_ldo4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+		};
+	};
+
+	/* Flash LED: SGM37864 lives in mt6878-oulu-input.dtsi (torch). */
+};
+
+&oulu_i2c10 {
+	/* Camera PMIC 2: front and tele DVDD/AVDD */
+	aw37004_2nd: pmic@28 {
+		compatible = "awinic,aw37004-2nd";
+		reg = <0x28>;
+		enable-gpios = <&oulu_pio 57 GPIO_ACTIVE_LOW>;
+		vin1-supply = <&cam_ext_1v35>;
+		/* GPL LDO3/4 use vin2; oulu has only the cam_ext_1v35 rail */
+		vin2-supply = <&cam_ext_1v35>;
+		init-value = <0x00>;
+		status = "disabled";
+
+		regulators {
+			/* Front S5KJNS DVDD 1.05 V */
+			cam_f_dvdd_ldo: ldo1 {
+				regulator-name = "aw37004_2nd_ldo1";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			/* Tele S5K3K1 DVDD 1.05 V */
+			cam_rt_dvdd_ldo: ldo2 {
+				regulator-name = "aw37004_2nd_ldo2";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1050000>;
+			};
+
+			/* Front S5KJNS AVDD 2.8 V */
+			cam_f_avdd_ldo: ldo3 {
+				regulator-name = "aw37004_2nd_ldo3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* Tele S5K3K1 AVDD 2.8 V */
+			cam_rt_avdd_ldo: ldo4 {
+				regulator-name = "aw37004_2nd_ldo4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+		};
+	};
+};

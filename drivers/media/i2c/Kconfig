@@ -849,6 +849,54 @@ config VIDEO_S5KGN1
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgn1.
 
+config VIDEO_IMX896
+	tristate "Sony IMX896 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Sony IMX896 50MP raw camera
+	  sensor, used as the main camera of the Motorola Edge 2025 (oulu).
+	  It runs from built-in GPL-2.0 register tables, optionally overridden
+	  by a data file generated from the user's own phone firmware.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called imx896.
+
+config VIDEO_S5KJN1S
+	tristate "Samsung S5KJNS/S5KJNS-UW sensor support"
+	select V4L2_CCI_I2C
+	help
+	  V4L2 driver for the Samsung S5KJNS 50MP raw sensor used as the front
+	  and ultra-wide camera of the Motorola Edge 2025 (oulu), with built-in
+	  GPL-2.0 power, init, mode and control sequences.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s5kjn1s.
+
+config VIDEO_S5K3K1
+	tristate "Samsung S5K3K1 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  V4L2 driver for the Samsung S5K3K1 12MP raw telephoto sensor used on
+	  the Motorola Edge 2025 (oulu), with built-in GPL-2.0 power, init,
+	  mode and control sequences.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called s5k3k1.
+
+config VIDEO_DW9784
+	tristate "Dongwoon DW9784 OIS/AF controller support"
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the Dongwoon Anatech DW9784 camera OIS/AF
+	  controller used on the telephoto camera of the Motorola Edge 2025
+	  (oulu) and Fairphone 6. Only the autofocus channel is driven; the
+	  OIS servo is held centered with stabilization off. The driver boots
+	  the controller's factory-flashed firmware and does not write MTP
+	  flash.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called dw9784.
+
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
 	select V4L2_CCI_I2C

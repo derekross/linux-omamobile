@@ -36,6 +36,8 @@
 #include <linux/miscdevice.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/mutex.h>
 #include <linux/netlink.h>
 #include <linux/platform_device.h>
@@ -49,10 +51,25 @@
 #define GFP_DEV_NAME		"goodix_fp"
 #define GFP_INPUT_NAME		"goodix_fingerprint"
 
-/* Netlink protocol the HAL binds to (unused by mainline). */
-#define GFP_NETLINK_PROTO	25
-#define GFP_NET_EVENT_IRQ	1
-#define GFP_NETLINK_MSG_SIZE	32
+/* Netlink protocol the HAL binds to (unused by mainline), per board. */
+#define GFP_NETLINK_PROTO		25	/* Pixel 7 Pro */
+#define GFP_NETLINK_PROTO_GOODIX_FP	30	/* MT6878 oulu GF9578 */
+#define GFP_NETLINK_MAX			31
+#define GFP_NET_EVENT_IRQ		1
+#define GFP_NETLINK_MSG_SIZE		32
+
+/* Per-compatible data: the vendor HAL's netlink protocol. */
+struct gfp_match_data {
+	u8 netlink_proto;
+};
+
+static const struct gfp_match_data gfp_g7_data = {
+	.netlink_proto = GFP_NETLINK_PROTO,
+};
+
+static const struct gfp_match_data gfp_goodix_fp_data = {
+	.netlink_proto = GFP_NETLINK_PROTO_GOODIX_FP,
+};
 
 #define GFP_WAKE_HOLD_MS	500
 
@@ -105,6 +122,7 @@ struct gfp {
 	struct regulator *vdd;
 	struct sock *nl_sk;
 	u32 nl_portid;		/* 0: nobody listening */
+	u8 netlink_proto;
 	struct mutex lock;	/* users, irq_enabled, powered */
 	unsigned int users;
 	bool irq_enabled;
@@ -265,7 +283,7 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct gfp *gfp = container_of(file->private_data, struct gfp, misc);
 	void __user *uarg = (void __user *)arg;
-	u8 proto = GFP_NETLINK_PROTO;
+	u8 proto = gfp->netlink_proto;
 	struct gfp_chip_info info;
 	struct gfp_key key;
 	long ret = 0;
@@ -276,6 +294,7 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	mutex_lock(&gfp->lock);
 	switch (cmd) {
 	case GF_IOC_INIT:
+		/* Stock ABI: _IOR('g', 0, u8); the HAL passes a 1-byte buffer. */
 		if (copy_to_user(uarg, &proto, sizeof(proto)))
 			ret = -EFAULT;
 		break;
@@ -303,13 +322,20 @@ static long gfp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		dev_info(gfp->dev, "chip: vendor 0x%02x mode 0x%02x op 0x%02x\n",
 			 info.vendor_id, info.mode, info.operation);
 		break;
+	case GF_IOC_GET_FW_INFO: {
+		/* Stock ABI: _IOR('g', 11, u8), returns one zero byte. */
+		u8 fw_info = 0;
+
+		if (copy_to_user(uarg, &fw_info, sizeof(fw_info)))
+			ret = -EFAULT;
+		break;
+	}
 	case GF_IOC_EXIT:
 	case GF_IOC_ENABLE_SPI_CLK:	/* the secure world owns the SPI clock */
 	case GF_IOC_DISABLE_SPI_CLK:
 	case GF_IOC_ENABLE_POWER:	/* power follows open/close */
 	case GF_IOC_DISABLE_POWER:
 	case GF_IOC_ENTER_SLEEP_MODE:
-	case GF_IOC_GET_FW_INFO:
 	case GF_IOC_REMOVE:
 	case GF_IOC_NAV_EVENT:		/* no navigation gestures on UDFPS */
 		break;
@@ -348,7 +374,7 @@ static int gfp_release(struct inode *inode, struct file *file)
 	struct gfp *gfp = container_of(file->private_data, struct gfp, misc);
 
 	mutex_lock(&gfp->lock);
-	if (!--gfp->users) {
+	if (gfp->users && !--gfp->users) {
 		gfp_irq_enable(gfp, false);
 		gfp_power_off(gfp);
 	}
@@ -371,10 +397,19 @@ static void gfp_nl_release(void *data)
 {
 	struct gfp *gfp = data;
 
+	/* Stop the threaded handler before tearing its netlink target down. */
+	mutex_lock(&gfp->lock);
+	if (gfp->irq_enabled) {
+		disable_irq_wake(gfp->irq);
+		disable_irq(gfp->irq);
+		gfp->irq_enabled = false;
+	}
+	mutex_unlock(&gfp->lock);
 	spin_lock_bh(&gfp_nl_lock);
 	gfp_dev = NULL;
 	spin_unlock_bh(&gfp_nl_lock);
 	netlink_kernel_release(gfp->nl_sk);
+	gfp->nl_sk = NULL;
 }
 
 static void gfp_misc_deregister(void *data)
@@ -385,18 +420,31 @@ static void gfp_misc_deregister(void *data)
 static int gfp_probe(struct platform_device *pdev)
 {
 	struct netlink_kernel_cfg nl_cfg = { .input = gfp_nl_input };
+	const struct gfp_match_data *data;
 	struct device *dev = &pdev->dev;
+	u32 netlink_proto;
 	struct gfp *gfp;
 	unsigned int i;
 	int ret;
 
+	data = of_device_get_match_data(dev);
+	if (!data)
+		return dev_err_probe(dev, -EINVAL, "missing match data\n");
+
 	if (gfp_dev)
 		return dev_err_probe(dev, -EBUSY, "only one sensor is supported\n");
+
+	netlink_proto = data->netlink_proto;
+	device_property_read_u32(dev, "netlink-event", &netlink_proto);
+	if (netlink_proto == 0 || netlink_proto > GFP_NETLINK_MAX)
+		return dev_err_probe(dev, -EINVAL, "invalid netlink-event %u\n",
+				     netlink_proto);
 
 	gfp = devm_kzalloc(dev, sizeof(*gfp), GFP_KERNEL);
 	if (!gfp)
 		return -ENOMEM;
 	gfp->dev = dev;
+	gfp->netlink_proto = netlink_proto;
 	mutex_init(&gfp->lock);
 
 	/* Held in reset until the first open powers the sensor. */
@@ -437,11 +485,12 @@ static int gfp_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	gfp->nl_sk = netlink_kernel_create(&init_net, GFP_NETLINK_PROTO, &nl_cfg);
+	gfp->nl_sk = netlink_kernel_create(&init_net, gfp->netlink_proto,
+					   &nl_cfg);
 	if (!gfp->nl_sk)
 		return dev_err_probe(dev, -ENOMEM,
 				     "failed to create netlink socket %d\n",
-				     GFP_NETLINK_PROTO);
+				     gfp->netlink_proto);
 	spin_lock_bh(&gfp_nl_lock);
 	gfp_dev = gfp;
 	spin_unlock_bh(&gfp_nl_lock);
@@ -460,15 +509,16 @@ static int gfp_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	dev_info(dev, "irq %d, supply %s, netlink %d\n", gfp->irq,
+	dev_info(dev, "irq %d, supply %s, netlink %u\n", gfp->irq,
 		 gfp->vdd ? (ignore_supply ? "ignored" : "switched") : "none",
-		 GFP_NETLINK_PROTO);
+		 gfp->netlink_proto);
 
 	return 0;
 }
 
 static const struct of_device_id gfp_of_match[] = {
-	{ .compatible = "goodix,g7-udfps" },
+	{ .compatible = "goodix,g7-udfps", .data = &gfp_g7_data },
+	{ .compatible = "goodix,goodix-fp", .data = &gfp_goodix_fp_data },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, gfp_of_match);

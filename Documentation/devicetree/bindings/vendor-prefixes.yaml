@@ -743,6 +743,8 @@ patternProperties:
     description: Hitex Development Tools
   "^hitron,.*":
     description: HiTRON Electronics Corporation
+  "^HXZY,.*":
+    description: HXZY Technology Co., Ltd.
   "^holitech,.*":
     description: Jiangxi Holitech Technology Co., Ltd.
   "^holt,.*":
@@ -893,6 +895,8 @@ patternProperties:
     description: Jiandangjing Technology Co., Ltd.
   "^jide,.*":
     description: Jide Tech
+  "^jiiov,.*":
+    description: JIIOV Technology (Shenzhen) Co., Ltd.
   "^joz,.*":
     description: JOZ BV
   "^jty,.*":
@@ -1601,6 +1605,8 @@ patternProperties:
     description: Sony Corporation
   "^sophgo,.*":
     description: Sophgo Technology Inc.
+  "^southchip,.*":
+    description: Southchip Semiconductor Technology (Shanghai) Co., Ltd.
   "^sourceparts,.*":
     description: Source Parts Inc.
   "^spacemit,.*":
@@ -1769,6 +1775,8 @@ patternProperties:
     description: Tronfy
   "^tronsmart,.*":
     description: Tronsmart
+  "^trustonic,.*":
+    description: Trustonic Limited
   "^truly,.*":
     description: Truly Semiconductors Limited
   "^tsd,.*":

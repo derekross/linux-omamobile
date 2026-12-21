@@ -5,6 +5,22 @@
 menu "MediaTek SoC drivers"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
 
+config MTK_CCCI
+	tristate "MediaTek modem control and communication (CCCI)"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF && NET
+	help
+	  Say yes here to boot the integrated cellular modem of MediaTek
+	  SoCs like the MT6878 and to talk to it through the CCIF mailbox,
+	  the shared-memory rings and the DPMAIF data path. The modem
+	  firmware has to be loaded and authenticated by the bootloader
+	  from the modem partition before Linux starts.
+
+	  The driver never opens a block device and never writes the modem
+	  firmware or NV partitions (modem, mcf_ota, nvram, nvcfg, nvdata,
+	  md_sec, persist). NV traffic is served by userspace from a copy
+	  in RAM or on userdata.
+
 config MTK_CMDQ
 	tristate "MediaTek CMDQ Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
@@ -60,6 +76,30 @@ config MTK_REGULATOR_COUPLER
 	default ARCH_MEDIATEK
 	depends on REGULATOR
 
+config MTK_CONNSYS
+	tristate "MediaTek connectivity subsystem power control"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF
+	depends on REGULATOR
+	select MFD_SYSCON
+	help
+	  Say yes here to power on the MediaTek connectivity subsystem
+	  (connsys) and configure its RF companion chip (A-die) on SoCs
+	  like the MT6878. This is required by the WiFi, Bluetooth and
+	  GNSS drivers of these SoCs.
+
+config MTK_CONNSYS_GNSS
+	tristate "MediaTek connsys GNSS (GPS) subsystem"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF
+	depends on MTK_CONNSYS
+	help
+	  Say yes here to bring up the GPS subsystem of the MediaTek
+	  connectivity combo (connsys) on SoCs like the MT6878. The
+	  sensitive power sequencing is performed by the resident TF-A
+	  through an SMC service; this driver orchestrates it and talks
+	  to the GPS MCU.
+
 config MTK_MMSYS
 	tristate "MediaTek MMSYS Support"
 	default ARCH_MEDIATEK
@@ -88,5 +128,7 @@ config MTK_SOCINFO
 	  The MediaTek SoC Information (mtk-socinfo) driver provides
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
+
+source "drivers/soc/mediatek/apu/Kconfig"
 
 endmenu

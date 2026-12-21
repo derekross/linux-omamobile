@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/hxzy,nfg1000.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: HXZY NFG1000 battery fuel gauge
+
+maintainers:
+  - Jan Benedikt <karagos01@gmail.com>
+
+description: |
+  The HXZY NFG1000 is an I2C battery fuel gauge used on the Moto Edge 2025
+  (oulu, MT6878) at address 0x55 on i2c9. The driver reads the gauge with
+  read-only SMBus word reads (voltage, current, temperature, RSOC, FCC,
+  remaining and design capacity, state of health, cycle count); the register
+  map was recovered from the vendor nfg1000_fg_mmi.ko module. If the gauge
+  does not answer, the MT6375 VBAT ADC and monitored-battery OCV table are
+  used as fallback.
+
+  The battery pack NTC is connected between the MT6375 BATON ADC input and
+  ground, pulled up to the MT6375 VREF channel through pullup-ohm (stock
+  oulu uses a 10 kOhm NTC, 24 kOhm pull-up and reads BATON and VREF on the
+  MT6375 fuel-gauge auxiliary ADC). temperature-lookup-table maps millidegree
+  Celsius values to thermistor resistance in ohms, in ascending temperature
+  order (and therefore descending resistance); pullup-uv and pullup-ohm are
+  the fallback when the VREF channel is absent.
+
+properties:
+  compatible:
+    const: HXZY,nfg1000
+
+  reg:
+    maxItems: 1
+
+  io-channels:
+    items:
+      - description: MT6375 BATON channel with the battery pack NTC
+      - description: MT6375 VREF channel (NTC pull-up reference)
+      - description: MT6375 VBAT channel (fallback voltage)
+
+  io-channel-names:
+    items:
+      - const: bat_temp
+      - const: vref
+      - const: vbat
+
+  monitored-battery:
+    description: The battery this gauge reports; supplies the OCV table.
+
+  '#thermal-sensor-cells':
+    const: 0
+
+  pullup-uv:
+    description: Pull-up reference voltage for the NTC divider, in microvolts.
+    default: 1840000
+
+  pullup-ohm:
+    description: Pull-up resistance for the NTC divider, in ohms.
+    default: 24000
+
+  temperature-lookup-table:
+    description: Pairs of NTC temperature (millidegree Celsius) and resistance (ohms).
+    $ref: /schemas/types.yaml#/definitions/int32-matrix
+    items:
+      items:
+        - description: Temperature in millidegrees Celsius
+        - description: Thermistor resistance in ohms
+    minItems: 2
+
+required:
+  - compatible
+  - reg
+  - io-channels
+  - io-channel-names
+  - monitored-battery
+  - temperature-lookup-table
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6375_adc.h>
+
+    / {
+      battery: battery {
+        compatible = "simple-battery";
+        voltage-min-design-microvolt = <3400000>;
+        voltage-max-design-microvolt = <4350000>;
+      };
+    };
+
+    / {
+      adc {
+        #address-cells = <0>;
+
+        mt6375_adc: adc {
+          #io-channel-cells = <1>;
+        };
+      };
+
+      i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        fuel-gauge@55 {
+          compatible = "HXZY,nfg1000";
+          reg = <0x55>;
+          io-channels = <&mt6375_adc MT6375_ADC_BATON>,
+                        <&mt6375_adc MT6375_ADC_VREF>,
+                        <&mt6375_adc MT6375_ADC_VBAT>;
+          io-channel-names = "bat_temp", "vref", "vbat";
+          monitored-battery = <&battery>;
+          pullup-uv = <1840000>;
+          pullup-ohm = <24000>;
+          #thermal-sensor-cells = <0>;
+          temperature-lookup-table = <
+            (-40000) 195652
+            (0) 27219
+            (25000) 10000
+            (70000) 2227>;
+        };
+      };
+    };
+
+...

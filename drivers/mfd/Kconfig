@@ -1158,6 +1158,22 @@ config MFD_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370".
 
+config MFD_MT6375
+	tristate "MediaTek MT6375 SubPMIC"
+	select MFD_CORE
+	select REGMAP_I2C
+	select REGMAP_IRQ
+	depends on I2C
+	help
+	  Say Y here to enable MT6375 SubPMIC functional support.
+	  It is a companion PMIC bundling a single-cell switching battery
+	  charger with BC1.2 detection, an auxiliary ADC, a coulomb-counter
+	  fuel gauge and a USB Type-C & PD port controller, all reached over
+	  a banked I2C register map.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6375".
+
 config MFD_MT6397
 	tristate "MediaTek MT6397 PMIC Support"
 	select MFD_CORE
@@ -1167,6 +1183,36 @@ config MFD_MT6397
 	  a Power Management IC. This driver provides common support for
 	  accessing the device; additional drivers must be enabled in order
 	  to use the functionality of the device.
+
+config MFD_MT6685
+	tristate "MediaTek MT6685 SPMI companion PMIC"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF && SPMI
+	select REGMAP_SPMI
+	select IRQ_DOMAIN
+	help
+	  Say yes here to enable the core of the MediaTek MT6685 companion
+	  PMIC, which provides the clock buffers, the RTC and connectivity
+	  clock helpers on MT6878 and similar platforms. Its function blocks
+	  are described as child nodes.
+
+config MFD_MTK_SPMI_PMIC
+	tristate "MediaTek SPMI PMICs"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	depends on SPMI
+	select REGMAP_SPMI
+	select IRQ_DOMAIN
+	select MFD_CORE
+	help
+	  Say yes here to enable support for MediaTek's SPMI PMICs,
+	  including the MT6363 main PMIC, the MT6369 sub-PMIC and the
+	  MT6373 PMIC. The core driver creates the shared SPMI register
+	  map, demuxes PMIC interrupt groups and populates the function
+	  blocks described as child nodes.
+
+	  Say M here if you want to include support for the MediaTek SPMI
+	  PMICs as a module. The module will be called "mtk-spmi-pmic".
 
 config MFD_MENF21BMC
 	tristate "MEN 14F021P00 Board Management Controller Support"

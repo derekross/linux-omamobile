@@ -4,6 +4,7 @@
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/swiotlb.h>
 #include "mt76.h"
 #include "dma.h"
 #include "mt76_connac.h"
@@ -388,6 +389,74 @@ mt76_dma_add_buf(struct mt76_dev *dev, struct mt76_queue *q,
 	return idx;
 }
 
+/*
+ * On a device behind a restricted DMA pool every streaming mapping takes
+ * slots from that pool, and once it is full the MCU commands that could
+ * recover the device cannot be mapped either. Give the MCU queues of such
+ * devices a few buffers allocated from the pool up front; commands are
+ * copied into them and fall back to a streaming mapping only when all are
+ * in use or the command is larger.
+ */
+#define MT_DMA_RESV_BUFS	8
+#define MT_DMA_RESV_SIZE	(4096 + 256)
+
+struct mt76_dma_resv {
+	void *buf;
+	dma_addr_t dma;
+	unsigned long busy;
+};
+
+void mt76_dma_reserve_mcu_bufs(struct mt76_dev *dev, struct mt76_queue *q)
+{
+	struct mt76_dma_resv *resv;
+
+	if (!is_swiotlb_force_bounce(dev->dma_dev))
+		return;
+
+	resv = devm_kzalloc(dev->dev, sizeof(*resv), GFP_KERNEL);
+	if (!resv)
+		return;
+
+	resv->buf = dmam_alloc_coherent(dev->dma_dev,
+					MT_DMA_RESV_BUFS * MT_DMA_RESV_SIZE,
+					&resv->dma, GFP_KERNEL);
+	if (!resv->buf) {
+		dev_warn(dev->dev, "no reserved buffers for MCU queue %d\n",
+			 q->hw_idx);
+		return;
+	}
+
+	q->resv = resv;
+}
+EXPORT_SYMBOL_GPL(mt76_dma_reserve_mcu_bufs);
+
+static int
+mt76_dma_resv_get(struct mt76_queue *q, int len)
+{
+	int i;
+
+	if (!q->resv || len > MT_DMA_RESV_SIZE)
+		return -1;
+
+	for (i = 0; i < MT_DMA_RESV_BUFS; i++)
+		if (!test_and_set_bit(i, &q->resv->busy))
+			return i;
+
+	return -1;
+}
+
+static void
+mt76_dma_resv_put(struct mt76_queue *q, dma_addr_t addr)
+{
+	struct mt76_dma_resv *resv = q->resv;
+
+	if (!resv || addr < resv->dma ||
+	    addr >= resv->dma + MT_DMA_RESV_BUFS * MT_DMA_RESV_SIZE)
+		return;
+
+	clear_bit((addr - resv->dma) / MT_DMA_RESV_SIZE, &resv->busy);
+}
+
 static void
 mt76_dma_tx_cleanup_idx(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 			struct mt76_queue_entry *prev_e)
@@ -397,6 +466,8 @@ mt76_dma_tx_cleanup_idx(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 	if (!e->skip_buf0)
 		dma_unmap_single(dev->dma_dev, e->dma_addr[0], e->dma_len[0],
 				 DMA_TO_DEVICE);
+	else
+		mt76_dma_resv_put(q, e->dma_addr[0]);
 
 	if (!e->skip_buf1)
 		dma_unmap_single(dev->dma_dev, e->dma_addr[1], e->dma_len[1],
@@ -636,6 +707,7 @@ mt76_dma_tx_queue_skb_raw(struct mt76_dev *dev, struct mt76_queue *q,
 {
 	struct mt76_queue_buf buf = {};
 	dma_addr_t addr;
+	int slot;
 
 	if (test_bit(MT76_MCU_RESET, &dev->phy.state))
 		goto error;
@@ -643,10 +715,18 @@ mt76_dma_tx_queue_skb_raw(struct mt76_dev *dev, struct mt76_queue *q,
 	if (q->queued + 1 >= q->ndesc - 1)
 		goto error;
 
-	addr = dma_map_single(dev->dma_dev, skb->data, skb->len,
-			      DMA_TO_DEVICE);
-	if (unlikely(dma_mapping_error(dev->dma_dev, addr)))
-		goto error;
+	slot = mt76_dma_resv_get(q, skb->len);
+	if (slot >= 0) {
+		memcpy(q->resv->buf + slot * MT_DMA_RESV_SIZE, skb->data,
+		       skb->len);
+		addr = q->resv->dma + slot * MT_DMA_RESV_SIZE;
+		buf.skip_unmap = true;
+	} else {
+		addr = dma_map_single(dev->dma_dev, skb->data, skb->len,
+				      DMA_TO_DEVICE);
+		if (unlikely(dma_mapping_error(dev->dma_dev, addr)))
+			goto error;
+	}
 
 	buf.addr = addr;
 	buf.len = skb->len;
@@ -970,6 +1050,21 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
 		mt76_dma_rx_fill(dev, q, false);
 }
 
+/*
+ * With a restricted DMA pool (or swiotlb=force) every page of the rx
+ * page_pool is a bounce buffer and holds swiotlb slots for as long as it
+ * is not back in the pool, including while its data waits in a socket
+ * receive queue. A few sockets that stop reading for a moment then use up
+ * the whole pool, after which neither rx buffers nor MCU commands can be
+ * mapped and the device does not recover. Copy the data of such devices
+ * out of the rx buffers so the pages go back to the pool at once.
+ */
+static bool
+mt76_dma_rx_copy(struct mt76_dev *dev)
+{
+	return is_swiotlb_force_bounce(dev->dma_dev);
+}
+
 static void
 mt76_add_fragment(struct mt76_dev *dev, struct mt76_queue *q, void *data,
 		  int len, bool more, u32 info, bool allow_direct)
@@ -979,10 +1074,25 @@ mt76_add_fragment(struct mt76_dev *dev, struct mt76_queue *q, void *data,
 	int nr_frags = shinfo->nr_frags;
 
 	if (nr_frags < ARRAY_SIZE(shinfo->frags)) {
-		struct page *page = virt_to_head_page(data);
-		int offset = data - page_address(page) + q->buf_offset;
+		void *frag = mt76_dma_rx_copy(dev) ? napi_alloc_frag(len) : NULL;
+		struct page *page;
+		int offset;
 
-		skb_add_rx_frag(skb, nr_frags, page, offset, len, q->buf_size);
+		if (frag) {
+			memcpy(frag, data + q->buf_offset, len);
+			mt76_put_page_pool_buf(data, allow_direct);
+			page = virt_to_head_page(frag);
+			offset = frag - page_address(page);
+			skb_add_rx_frag(skb, nr_frags, page, offset, len,
+					SKB_DATA_ALIGN(len));
+		} else {
+			page = virt_to_head_page(data);
+			offset = data - page_address(page) + q->buf_offset;
+			skb_add_rx_frag(skb, nr_frags, page, offset, len,
+					q->buf_size);
+			/* a pool page: return it to the pool when freed */
+			skb_mark_for_recycle(skb);
+		}
 	} else {
 		mt76_put_page_pool_buf(data, allow_direct);
 	}
@@ -1070,12 +1180,23 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
 		    !(dev->drv->rx_check(dev, data, len)))
 			goto free_frag;
 
-		skb = napi_build_skb(data, q->buf_size);
-		if (!skb)
-			goto free_frag;
+		if (mt76_dma_rx_copy(dev)) {
+			skb = napi_alloc_skb(&dev->napi[q - dev->q_rx],
+					     q->buf_offset + len);
+			if (!skb)
+				goto free_frag;
 
-		skb_reserve(skb, q->buf_offset);
-		skb_mark_for_recycle(skb);
+			skb_reserve(skb, q->buf_offset);
+			memcpy(skb->data, data + q->buf_offset, len);
+			mt76_put_page_pool_buf(data, allow_direct);
+		} else {
+			skb = napi_build_skb(data, q->buf_size);
+			if (!skb)
+				goto free_frag;
+
+			skb_reserve(skb, q->buf_offset);
+			skb_mark_for_recycle(skb);
+		}
 
 		*(u32 *)skb->cb = info;
 
@@ -1122,6 +1243,31 @@ int mt76_dma_rx_poll(struct napi_struct *napi, int budget)
 	return done;
 }
 EXPORT_SYMBOL_GPL(mt76_dma_rx_poll);
+
+/*
+ * Process what the stopped DMA left in the RX queues, so that a reset of the
+ * queues does not drop it.
+ */
+void mt76_dma_rx_drain(struct mt76_dev *dev)
+{
+	int i;
+
+	mt76_for_each_q_rx(dev, i)
+		napi_disable(&dev->napi[i]);
+
+	local_bh_disable();
+	rcu_read_lock();
+	mt76_for_each_q_rx(dev, i) {
+		mt76_dma_rx_process(dev, &dev->q_rx[i], dev->q_rx[i].ndesc);
+		mt76_rx_poll_complete(dev, i, NULL);
+	}
+	rcu_read_unlock();
+	local_bh_enable();
+
+	mt76_for_each_q_rx(dev, i)
+		napi_enable(&dev->napi[i]);
+}
+EXPORT_SYMBOL_GPL(mt76_dma_rx_drain);
 
 static void
 mt76_dma_rx_queue_init(struct mt76_dev *dev, enum mt76_rxq_id qid,

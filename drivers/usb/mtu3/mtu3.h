@@ -246,6 +246,7 @@ struct otg_switch_mtk {
  * @uwk: syscon including usb wakeup glue layer between SSUSB IP and SPM
  * @uwk_reg_base: the base address of the wakeup glue layer in @uwk
  * @uwk_vers: the version of the wakeup glue layer
+ * @hwrscs_vers: IPPC hardware resource-control version, 0 when absent
  */
 struct ssusb_mtk {
 	struct device *dev;
@@ -262,6 +263,7 @@ struct ssusb_mtk {
 	struct otg_switch_mtk otg_switch;
 	enum usb_dr_mode dr_mode;
 	bool is_host;
+	bool idle_gated;	/* clocks and PHYs off, no partner */
 	int u2_ports;
 	int u3_ports;
 	int u2p_dis_msk;
@@ -272,6 +274,12 @@ struct ssusb_mtk {
 	struct regmap *uwk;
 	u32 uwk_reg_base;
 	u32 uwk_vers;
+	/*
+	 * Hardware resource control (MT6878 and later): the host clocks and
+	 * power are gated until requested through the IPPC HWRSCS registers.
+	 * Non-zero when the "mediatek,hwrscs-vers" property is present.
+	 */
+	u32 hwrscs_vers;
 };
 
 /**
@@ -423,6 +431,11 @@ static inline void mtu3_clrbits(void __iomem *base, u32 offset, u32 bits)
 }
 
 int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks);
+void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb);
+void ssusb_idle_gate(struct ssusb_mtk *ssusb, bool gate);
+void ssusb_ip_context_check(struct ssusb_mtk *ssusb);
+int ssusb_host_enable(struct ssusb_mtk *ssusb);
+int ssusb_host_disable(struct ssusb_mtk *ssusb);
 struct usb_request *mtu3_alloc_request(struct usb_ep *ep, gfp_t gfp_flags);
 void mtu3_free_request(struct usb_ep *ep, struct usb_request *req);
 void mtu3_req_complete(struct mtu3_ep *mep,

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Edge 2025 (oulu, MT6878) APU/MDLA modular device-tree fragment.
+ *
+ * Include after the MT6878 SoC base DTSI and the soc/power-domain fragment.
+ * APU nodes stay disabled by default except apu_iommu, which is enabled as
+ * the stage-1 probe-only IOMMU instance (no iommus consumers yet); enable
+ * the other nodes from a bring-up overlay only after the gated bring-up
+ * steps (T0-T5 in device/oulu/ports/apu.md) pass.
+ *
+ * Addresses, interrupts and rpmsg child names come from the Motorola
+ * GPL-2.0 kernel-kernel_device_modules-6.1 source (W1VDS commit
+ * e247395aa6017b7c7ed19ab7d3ffaa107075e9f2, mt6878.dts) and stock DTBO 6.
+ *
+ * Dependencies supplied by other branches:
+ *  - APU power domain (MT6878_POWER_DOMAIN_APU) and clocks: soc branch.
+ *  - APU IOMMU: mtk_iommu MT6878 APU data supports the five regions, legacy
+ *    port-ID domain decoding (M4U_L42_P0_APU_DATA/M4U_L42_P1_APU_CODE) and
+ *    bank0 TLB sync; apu_iommu probes but consumers keep `iommus` off until
+ *    APU power-before-first-attach ordering is implemented.
+ *  - APU supplies (mt6319_6_vbuck3/vapu, mt6363_vsram_apu, mt6363_vbuck4):
+ *    PMIC/regulator branch; optional vapu-supply/vcore-supply/vsram-supply
+ *    can be added here once those labels exist.
+ *  - Shared tinysys/SMMU infrastructure is also needed by VCP/media; this
+ *    fragment only adds APU-owned nodes.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/memory/mediatek,mt6878-larb-port.h>
+
+&{/soc} {
+	apu_top: apu-top@1c000000 {
+		compatible = "mediatek,mt6878-apu-top";
+		reg = <0 0x1c000000 0 0x1000>,		/* sys_vlp */
+		      <0 0x1c001000 0 0x1000>,		/* sys_spm */
+		      <0 0x19020000 0 0x1000>,		/* apu_rcx */
+		      <0 0x19040000 0 0x1000>,		/* apu_rcx_dla */
+		      <0 0x190a0000 0 0x11000>,		/* apu_are */
+		      <0 0x190e0000 0 0x4000>,		/* apu_vcore */
+		      <0 0x190e1000 0 0x2000>,		/* apu_md32_mbox */
+		      <0 0x190f0000 0 0x1000>,		/* apu_rpc */
+		      <0 0x190f1000 0 0x1000>,		/* apu_pcu */
+		      <0 0x190f2000 0 0x1000>,		/* apu_ao_ctl */
+		      <0 0x190f3000 0 0x3000>,		/* apu_acc */
+		      <0 0x190f6000 0 0x3000>,		/* apu_pll */
+		      <0 0x190f7400 0 0x500>;		/* apu_rpctop_mdla */
+		reg-names = "sys_vlp", "sys_spm", "apu_rcx", "apu_rcx_dla",
+			    "apu_are", "apu_vcore", "apu_md32_mbox",
+			    "apu_rpc", "apu_pcu", "apu_ao_ctl", "apu_acc",
+			    "apu_pll", "apu_rpctop_mdla";
+		/* Optional once PMIC labels land:
+		 * vapu-supply = <&mt6319_6_vbuck3>;
+		 * vcore-supply = <&mt6363_vbuck4>;
+		 * vsram-supply = <&mt6363_vsram_apu>;
+		 */
+		status = "disabled";
+	};
+
+	/*
+	 * APU IOMMU stage 1: bindable so the MT6878 APU platform data
+	 * (five IOVA regions, legacy DOM decoding, TLB sync, reserved fixes)
+	 * is available. No consumer has `iommus` yet, so probe only ioremaps
+	 * the registers: no bank0 MMIO and no TF-A secure-bank SMC run until
+	 * an attach. Banks 1..4 are TF-A owned; only main IRQ 0 (SPI 597) is
+	 * described because the driver is single-bank. Adding SPI 598..601
+	 * requires the full five-bank driver first.
+	 */
+	apu_iommu: iommu@19010000 {
+		compatible = "mediatek,mt6878-apu-iommu";
+		reg = <0 0x19010000 0 0x5000>;
+		interrupts = <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH 0>;
+		/* Stock APU table id; GZ hyp_mmu type2 discovers it via alias. */
+		table_id = <1>;
+		#iommu-cells = <1>;
+		status = "okay";
+	};
+
+	apusys_rv: apusys-rv@190e1000 {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "mediatek,mt6878-apusys-rv";
+		reg = <0 0x190e1000 0 0x1000>,		/* apu_mbox */
+		      <0 0x19001000 0 0x1000>,		/* md32_sysctrl */
+		      <0 0x19002000 0 0x10>,		/* apu_wdt */
+		      <0 0x1903c000 0 0x8000>,		/* apu_sctrl_reviser */
+		      <0 0x19050000 0 0x10000>,		/* md32_cache_dump */
+		      <0 0x190f2000 0 0x1000>,		/* apu_ao_ctl */
+		      <0 0x1d000000 0 0x20000>,		/* md32_tcm */
+		      <0 0x0d2a0000 0 0x10000>;		/* md32_debug_apb */
+		reg-names = "apu_mbox", "md32_sysctrl", "apu_wdt",
+			    "apu_sctrl_reviser", "md32_cache_dump",
+			    "apu_ao_ctl", "md32_tcm", "md32_debug_apb";
+		interrupts = <GIC_SPI 566 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "apu_wdt", "mbox0_irq", "mbox1_irq",
+				  "ce_exp_irq";
+		mediatek,apusys-power = <&apu_top>;
+		apu-iommu0 = <&apu_iommu>;
+		mediatek,preload-firmware;
+		/* Leave auto-boot off for gated bring-up; enable only after T4. */
+		/* mediatek,auto-boot; */
+		up-code-buf-sz = <0x100000>;
+		up-coredump-buf-sz = <0x160000>;
+		ce-coredump-buf-sz = <0x10000>;
+		regdump-buf-sz = <0x10000>;
+		mdla-coredump-buf-sz = <0x0>;
+		mvpu-coredump-buf-sz = <0x0>;
+		mvpu-sec-coredump-buf-sz = <0x0>;
+		/*
+		 * The APU IOMMU shares the APU power rail, so keep the stock
+		 * APU_CODE domain attached. Its bank0/protected-bank setup is
+		 * deferred by mtk_iommu_attach_device() until runtime resume
+		 * after APU top power-on.
+		 */
+		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		status = "disabled";
+
+		apu-ctrl {
+			compatible = "mediatek,apu-ctrl-rpmsg";
+			mediatek,rpmsg-name = "apu-ctrl-rpmsg";
+		};
+		apu-top-rpmsg {
+			compatible = "mediatek,aputop-rpmsg";
+			mediatek,rpmsg-name = "apu_top_3_rpmsg";
+		};
+		apu-mdw-rpmsg {
+			compatible = "mediatek,apu-mdw-rpmsg";
+			mediatek,rpmsg-name = "apu-mdw-rpmsg";
+		};
+		apu-apummu-rpmsg {
+			compatible = "mediatek,apu-apummu-rpmsg";
+			mediatek,rpmsg-name = "apu-apummu-rpmsg";
+		};
+		apu-edma-rpmsg {
+			compatible = "mediatek,apu-edma-rpmsg";
+			mediatek,rpmsg-name = "apu-edma-rpmsg";
+		};
+		apu-mnoc-rpmsg {
+			compatible = "mediatek,apu-mnoc-rpmsg";
+			mediatek,rpmsg-name = "apu-mnoc-rpmsg";
+		};
+		mdla-tx-rpmsg {
+			compatible = "mediatek,mdla-tx-rpmsg";
+			mediatek,rpmsg-name = "mdla-tx-rpmsg";
+		};
+		mdla-rx-rpmsg {
+			compatible = "mediatek,mdla-rx-rpmsg";
+			mediatek,rpmsg-name = "mdla-rx-rpmsg";
+		};
+		mvpu-tx-rpmsg {
+			compatible = "mediatek,mvpu-tx-rpmsg";
+			mediatek,rpmsg-name = "mvpu-tx-rpmsg";
+		};
+		mvpu-rx-rpmsg {
+			compatible = "mediatek,mvpu-rx-rpmsg";
+			mediatek,rpmsg-name = "mvpu-rx-rpmsg";
+		};
+		aps-tx-rpmsg {
+			compatible = "mediatek,aps-tx-rpmsg";
+			mediatek,rpmsg-name = "aps-tx-rpmsg";
+		};
+		aps-rx-rpmsg {
+			compatible = "mediatek,aps-rx-rpmsg";
+			mediatek,rpmsg-name = "aps-rx-rpmsg";
+		};
+		sapu-lock-rpmsg {
+			compatible = "mediatek,apu-lock-rv-rpmsg";
+			mediatek,rpmsg-name = "apu-lock-rv-rpmsg";
+		};
+		apu-scp-mdw-rpmsg {
+			compatible = "mediatek,apu-scp-mdw-rpmsg";
+			mediatek,rpmsg-name = "apu-scp-mdw-rpmsg";
+		};
+		apu-scp-np-recover-rpmsg {
+			compatible = "mediatek,apu-scp-np-recover-rpmsg";
+			mediatek,rpmsg-name = "apu-scp-np-recover-rpmsg";
+		};
+		apu-ipi-ut-rpmsg {
+			compatible = "mediatek,apu-ipi-ut-rpmsg";
+			mediatek,rpmsg-name = "apu-ipi-ut-rpmsg";
+		};
+	};
+};
+
+/ {
+	mdla: mdla {
+		compatible = "mediatek,mt6878-mdla";
+		mediatek,apu = <&apusys_rv>;
+		core-num = <1>;
+		version = <0x68780305>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		/*
+		 * Map MDLA data/debug buffers through the APU_CODE IOMMU
+		 * domain (dom 2), like stock. MDLA debug buffers are allocated
+		 * only when mdla-tx-rpmsg probes after APU power-on, so the
+		 * APU IOMMU hardware is already initialized.
+		 */
+		dma-ranges = <0x0 0x0 0x0 0x0 0x1 0x0>;
+		iommus = <&apu_iommu M4U_L42_P1_APU_CODE>;
+		status = "disabled";
+	};
+};

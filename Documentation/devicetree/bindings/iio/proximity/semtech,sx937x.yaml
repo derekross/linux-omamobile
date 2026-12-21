@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/proximity/semtech,sx937x.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Semtech SX937x capacitive proximity/SAR sensor
+
+maintainers:
+  - Oulu Sensors Port <oulu-sensors@omamobile.invalid>
+
+description: |
+  Semtech SX937x multi-phase capacitive proximity and SAR sensor.  The
+  controller is programmed with a raw register/value table taken from the
+  board's stock device tree; each entry is a 16-bit register address and a
+  32-bit value (transferred big-endian on I2C).
+
+properties:
+  compatible:
+    const: semtech,sx937x
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    description:
+      Interrupt line from the sensor (active-low NIRQ).
+    maxItems: 1
+
+  interrupt-names:
+    items:
+      - const: sx937x_irq
+
+  vdd-supply:
+    description: Main 1.8 V supply (cap_vdd on the stock oulu DT)
+
+  semtech,ref-phases-a:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Reference phase A (0-7, or 0xff when unused).
+
+  semtech,ref-phases-b:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Reference phase B (0-7, or 0xff when unused).
+
+  semtech,ref-phases-c:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Reference phase C (0-7, or 0xff when unused).
+
+  semtech,button-flag:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Bitmask of proximity phase/button status bits that assert near.
+
+  semtech,reg-num:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Number of register/value pairs in semtech,reg-init.
+
+  semtech,reg-init:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Flat array of semtech,reg-num pairs of (16-bit register address,
+      32-bit value) written in order during probe.
+    minItems: 2
+    maxItems: 256
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - semtech,ref-phases-a
+  - semtech,ref-phases-b
+  - semtech,ref-phases-c
+  - semtech,button-flag
+  - semtech,reg-num
+  - semtech,reg-init
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    i2c {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      proximity@2c {
+        compatible = "semtech,sx937x";
+        reg = <0x2c>;
+        vdd-supply = <&pmic_vio18>;
+        interrupt-parent = <&pio>;
+        interrupts = <114 IRQ_TYPE_EDGE_FALLING>;
+        interrupt-names = "sx937x_irq";
+        semtech,ref-phases-a = <5>;
+        semtech,ref-phases-b = <6>;
+        semtech,ref-phases-c = <0xff>;
+        semtech,button-flag = <0x1f>;
+        semtech,reg-num = <2>;
+        semtech,reg-init = <0x8024 0x00007f00>,
+                           <0x8020 0x00000032>;
+      };
+    };

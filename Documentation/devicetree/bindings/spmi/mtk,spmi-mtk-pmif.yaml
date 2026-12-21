@@ -21,6 +21,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6873-spmi
+          - mediatek,mt6878-spmi
           - mediatek,mt8195-spmi
       - items:
           - enum:
@@ -40,12 +41,35 @@ properties:
   clocks:
     minItems: 3
     maxItems: 3
+    description:
+      Optional on MT6878, where the bootloader leaves the PMIF clocks
+      running and the downstream DTS describes none. When present all three
+      clocks must be provided.
 
   clock-names:
     items:
       - const: pmif_sys_ck
       - const: pmif_tmr_ck
       - const: spmimst_clk_mux
+
+  interrupts:
+    minItems: 1
+    maxItems: 3
+
+  interrupt-names:
+    minItems: 1
+    maxItems: 3
+    items:
+      enum: [ rcs, rcs_irq, pmif_irq, spmi_nack_irq ]
+    description:
+      The driver requests the "rcs" / "rcs_irq" interrupt. MT6878's
+      downstream DTS additionally lists "pmif_irq" and "spmi_nack_irq";
+      those are not used by the mainline driver yet.
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 3
 
   assigned-clocks:
     maxItems: 1
@@ -57,8 +81,6 @@ required:
   - compatible
   - reg
   - reg-names
-  - clocks
-  - clock-names
 
 unevaluatedProperties: false
 

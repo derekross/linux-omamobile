@@ -34,6 +34,11 @@ obj-$(CONFIG_COMMON_CLK_MT6797_IMGSYS) += clk-mt6797-img.o
 obj-$(CONFIG_COMMON_CLK_MT6797_MMSYS) += clk-mt6797-mm.o
 obj-$(CONFIG_COMMON_CLK_MT6797_VDECSYS) += clk-mt6797-vdec.o
 obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o
+obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-apmixedsys.o clk-mt6878-topckgen.o \
+				   clk-mt6878-peri_ao.o clk-mt6878-ufs_ao.o \
+				   clk-mt6878-ufs_pdn.o clk-mt6878-imp_iic_wrap.o \
+				   clk-mt6878-mminfra.o clk-mt6878-cam.o \
+				   clk-mt6878-audiosys.o
 obj-$(CONFIG_COMMON_CLK_MT2701) += clk-mt2701.o
 obj-$(CONFIG_COMMON_CLK_MT2701_AUDSYS) += clk-mt2701-aud.o
 obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
@@ -173,3 +178,9 @@ obj-$(CONFIG_COMMON_CLK_MT8365_VDEC) += clk-mt8365-vdec.o
 obj-$(CONFIG_COMMON_CLK_MT8365_VENC) += clk-mt8365-venc.o
 obj-$(CONFIG_COMMON_CLK_MT8516) += clk-mt8516-apmixedsys.o clk-mt8516.o
 obj-$(CONFIG_COMMON_CLK_MT8516_AUDSYS) += clk-mt8516-aud.o
+obj-$(CONFIG_COMMON_CLK_MT6878_VCODEC) += clk-mt6878-vcodec.o
+obj-$(CONFIG_COMMON_CLK_MT6878_MDPSYS) += clk-mt6878-mdpsys.o
+obj-$(CONFIG_COMMON_CLK_MT6878_CCU) += clk-mt6878-ccu.o
+obj-$(CONFIG_COMMON_CLK_MT6878_MMSYS) += clk-mt6878-mm.o
+obj-$(CONFIG_COMMON_CLK_MT6685_CLKBUF) += clk-mt6685-clkbuf.o
+obj-$(CONFIG_COMMON_CLK_MT6685_AUDCLK) += clk-mt6685-audclk.o

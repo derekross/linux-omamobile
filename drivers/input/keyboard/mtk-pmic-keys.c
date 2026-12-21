@@ -134,6 +134,24 @@ static const struct mtk_pmic_regs mt6359_regs = {
 	.key_release_irq = true,
 };
 
+#define MT6363_TOPSTATUS		0x1e
+#define MT6363_STRUP_CON11		0xa0e
+
+/*
+ * MT6363 sits behind the SPMI PMIC MFD, which owns the interrupt enables,
+ * and keeps its long-press reset setup in a layout this driver does not
+ * model, so leave both as the bootloader configured them.
+ */
+static const struct mtk_pmic_regs mt6363_regs = {
+	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS, 0x2, 0, 0, 0),
+	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6363_TOPSTATUS, 0x8, 0, 0, 0),
+	.pmic_rst_reg = MT6363_STRUP_CON11,
+	.rst_lprst_mask = 0,
+	.key_release_irq = true,
+};
+
 struct mtk_pmic_keys_info {
 	struct mtk_pmic_keys *keys;
 	const struct mtk_pmic_keys_regs *regs;
@@ -207,11 +225,18 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 	struct mtk_pmic_keys_info *info = data;
 	u32 key_deb, pressed;
 
-	regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
-
-	key_deb &= info->regs->deb_mask;
-
-	pressed = !key_deb;
+	/*
+	 * With separate press and release interrupts the interrupt tells
+	 * what happened; the debounced status may already have changed again
+	 * by the time a slow bus (SPMI) gets to read it.
+	 */
+	if (info->irq_r > 0) {
+		pressed = irq == info->irq;
+	} else {
+		regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
+		key_deb &= info->regs->deb_mask;
+		pressed = !key_deb;
+	}
 
 	input_report_key(info->keys->input_dev, info->keycode, pressed);
 	input_sync(info->keys->input_dev);
@@ -229,11 +254,13 @@ static int mtk_pmic_key_setup(struct mtk_pmic_keys *keys,
 
 	info->keys = keys;
 
-	ret = regmap_update_bits(keys->regmap, info->regs->intsel_reg,
-				 info->regs->intsel_mask,
-				 info->regs->intsel_mask);
-	if (ret < 0)
-		return ret;
+	if (info->regs->intsel_mask) {
+		ret = regmap_update_bits(keys->regmap, info->regs->intsel_reg,
+					 info->regs->intsel_mask,
+					 info->regs->intsel_mask);
+		if (ret < 0)
+			return ret;
+	}
 
 	ret = devm_request_threaded_irq(keys->dev, info->irq, NULL,
 					mtk_pmic_keys_irq_handler_thread,
@@ -317,6 +344,9 @@ static const struct of_device_id of_mtk_pmic_keys_match_tbl[] = {
 		.compatible = "mediatek,mt6359-keys",
 		.data = &mt6359_regs,
 	}, {
+		.compatible = "mediatek,mt6363-keys",
+		.data = &mt6363_regs,
+	}, {
 		/* sentinel */
 	}
 };
@@ -326,7 +356,7 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 {
 	int error, index = 0;
 	unsigned int keycount;
-	struct mt6397_chip *pmic_chip = dev_get_drvdata(pdev->dev.parent);
+	struct mt6397_chip *pmic_chip;
 	struct device_node *node = pdev->dev.of_node;
 	static const char *const irqnames[] = { "powerkey", "homekey" };
 	static const char *const irqnames_r[] = { "powerkey_r", "homekey_r" };
@@ -341,7 +371,14 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	keys->dev = &pdev->dev;
-	keys->regmap = pmic_chip->regmap;
+	keys->regmap = dev_get_regmap(pdev->dev.parent, NULL);
+	if (!keys->regmap) {
+		/* Older MFDs (MT6397 and siblings) keep the regmap in drvdata */
+		pmic_chip = dev_get_drvdata(pdev->dev.parent);
+		if (!pmic_chip)
+			return -EPROBE_DEFER;
+		keys->regmap = pmic_chip->regmap;
+	}
 	mtk_pmic_regs = of_id->data;
 
 	keys->input_dev = input_dev = devm_input_allocate_device(keys->dev);
@@ -405,7 +442,8 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return error;
 	}
 
-	mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
+	if (mtk_pmic_regs->rst_lprst_mask)
+		mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
 
 	platform_set_drvdata(pdev, keys);
 

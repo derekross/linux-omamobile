@@ -132,10 +132,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
 {
 	int ret = 0;
 
-	ret = regulator_enable(ssusb->vusb33);
-	if (ret) {
-		dev_err(ssusb->dev, "failed to enable vusb33\n");
-		goto vusb33_err;
+	if (ssusb->vusb33) {
+		ret = regulator_enable(ssusb->vusb33);
+		if (ret) {
+			dev_err(ssusb->dev, "failed to enable vusb33\n");
+			return ret;
+		}
 	}
 
 	ret = clk_bulk_prepare_enable(BULK_CLKS_CNT, ssusb->clks);
@@ -161,20 +163,45 @@ phy_err:
 phy_init_err:
 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
 clks_err:
-	regulator_disable(ssusb->vusb33);
-vusb33_err:
+	if (ssusb->vusb33)
+		regulator_disable(ssusb->vusb33);
 	return ret;
 }
 
 static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
 {
 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
-	regulator_disable(ssusb->vusb33);
+	if (ssusb->vusb33)
+		regulator_disable(ssusb->vusb33);
 	ssusb_phy_power_off(ssusb);
 	ssusb_phy_exit(ssusb);
 }
 
-static void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
+/*
+ * Without a partner the controller has nothing to do: stop its PHYs and
+ * clocks so that the PLL behind them can be turned off, which the SPM needs
+ * before it may switch the 26 MHz clock off. Called from the role work only.
+ */
+void ssusb_idle_gate(struct ssusb_mtk *ssusb, bool gate)
+{
+	if (ssusb->idle_gated == gate)
+		return;
+
+	if (gate) {
+		ssusb_phy_power_off(ssusb);
+		clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
+	} else {
+		if (clk_bulk_prepare_enable(BULK_CLKS_CNT, ssusb->clks)) {
+			dev_err(ssusb->dev, "failed to enable clocks\n");
+			return;
+		}
+		if (ssusb_phy_power_on(ssusb))
+			dev_err(ssusb->dev, "failed to power on the PHYs\n");
+	}
+	ssusb->idle_gated = gate;
+}
+
+void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
 {
 	/* reset whole ip (xhci & u3d) */
 	mtu3_setbits(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL0, SSUSB_IP_SW_RST);
@@ -224,10 +251,14 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
 	int i;
 	int ret;
 
-	ssusb->vusb33 = devm_regulator_get(dev, "vusb33");
+	ssusb->vusb33 = devm_regulator_get_optional(dev, "vusb33");
 	if (IS_ERR(ssusb->vusb33)) {
-		dev_err(dev, "failed to get vusb33\n");
-		return PTR_ERR(ssusb->vusb33);
+		int err = PTR_ERR(ssusb->vusb33);
+
+		if (err == -ENODEV)
+			ssusb->vusb33 = NULL;
+		else
+			return dev_err_probe(dev, err, "failed to get vusb33\n");
 	}
 
 	clks[0].id = "sys_ck";
@@ -272,6 +303,13 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
 		ssusb->dr_mode = USB_DR_MODE_OTG;
 
 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
+
+	/*
+	 * Optional: on MT6878 and later the host clocks/power are gated behind
+	 * a hardware resource request (see ssusb_hwrscs_req()). Zero (absent)
+	 * disables the handling.
+	 */
+	of_property_read_u32(node, "mediatek,hwrscs-vers", &ssusb->hwrscs_vers);
 
 	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
 		goto out;
@@ -330,6 +368,7 @@ static int mtu3_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct ssusb_mtk *ssusb;
 	int ret = -ENOMEM;
+	int i;
 
 	/* all elements are set to ZERO as default value */
 	ssusb = devm_kzalloc(dev, sizeof(*ssusb), GFP_KERNEL);
@@ -390,6 +429,23 @@ static int mtu3_probe(struct platform_device *pdev)
 	/* default as host */
 	ssusb->is_host = !(ssusb->dr_mode == USB_DR_MODE_PERIPHERAL);
 
+	/*
+	 * In peripheral-only mode there is no role-switch path to program
+	 * the PHY, so put it in device mode explicitly now that the PHYs
+	 * are powered on and the final dr_mode is known.
+	 */
+	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		for (i = 0; i < ssusb->num_phys; i++) {
+			ret = phy_set_mode(ssusb->phys[i], PHY_MODE_USB_DEVICE);
+			if (ret) {
+				dev_err_probe(dev, ret,
+					      "failed to set phy-%d to device mode\n",
+					      i);
+				goto comm_exit;
+			}
+		}
+	}
+
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
 		ret = ssusb_gadget_init(ssusb);
@@ -397,6 +453,11 @@ static int mtu3_probe(struct platform_device *pdev)
 			dev_err(dev, "failed to initialize gadget\n");
 			goto comm_exit;
 		}
+		/*
+		 * No role switch will run in this mode to force the device
+		 * role; do it after the IP reset and hardware init.
+		 */
+		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
 		break;
 	case USB_DR_MODE_HOST:
 		ret = ssusb_host_init(ssusb, node);
@@ -455,6 +516,8 @@ static void mtu3_remove(struct platform_device *pdev)
 	struct ssusb_mtk *ssusb = platform_get_drvdata(pdev);
 
 	pm_runtime_get_sync(&pdev->dev);
+	/* The teardown below touches the hardware and releases what it holds */
+	ssusb_idle_gate(ssusb, false);
 
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
@@ -487,6 +550,36 @@ static void mtu3_remove(struct platform_device *pdev)
 	pm_runtime_set_suspended(&pdev->dev);
 }
 
+static void ssusb_ip_restore(struct ssusb_mtk *ssusb)
+{
+	dev_info(ssusb->dev, "IP lost its context, re-initialising\n");
+
+	switch (ssusb->dr_mode) {
+	case USB_DR_MODE_PERIPHERAL:
+		ssusb_ip_sw_reset(ssusb);
+		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
+		ssusb_gadget_restore(ssusb);
+		break;
+	case USB_DR_MODE_OTG:
+		ssusb_otg_restore(ssusb);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * The IP loses its context whenever the SoC enters a low power state that
+ * the released hardware resources allow, in system sleep as well as while
+ * idle-gated. SW_RST is cleared at probe; seeing it set means the IP was
+ * reset.
+ */
+void ssusb_ip_context_check(struct ssusb_mtk *ssusb)
+{
+	if (mtu3_readl(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL0) & SSUSB_IP_SW_RST)
+		ssusb_ip_restore(ssusb);
+}
+
 static int resume_ip_and_ports(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	switch (ssusb->dr_mode) {
@@ -515,6 +608,10 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 	int ret = 0;
 
 	dev_dbg(dev, "%s\n", __func__);
+
+	/* Already quiesced, and the registers cannot be reached */
+	if (ssusb->idle_gated)
+		return 0;
 
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
@@ -561,6 +658,9 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
 
 	dev_dbg(dev, "%s\n", __func__);
 
+	if (ssusb->idle_gated)
+		return 0;
+
 	ssusb_wakeup_set(ssusb, false);
 	ret = clk_bulk_prepare_enable(BULK_CLKS_CNT, ssusb->clks);
 	if (ret)
@@ -569,6 +669,8 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
 	ret = ssusb_phy_power_on(ssusb);
 	if (ret)
 		goto phy_err;
+
+	ssusb_ip_context_check(ssusb);
 
 	return resume_ip_and_ports(ssusb, msg);
 

@@ -4,20 +4,24 @@
 $id: http://devicetree.org/schemas/media/i2c/asahi-kasei,ak7375.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Asahi Kasei Microdevices AK7375 voice coil lens actuator
+title: Asahi Kasei Microdevices AK7375 and compatible voice coil lens actuators
 
 maintainers:
   - Tianshu Qiu <tian.shu.qiu@intel.com>
 
 description:
-  AK7375 is a voice coil motor (VCM) camera lens actuator that
-  is controlled over I2C.
+  AK7375, AK7377, GT9764 and DW9800W are voice coil motor (VCM) camera
+  lens actuators that are controlled over I2C. The MT6878 (oulu) driver
+  handles all four variants with per-compatible protocol data.
 
 properties:
   compatible:
     enum:
       - asahi-kasei,ak7345
       - asahi-kasei,ak7375
+      - asahi-kasei,ak7377
+      - giantec,gt9764
+      - dongwoon,dw9800w
 
   reg:
     maxItems: 1

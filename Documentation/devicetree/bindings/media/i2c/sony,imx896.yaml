@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/sony,imx896.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony IMX896 image sensor
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description:
+  Sony IMX896 50 MP Bayer sensor, the main camera of the Motorola Edge
+  2025 (oulu). Built-in GPL-2.0 register tables initialise the sensor and
+  provide the readout modes; an optional data file named by firmware-name
+  can override them (version 2 "OSCS" layout, see the imx896 driver).
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: sony,imx896
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+    description: 24 MHz MCLK from the CAMTG mux.
+
+  assigned-clocks:
+    maxItems: 1
+
+  assigned-clock-parents:
+    maxItems: 1
+
+  assigned-clock-rates:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+    description: XCLR/reset pin, active low.
+
+  dovdd-supply:
+    description: I/O supply, 1.8 V.
+
+  avdd-supply:
+    description: Analog supply 1, 1.8 V.
+
+  avdd2-supply:
+    description: Analog supply 2, 2.8 V.
+
+  dvdd-supply:
+    description: Digital core supply, 1.1 V.
+
+  afvdd-supply:
+    description: Autofocus actuator supply, 2.8 V.
+
+  firmware-name:
+    maxItems: 1
+    description:
+      Optional sensor data file generated from the user's own firmware. When
+      absent or missing, the driver uses its built-in GPL-2.0 register tables.
+
+  sony,power-delays-us:
+    description:
+      Power sequence delays in microseconds.
+    items:
+      - description: wait after the last supply
+      - description: wait after the clock starts
+      - description: wait after reset is released
+      - description: wait before streaming
+
+  sony,vertical-flip:
+    type: boolean
+    description: Sensor output is vertically flipped.
+
+  sony,max-line-throughput:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Maximum line throughput in pixels per second.
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            enum: [1, 4]
+
+          data-lanes:
+            minItems: 1
+            items:
+              enum: [1, 2, 3]
+
+        required:
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - reset-gpios
+  - dovdd-supply
+  - avdd-supply
+  - avdd2-supply
+  - dvdd-supply
+  - afvdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        sensor@10 {
+            compatible = "sony,imx896";
+            reg = <0x10>;
+            clocks = <&topckgen 9>;
+            reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
+            dovdd-supply = <&cam_iovdd_ldo>;
+            avdd-supply = <&cam_rm_avdd_ldo>;
+            avdd2-supply = <&cam_rm_avdd2_ldo>;
+            dvdd-supply = <&cam_rm_dvdd_ldo>;
+            afvdd-supply = <&cam_rm_afdd_ldo>;
+            firmware-name = "omamobile/camera/imx896-main.bin";
+
+            port {
+                endpoint {
+                    bus-type = <1>;
+                    data-lanes = <1 2 3>;
+                    link-frequencies = /bits/ 64 <1200000000>;
+                    remote-endpoint = <&seninf_csi_port_1_in>;
+                };
+            };
+        };
+    };

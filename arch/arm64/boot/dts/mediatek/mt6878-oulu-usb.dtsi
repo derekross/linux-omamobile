@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) USB fragment
+ *
+ * USB2-only Type-C DRD port: MT6878 mtu3 controller, xHCI host child,
+ * single U2 XS-PHY port (u2port0), SSUSB power domain and the Type-C
+ * role-switch / OTG VBUS hooks.  Include after mt6878.dtsi, the SoC
+ * fragment (mt6878-oulu-soc.dtsi for &spm / MT6878_POWER_DOMAIN_SSUSB),
+ * the PMIC fragment (&mt6369_vusb) and the charging fragment
+ * (&mt6375_otg_vbus):
+ *
+ *	#include "mt6878.dtsi"
+ *	#include "mt6878-oulu-soc.dtsi"
+ *	#include "mt6878-oulu-pmic.dtsi"
+ *	#include "mt6878-oulu-charge.dtsi"
+ *	#include "mt6878-oulu-usb.dtsi"
+ *
+ * Node facts from the stock DT (mt6878.dts:8997-9066, oulu stock DTB):
+ * mac 0x11201000, ippc 0x11203e00, IRQ SPI 384; xHCI 0x11200000, IRQ SPI
+ * 385; u2_port_base 0x11f40000; clocks topckgen CLK_TOP_USB_TOP_SEL /
+ * CLK_TOP_USB_XHCI_SEL and pericfg_ao CLK_PERAOP_SSUSB0_FRMCNT; SSUSB
+ * power domain id 5; DRD role switch and OTG VBUS from the MT6375 Type-C
+ * port controller.
+ *
+ * All nodes are disabled until an attended bring-up overlay enables the
+ * SSUSB power domain, the PHY and the controller (one step per boot).
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+
+&{/soc} {
+	ssusb: usb@11201000 {
+		compatible = "mediatek,mt6878-mtu3", "mediatek,mtu3";
+		reg = <0 0x11201000 0 0x2e00>,
+		      <0 0x11203e00 0 0x100>;
+		reg-names = "mac", "ippc";
+		interrupts = <GIC_SPI 384 IRQ_TYPE_LEVEL_HIGH 0>;
+		phys = <&oulu_u2port0 PHY_TYPE_USB2>;
+		clocks = <&topckgen CLK_TOP_USB_TOP_SEL>,
+			 <&topckgen CLK_TOP_USB_XHCI_SEL>,
+			 <&pericfg_ao CLK_PERAOP_SSUSB0_FRMCNT>;
+		clock-names = "sys_ck", "xhci_ck", "frmcnt_ck";
+		power-domains = <&spm MT6878_POWER_DOMAIN_SSUSB>;
+		vusb33-supply = <&mt6369_vusb>;
+		/* OTG VBUS boost; registered once mt6375 is enabled */
+		vbus-supply = <&mt6375_otg_vbus>;
+		mediatek,hwrscs-vers = <1>;
+		/*
+		 * USB2-only hardware: single U2 PHY port (u2port0), no U3
+		 * port, so disable U3 in the controller and avoid polling
+		 * the U3 MAC reset status at probe.
+		 */
+		mediatek,u3p-dis-msk = <1>;
+		mediatek,syscon-wakeup = <&pericfg_ao 0x214 105>;
+		wakeup-source;
+		dr_mode = "otg";
+		maximum-speed = "high-speed";
+		usb-role-switch;
+		role-switch-default-mode = "peripheral";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		status = "disabled";
+
+		/*
+		 * Data role switch endpoint.  The Type-C connector endpoint in
+		 * the charging fragment points here with
+		 * remote-endpoint = <&ssusb_role_sw>.
+		 */
+		port {
+			ssusb_role_sw: endpoint {
+			};
+		};
+
+		usb_host: usb@11200000 {
+			compatible = "mediatek,mt6878-xhci", "mediatek,mtk-xhci";
+			reg = <0 0x11200000 0 0x1000>;
+			reg-names = "mac";
+			interrupts = <GIC_SPI 385 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk26m>;
+			clock-names = "sys_ck";
+			status = "okay";
+		};
+	};
+
+	usbphy: xs-phy@11f40000 {
+		compatible = "mediatek,mt6878-xsphy", "mediatek,xsphy";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x11f40000 0x1000>;
+		status = "disabled";
+
+		oulu_u2port0: usb-phy@0 {
+			reg = <0x0 0x400>;
+			clocks = <&clk26m>;
+			clock-names = "ref";
+			#phy-cells = <1>;
+			mediatek,efuse-intr = <0x23>;
+			mediatek,eye-vrt = <4>;
+			mediatek,eye-term = <4>;
+			/*
+			 * U2 PHY calibration cells from the SoC eFuse
+			 * (u2_phy_data at 0x334), once an efuse nvmem provider
+			 * exists:
+			 * nvmem-cells = <&u2_phy_data>, <&u2_phy_data>;
+			 * nvmem-cell-names = "intr_cal", "term_cal";
+			 */
+			status = "disabled";
+		};
+	};
+};

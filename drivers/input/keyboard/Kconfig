@@ -749,9 +749,21 @@ config KEYBOARD_MT6779
 	  To compile this driver as a module, choose M here: the
 	  module will be called mt6779-keypad.
 
+config KEYBOARD_MEDIATEK_KPD
+	tristate "MediaTek MTK keypad (KPD) controller"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  Say Y here if you want to use the MediaTek KPD keypad controller
+	  found on MT6878 boards such as the Motorola Edge 2025 (oulu),
+	  which uses the "mediatek,kp" compatible.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mediatek-kpd.
+
 config KEYBOARD_MTK_PMIC
 	tristate "MediaTek PMIC keys support"
-	depends on MFD_MT6397 || COMPILE_TEST
+	depends on MFD_MT6397 || MFD_MTK_SPMI_PMIC || COMPILE_TEST
 	help
 	  Say Y here if you want to use the pmic keys (powerkey/homekey).
 

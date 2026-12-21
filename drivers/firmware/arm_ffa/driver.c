@@ -180,6 +180,23 @@ static int ffa_version_check(u32 *version)
 		FFA_MINOR_VERSION(ver.a0));
 	*version = ffa_compatible_version_find(ver.a0);
 
+	/*
+	 * Some firmware implementations remember the version requested in the
+	 * first FFA_VERSION call instead of the negotiated version and use it
+	 * to select later response formats. Re-send the negotiated version
+	 * while only FFA_VERSION has been invoked; the FF-A specification
+	 * allows renewing the request until a non-FFA_VERSION call is made.
+	 */
+	if (*version != FFA_DRIVER_VERSION) {
+		invoke_ffa_fn((ffa_value_t){
+			      .a0 = FFA_VERSION, .a1 = *version,
+			      }, &ver);
+		if (ver.a0 != *version)
+			pr_warn("Failed to renegotiate FF-A version %u.%u\n",
+				FFA_MAJOR_VERSION(*version),
+				FFA_MINOR_VERSION(*version));
+	}
+
 	return 0;
 }
 
@@ -291,6 +308,16 @@ __ffa_partition_info_get(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 		buf_sz = sz = partition_info.a3;
 		if (sz > sizeof(*buffer))
 			buf_sz = sizeof(*buffer);
+	} else if (partition_info.a3 == sizeof(*buffer)) {
+		/*
+		 * FF-A v1.0 descriptors are 8 bytes and x3 is not defined,
+		 * but some firmware returns the v1.1 descriptor size here
+		 * when its stored FFA version does not match the
+		 * negotiated one. Honor the reported v1.1 size so the RX
+		 * buffer is not misparsed with an 8-byte stride.
+		 */
+		buf_sz = partition_info.a3;
+		sz = buf_sz;
 	} else {
 		buf_sz = sz = 8;
 	}
@@ -359,6 +386,17 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 
 		if (partition_info.a0 == FFA_ERROR)
 			return ffa_to_linux_errno((int)partition_info.a2);
+		if (partition_info.a0 != FFA_SUCCESS &&
+		    partition_info.a0 != FFA_FN64_SUCCESS)
+			return -EOPNOTSUPP;
+
+		buf_sz = PARTITION_INFO_SZ(partition_info.a2);
+		if (buf_sz % sizeof(*regs))
+			return -EINVAL;
+
+		regs_per_desc = buf_sz / sizeof(*regs);
+		if (regs_per_desc < FFA_PART_INFO_GET_REGS_MIN_REGS_PER_DESC)
+			return -EINVAL;
 
 		if (!count)
 			count = PARTITION_COUNT(partition_info.a2);
@@ -369,14 +407,6 @@ __ffa_partition_info_get_regs(u32 uuid0, u32 uuid1, u32 uuid2, u32 uuid3,
 
 		cur_idx = CURRENT_INDEX(partition_info.a2);
 		if (cur_idx < start_idx || cur_idx >= count)
-			return -EINVAL;
-
-		buf_sz = PARTITION_INFO_SZ(partition_info.a2);
-		if (buf_sz % sizeof(*regs))
-			return -EINVAL;
-
-		regs_per_desc = buf_sz / sizeof(*regs);
-		if (regs_per_desc < FFA_PART_INFO_GET_REGS_MIN_REGS_PER_DESC)
 			return -EINVAL;
 
 		nr_desc = cur_idx - start_idx + 1;
@@ -426,15 +456,25 @@ ffa_partition_probe(const uuid_t *uuid, struct ffa_partition_info **buffer)
 	bool reg_mode = false;
 	struct ffa_partition_info *pbuf;
 
-	if (!ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
+	/*
+	 * FFA_PARTITION_INFO_GET_REGS was introduced in FF-A v1.2. Older
+	 * firmware may report the feature as supported even when the call
+	 * is not implemented, so only use it for v1.2 and fall back to the
+	 * legacy interface if the count query fails.
+	 */
+	if (drv_info->version >= FFA_VERSION_1_2 &&
+	    !ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
 		reg_mode = true;
 
 	export_uuid((u8 *)uuid0_4, uuid);
-	if (reg_mode)
+	if (reg_mode) {
 		count = __ffa_partition_info_get_regs(uuid0_4[0], uuid0_4[1],
 						      uuid0_4[2], uuid0_4[3],
 						      NULL, 0);
-	else
+		if (count <= 0)
+			reg_mode = false;
+	}
+	if (!reg_mode)
 		count = __ffa_partition_info_get(uuid0_4[0], uuid0_4[1],
 						 uuid0_4[2], uuid0_4[3],
 						 NULL, 0);

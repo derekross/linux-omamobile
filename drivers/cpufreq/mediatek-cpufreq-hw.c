@@ -98,24 +98,37 @@ mtk_cpufreq_get_cpu_power(struct device *cpu_dev, unsigned long *uW,
 {
 	struct mtk_cpufreq_domain *data;
 	struct cpufreq_policy *policy;
-	int i;
+	unsigned int freq = CPUFREQ_ENTRY_INVALID;
+	int i, index = -1;
 
 	policy = cpufreq_cpu_get_raw(cpu_dev->id);
 	if (!policy)
 		return -EINVAL;
 
 	data = policy->driver_data;
+	if (!data || !data->table || data->nr_opp <= 0 ||
+	    (unsigned int)data->nr_opp > LUT_MAX_ENTRIES)
+		return -EINVAL;
 
+	/* Find the lowest valid state at or above the requested frequency. */
 	for (i = 0; i < data->nr_opp; i++) {
-		if (data->table[i].frequency < *KHz)
-			break;
-	}
-	i--;
+		unsigned int entry = data->table[i].frequency;
 
-	*KHz = data->table[i].frequency;
-	/* Provide micro-Watts value to the Energy Model */
+		if (!entry || entry == CPUFREQ_ENTRY_INVALID ||
+		    entry == CPUFREQ_TABLE_END)
+			return -EINVAL;
+		if (entry >= *KHz && entry < freq) {
+			freq = entry;
+			index = i;
+		}
+	}
+	if (index < 0)
+		return -ERANGE;
+
+	/* Provide micro-Watts value to the Energy Model. */
 	*uW = readl_relaxed(data->reg_bases[REG_EM_POWER_TBL] +
-			    i * LUT_ROW_SIZE);
+			    index * LUT_ROW_SIZE);
+	*KHz = freq;
 
 	return 0;
 }
@@ -160,9 +173,15 @@ static unsigned int mtk_cpufreq_hw_get(unsigned int cpu)
 		return 0;
 
 	data = policy->driver_data;
+	if (!data || !data->table || data->nr_opp <= 0 ||
+	    (unsigned int)data->nr_opp > LUT_MAX_ENTRIES)
+		return 0;
 
 	index = readl_relaxed(data->reg_bases[REG_FREQ_PERF_STATE]);
-	index = min(index, LUT_MAX_ENTRIES - 1);
+	if (index >= (unsigned int)data->nr_opp || !data->table[index].frequency ||
+	    data->table[index].frequency == CPUFREQ_ENTRY_INVALID ||
+	    data->table[index].frequency == CPUFREQ_TABLE_END)
+		return 0;
 
 	return data->table[index].frequency;
 }
@@ -201,6 +220,8 @@ static int mtk_cpu_create_freq_table(struct platform_device *pdev,
 		temp = readl_relaxed(base_table + (i * LUT_ROW_SIZE));
 		freq = FIELD_GET(LUT_FREQ, temp) * 1000;
 
+		if (!freq)
+			return -EINVAL;
 		if (freq == prev_freq)
 			break;
 
@@ -213,6 +234,29 @@ static int mtk_cpu_create_freq_table(struct platform_device *pdev,
 
 	data->table[i].frequency = CPUFREQ_TABLE_END;
 	data->nr_opp = i;
+
+	return 0;
+}
+
+/* All register accesses, including the two full LUTs, must fit the resource. */
+static int mtk_cpufreq_validate_resource(const struct resource *res,
+					 const struct mtk_cpufreq_variant *variant)
+{
+	resource_size_t size, span;
+	int i;
+
+	if (!res || !variant || res->end < res->start)
+		return -EINVAL;
+	size = resource_size(res);
+	if (size < sizeof(u32))
+		return -EINVAL;
+
+	for (i = REG_FREQ_LUT_TABLE; i < REG_ARRAY_SIZE; i++) {
+		span = (i == REG_FREQ_LUT_TABLE || i == REG_EM_POWER_TBL) ?
+			LUT_MAX_ENTRIES * LUT_ROW_SIZE : sizeof(u32);
+		if (size < span || variant->reg_offsets[i] > size - span)
+			return -EINVAL;
+	}
 
 	return 0;
 }
@@ -239,6 +283,11 @@ static int mtk_cpu_resources_init(struct platform_device *pdev,
 	if (ret < 0)
 		return ret;
 
+	if (args.args_count != 1 ||
+	    args.args[0] > (unsigned int)(INT_MAX - priv->variant->is_hybrid_dvfs)) {
+		of_node_put(args.np);
+		return -EINVAL;
+	}
 	index = args.args[0];
 	of_node_put(args.np);
 
@@ -256,6 +305,10 @@ static int mtk_cpu_resources_init(struct platform_device *pdev,
 		dev_err(dev, "failed to get mem resource %d\n", index);
 		return -ENODEV;
 	}
+
+	ret = mtk_cpufreq_validate_resource(res, priv->variant);
+	if (ret)
+		return ret;
 
 	if (!request_mem_region(res->start, resource_size(res), res->name)) {
 		dev_err(dev, "failed to request resource %pR\n", res);
@@ -278,13 +331,15 @@ static int mtk_cpu_resources_init(struct platform_device *pdev,
 	ret = mtk_cpu_create_freq_table(pdev, data);
 	if (ret) {
 		dev_info(dev, "Domain-%d failed to create freq table\n", index);
-		return ret;
+		goto unmap;
 	}
 
 	policy->freq_table = data->table;
 	policy->driver_data = data;
 
 	return 0;
+unmap:
+	iounmap(base);
 release_region:
 	release_mem_region(res->start, resource_size(res));
 	return ret;

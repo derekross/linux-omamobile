@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-apu-rpmsg.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 APU tinysys rpmsg endpoints
+
+maintainers:
+  - Omamobile oulu port <maintainers@omamobile.invalid>
+
+description:
+  Child nodes of the APU RV33 controller describing tinysys rpmsg endpoints.
+  The firmware matches them by mediatek,rpmsg-name; the mainline drivers bind
+  to the subset of compatibles listed in their of_device_id tables.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,apu-ctrl-rpmsg
+      - mediatek,aputop-rpmsg
+      - mediatek,apu-mdw-rpmsg
+      - mediatek,apu-apummu-rpmsg
+      - mediatek,apu-edma-rpmsg
+      - mediatek,apu-mnoc-rpmsg
+      - mediatek,mdla-tx-rpmsg
+      - mediatek,mdla-rx-rpmsg
+      - mediatek,mvpu-tx-rpmsg
+      - mediatek,mvpu-rx-rpmsg
+      - mediatek,aps-tx-rpmsg
+      - mediatek,aps-rx-rpmsg
+      - mediatek,apu-lock-rv-rpmsg
+      - mediatek,apu-scp-mdw-rpmsg
+      - mediatek,apu-scp-np-recover-rpmsg
+      - mediatek,apu-ipi-ut-rpmsg
+
+  mediatek,rpmsg-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Name registered with the tinysys rpmsg name service.
+
+required:
+  - compatible
+  - mediatek,rpmsg-name
+
+additionalProperties: false
+
+examples:
+  - |
+    apu-mdw-rpmsg {
+        compatible = "mediatek,apu-mdw-rpmsg";
+        mediatek,rpmsg-name = "apu-mdw-rpmsg";
+    };
+...

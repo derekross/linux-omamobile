@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Motorola Edge 2025 (oulu, XT2519V) audio support
+ *
+ * Board-level audio fragments for the MT6878 AFE, MT6369 PMIC codec, the two
+ * AW88261 smart amplifiers on I2C6 and the FSA4480 USB-C/headset switch.
+ *
+ * Include this file from the oulu board DTS after the MT6878 SoC and PMIC
+ * descriptions, which must provide the labels afe, pio, i2c6, mt6369,
+ * mt6369_adc, mt6369_efuse and mt6369_vant18.
+ *
+ * Node values come from the stock oulu device tree (I2C addresses, channels,
+ * pin muxes and codec properties); see
+ * device/oulu/CONNECTIVITY-AUDIO-SENSORS.md and device/oulu/HARDWARE.md.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include "mt6878-pinfunc.h"
+
+&oulu_pio {
+	aud_clk_mosi_off_pins: aud-clk-mosi-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO164__FUNC_GPIO164>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_clk_mosi_on_pins: aud-clk-mosi-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO164__FUNC_AUD_CLK_MOSI>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_off_pins: aud-dat-mosi-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO166__FUNC_GPIO166>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_mosi_on_pins: aud-dat-mosi-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO166__FUNC_AUD_DAT_MOSI0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso0_off_pins: aud-dat-miso0-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO170__FUNC_GPIO170>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_miso0_on_pins: aud-dat-miso0-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO170__FUNC_AUD_DAT_MISO0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso1_off_pins: aud-dat-miso1-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO171__FUNC_GPIO171>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso1_on_pins: aud-dat-miso1-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO171__FUNC_AUD_DAT_MISO1>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * ETDM_OUT4/I2S4 speaker bus: BCK (GPIO42) and LRCK (GPIO43) share the
+	 * I2S4 pad function (named i2sin4 in the pin table) while GPIO44 is
+	 * the data output. All three pins are muxed in one state because a
+	 * second pinctrl selection would release the first.
+	 */
+	aud_gpio_i2s_out4_off_pins: aud-gpio-i2s-out4-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO42__FUNC_GPIO42>,
+				 <PINMUX_GPIO43__FUNC_GPIO43>,
+				 <PINMUX_GPIO44__FUNC_GPIO44>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s_out4_on_pins: aud-gpio-i2s-out4-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO42__FUNC_I2SIN4_BCK>,
+				 <PINMUX_GPIO43__FUNC_I2SIN4_LRCK>,
+				 <PINMUX_GPIO44__FUNC_I2SOUT4_DATA0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * AP DMIC pads (GPIO2/3 for DMIC and GPIO27/28 for DMIC1). The
+	 * current AFE driver does not expose the AP DMIC DAI yet, so these
+	 * states are not requested; they are kept here for the capture
+	 * bring-up and match the stock pin table.
+	 *
+	 * Board conflict: GPIO2 is the NFC SN220E IRQ on oulu
+	 * (mt6878-oulu-nfc.dtsi), not a DMIC clock. Do not request the
+	 * aud_gpio_ap_dmic_* states while NFC is enabled; AP DMIC capture
+	 * needs an overlay that frees GPIO2 and disables NFC.
+	 */
+	aud_gpio_ap_dmic_off_pins: aud-gpio-ap-dmic-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>,
+				 <PINMUX_GPIO3__FUNC_GPIO3>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic_on_pins: aud-gpio-ap-dmic-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO2__FUNC_DMIC_CLK>,
+				 <PINMUX_GPIO3__FUNC_DMIC_DAT>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_gpio_ap_dmic1_off_pins: aud-gpio-ap-dmic1-off-pins {
+		pins {
+			pinmux = <PINMUX_GPIO27__FUNC_GPIO27>,
+				 <PINMUX_GPIO28__FUNC_GPIO28>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic1_on_pins: aud-gpio-ap-dmic1-on-pins {
+		pins {
+			pinmux = <PINMUX_GPIO27__FUNC_DMIC1_CLK>,
+				 <PINMUX_GPIO28__FUNC_DMIC1_DAT>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+};
+
+&oulu_afe {
+	pinctrl-names = "aud_clk_mosi_off", "aud_clk_mosi_on",
+			"aud_dat_mosi_off", "aud_dat_mosi_on",
+			"aud_dat_miso0_off", "aud_dat_miso0_on",
+			"aud_dat_miso1_off", "aud_dat_miso1_on",
+			"aud_gpio_i2s_out4_off", "aud_gpio_i2s_out4_on";
+	pinctrl-0 = <&aud_clk_mosi_off_pins>;
+	pinctrl-1 = <&aud_clk_mosi_on_pins>;
+	pinctrl-2 = <&aud_dat_mosi_off_pins>;
+	pinctrl-3 = <&aud_dat_mosi_on_pins>;
+	pinctrl-4 = <&aud_dat_miso0_off_pins>;
+	pinctrl-5 = <&aud_dat_miso0_on_pins>;
+	pinctrl-6 = <&aud_dat_miso1_off_pins>;
+	pinctrl-7 = <&aud_dat_miso1_on_pins>;
+	pinctrl-8 = <&aud_gpio_i2s_out4_off_pins>;
+	pinctrl-9 = <&aud_gpio_i2s_out4_on_pins>;
+
+	/* Footprint of the stock board: AP DMIC on GPIO2/3. */
+	mediatek,ap-dmic = <0>;
+};
+
+
+/*
+ * I2C6 carries the two smart amplifiers (receiver at 0x34, speaker at 0x35),
+ * the FSA4480 USB-C analog audio switch at 0x42 and the haptics driver at
+ * 0x5a. The board DTS is responsible for enabling the bus and its pins.
+ */
+/*
+ * The MT6369 codec and sound-card nodes need the PMIC fragment labels
+ * (mt6369, mt6369_adc, mt6369_efuse, mt6369_vant18) and live in the split
+ * integration fragment mt6878-oulu-audio-pmic.dtsi until that branch merges.
+ */
+
+&oulu_i2c6 {
+	aw882xx_smartpa_rcv: aw882xx@34 {
+		compatible = "awinic,aw882xx_smartpa";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		irq-gpio = <&oulu_pio 17 GPIO_ACTIVE_HIGH>;
+		sound-channel = <0>;	/* primary left: receiver */
+		sound-name-prefix = "rcv";
+		aw-re-min = <4000>;
+		aw-re-max = <30000>;
+		firmware-name = "aw882xx_acf.bin";
+		status = "disabled";
+	};
+
+	aw882xx_smartpa_spk: aw882xx@35 {
+		compatible = "awinic,aw882xx_smartpa";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		irq-gpio = <&oulu_pio 10 GPIO_ACTIVE_HIGH>;
+		sound-channel = <1>;	/* primary right: loudspeaker */
+		sound-name-prefix = "spk";
+		aw-re-min = <4000>;
+		aw-re-max = <30000>;
+		firmware-name = "aw882xx_acf.bin";
+		status = "disabled";
+	};
+
+	fsa4480: fsa4480@42 {
+		compatible = "fsa,fsa4480-i2c";
+		reg = <0x42>;
+		mode-switch;
+		orientation-switch;
+		status = "disabled";
+	};
+};

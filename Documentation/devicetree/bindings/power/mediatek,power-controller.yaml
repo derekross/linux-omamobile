@@ -26,6 +26,8 @@ properties:
       - mediatek,mt6735-power-controller
       - mediatek,mt6795-power-controller
       - mediatek,mt6858-power-controller
+      - mediatek,mt6878-hwv-power-controller
+      - mediatek,mt6878-power-controller
       - mediatek,mt6893-power-controller
       - mediatek,mt8167-power-controller
       - mediatek,mt8173-power-controller
@@ -105,6 +107,7 @@ $defs:
           Power domain index. Valid values are defined in:
               "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
               "include/dt-bindings/power/mediatek,mt6858-power.h" - for MT6858 type power domain.
+              "include/dt-bindings/power/mediatek,mt6878-power.h" - for MT6878 type power domain.
               "include/dt-bindings/power/mediatek,mt6893-power.h" - for MT6893 type power domain.
               "include/dt-bindings/power/mt8167-power.h" - for MT8167 type power domain.
               "include/dt-bindings/power/mt8173-power.h" - for MT8173 type power domain.
@@ -150,6 +153,12 @@ $defs:
         $ref: /schemas/types.yaml#/definitions/phandle
         description: phandle to the device containing the SMI register range.
         deprecated: true
+
+      power-domains:
+        maxItems: 1
+        description:
+          Parent power domain of this domain, used when a domain is supplied
+          by a different power controller (for example a hardware-voter domain).
 
     required:
       - reg

@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) MT6878 SoC platform fragment
+ *
+ * Optional second-level SoC fragment for the platform blocks beyond the
+ * minimal clocks/DTSI in mt6878.dtsi: power domains, SMI/IOMMU, GCE and GPUEB
+ * mailboxes, LVTS thermal, CPU DVFS and reboot mode. Include it after
+ * mt6878.dtsi from the board DTS:
+ *
+ *     #include "mt6878.dtsi"
+ *     #include "mt6878-oulu-soc.dtsi"
+ *
+ * Node addresses, interrupts and register layouts come from the stock/GPL
+ * MT6878 device tree (Motorola kernel-kernel_device_modules-6.1, W1VDS) and
+ * the GPL-2.0 MT6878 mainline port (karagos01/linux plinius, commits
+ * 0ff0bbfa481a, 1777f550e5c8, 3bf0ca297d20, 5faffee39b15, 15575b2f56ba,
+ * 3d3b65ed200e and dd31574e9073).
+ *
+ * Every new block stays disabled until its driver and bring-up step have
+ * passed on the phone (omamobile bring-up overlay enables one at a time).
+ * The fragment depends on the base MT6878 clock driver header
+ * (include/dt-bindings/clock/mediatek,mt6878-clock.h) and on the labels
+ * topckgen, clk13m and clk26m from mt6878.dtsi.
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+#include <dt-bindings/soc/mediatek,boot-mode.h>
+#include <dt-bindings/thermal/mediatek,lvts-thermal.h>
+
+&watchdog {
+	compatible = "mediatek,mt6878-wdt", "mediatek,mt6589-wdt",
+		     "syscon", "simple-mfd";
+	#reset-cells = <1>;
+
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x24>;
+		mask = <0xf>;
+		mode-charger = <BOOT_CHARGER>;
+		mode-recovery = <BOOT_RECOVERY>;
+		mode-bootloader = <BOOT_BOOTLOADER>;
+		mode-dm-verity-dev-corrupt = <BOOT_DM_VERITY>;
+		mode-kpoc = <BOOT_KPOC>;
+		mode-ddr-reserve = <BOOT_DDR_RSVD>;
+		mode-meta = <BOOT_META>;
+		mode-rpmbpk = <BOOT_RPMBPK>;
+	};
+};
+
+&soc {
+	/* CPU DVFS: one performance domain per CPU cluster */
+	performance: performance-controller@11bc10 {
+		compatible = "mediatek,cpufreq-hw";
+		reg = <0 0x0011bc10 0 0x120>,
+		      <0 0x0011bd30 0 0x120>;
+		#performance-domain-cells = <1>;
+		status = "disabled";
+	};
+
+	infracfg_ao: syscon@10001000 {
+		compatible = "mediatek,mt6878-infracfg-ao", "syscon";
+		reg = <0 0x10001000 0 0x1000>;
+	};
+
+	vlpcfg: syscon@1c00c000 {
+		compatible = "mediatek,mt6878-vlpcfg", "syscon";
+		reg = <0 0x1c00c000 0 0x1000>;
+	};
+
+	/* Hardware voter controller: only it may switch MM_INFRA on MT6878 */
+	hwv: syscon@10320000 {
+		compatible = "mediatek,mt6878-hwv", "syscon", "simple-mfd";
+		reg = <0 0x10320000 0 0x2000>;
+		status = "disabled";
+
+		hwv_spm: power-controller {
+			compatible = "mediatek,mt6878-hwv-power-controller";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@MT6878_HWV_POWER_DOMAIN_MM_INFRA {
+				reg = <MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+				clocks = <&topckgen CLK_TOP_MMINFRA>;
+				clock-names = "mm_infra";
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+
+	/* System Power Manager: direct MTCMOS power domains */
+	scpsys: syscon@1c001000 {
+		compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
+		reg = <0 0x1c001000 0 0x1000>;
+		status = "disabled";
+
+		spm: power-controller {
+			compatible = "mediatek,mt6878-power-controller";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@MT6878_POWER_DOMAIN_CONN {
+				reg = <MT6878_POWER_DOMAIN_CONN>;
+				mediatek,infracfg = <&infracfg_ao>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6878_POWER_DOMAIN_AUDIO {
+				reg = <MT6878_POWER_DOMAIN_AUDIO>;
+				clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
+				clock-names = "audio";
+				mediatek,infracfg = <&infracfg_ao>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6878_POWER_DOMAIN_CSI_RX {
+				reg = <MT6878_POWER_DOMAIN_CSI_RX>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6878_POWER_DOMAIN_SSUSB {
+				reg = <MT6878_POWER_DOMAIN_SSUSB>;
+				mediatek,infracfg = <&infracfg_ao>;
+				#power-domain-cells = <0>;
+			};
+
+			/* DISP and MM_PROC sit below the voted MM_INFRA */
+			power-domain@MT6878_POWER_DOMAIN_DISP {
+				reg = <MT6878_POWER_DOMAIN_DISP>;
+				/*
+				 * The mmsys gates (SMI common, APB bus, 26M)
+				 * are added by the display DTS fragment; only
+				 * the top-level display clock is listed here.
+				 */
+				clocks = <&topckgen CLK_TOP_DISP0>;
+				clock-names = "disp";
+				mediatek,infracfg = <&infracfg_ao>;
+				power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6878_POWER_DOMAIN_CAM_VCORE {
+				reg = <MT6878_POWER_DOMAIN_CAM_VCORE>;
+				mediatek,infracfg = <&infracfg_ao>;
+				power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <0>;
+
+				power-domain@MT6878_POWER_DOMAIN_CAM_MAIN {
+					reg = <MT6878_POWER_DOMAIN_CAM_MAIN>;
+					clocks = <&topckgen CLK_TOP_CAM_SEL>,
+						 <&camsys_main CLK_CAM_MAIN_CAM2MM0_GALS>,
+						 <&camsys_main CLK_CAM_MAIN_CAM2MM1_GALS>,
+						 <&camsys_main CLK_CAM_MAIN_LARB13>,
+						 <&camsys_main CLK_CAM_MAIN_LARB14>,
+						 <&camsys_main CLK_CAM_MAIN_LARB29>,
+						 <&camsys_main CLK_CAM_MAIN_CAM_MRAW>;
+					clock-names = "cam", "cam-0", "cam-1", "cam-2",
+						      "cam-3", "cam-4", "cam-5";
+					mediatek,infracfg = <&infracfg_ao>;
+					#power-domain-cells = <0>;
+				};
+			};
+
+			power-domain@MT6878_POWER_DOMAIN_MM_PROC {
+				reg = <MT6878_POWER_DOMAIN_MM_PROC>;
+				mediatek,infracfg-nao = <&vlpcfg>;
+				power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+
+	camsys_main: clock-controller@1a000000 {
+		compatible = "mediatek,mt6878-camsys-main";
+		reg = <0 0x1a000000 0 0x1000>;
+		#clock-cells = <1>;
+		status = "disabled";
+	};
+
+	mminfra_config: clock-controller@1e800000 {
+		compatible = "mediatek,mt6878-mminfra-config";
+		reg = <0 0x1e800000 0 0x1000>;
+		#clock-cells = <1>;
+		mediatek,hardware-voter = <&hwv>;
+		status = "disabled";
+	};
+
+	/*
+	 * SMI display commons/larbs. The mmsys gate clocks are not referenced
+	 * yet (display DTS owns mmsys); clk26m keeps probe independent until
+	 * the display fragment replaces these clocks.
+	 */
+	smi_common_disp: smi@1e801000 {
+		compatible = "mediatek,mt6878-smi-common";
+		reg = <0 0x1e801000 0 0x1000>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+	};
+
+	smi_larb0: smi@1401e000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1401e000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <0>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "apb", "smi";
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+	};
+
+	smi_larb1: smi@1401f000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1401f000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <1>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "apb", "smi";
+		status = "disabled";
+	};
+
+	/*
+	 * Placeholder for the GCE SMI sub-common (stock mminfra_smi_3x1 at
+	 * 0x1e809000, child of smi_common_disp). The mainline mtk-smi driver
+	 * models no MT6878 sub-common, so it stays a plain common node for
+	 * overlays that only enable the GCE IOMMU path.
+	 */
+	smi_common_gce: smi@1e809000 {
+		compatible = "mediatek,mt6878-smi-common";
+		reg = <0 0x1e809000 0 0x1000>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "apb", "smi";
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		status = "disabled";
+	};
+
+	/*
+	 * Fake GCE larb (id 21) so CMDQ can attach to the display M4U. It must
+	 * use the same smi-common as every other larb in disp_iommu's
+	 * mediatek,larbs list: mtk_iommu_mm_dts_parse rejects larbs that resolve
+	 * to different smi-commons (e.g. larb29 on smi_common_disp here).
+	 */
+	smi_larb_gce: smi@1e808000 {
+		compatible = "mediatek,mt6878-smi-larb";
+		reg = <0 0x1e808000 0 0x1000>;
+		mediatek,smi = <&smi_common_disp>;
+		mediatek,larb-id = <21>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "apb", "smi";
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		status = "disabled";
+	};
+
+	disp_iommu: iommu@1e802000 {
+		compatible = "mediatek,mt6878-disp-iommu";
+		reg = <0 0x1e802000 0 0x1000>;
+		interrupts = <GIC_SPI 278 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&clk26m>;
+		clock-names = "bclk";
+		mediatek,larbs = <&smi_larb_gce>;
+		table_id = <0>;
+		#iommu-cells = <1>;
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		status = "disabled";
+	};
+
+	gce: mailbox@1e980000 {
+		compatible = "mediatek,mt6878-gce";
+		reg = <0 0x1e980000 0 0x4000>;
+		interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_HIGH 0>;
+		#mbox-cells = <2>;
+		clocks = <&mminfra_config CLK_MMINFRA_GCE_D>;
+		clock-names = "gce";
+		iommus = <&disp_iommu 0x2a0>;
+		power-domains = <&hwv_spm MT6878_HWV_POWER_DOMAIN_MM_INFRA>;
+		status = "disabled";
+	};
+
+	gpueb_mbox: mailbox@13c3fd80 {
+		compatible = "mediatek,mt6878-gpueb-mbox";
+		reg = <0 0x13c3fd80 0 0x280>,
+		      <0 0x13c62000 0 0x7c>;
+		reg-names = "data", "ctl";
+		interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
+		#mbox-cells = <1>;
+		status = "disabled";
+	};
+
+	/* LVTS thermal controllers: MCU and AP instances (GPU is MFG-domain) */
+	lvts_mcu: thermal-sensor@10316000 {
+		compatible = "mediatek,mt6878-lvts-mcu";
+		reg = <0 0x10316000 0 0x1000>;
+		interrupts = <GIC_SPI 219 IRQ_TYPE_LEVEL_HIGH 0>;
+		#thermal-sensor-cells = <1>;
+		status = "disabled";
+	};
+
+	lvts_ap: thermal-sensor@10315000 {
+		compatible = "mediatek,mt6878-lvts-ap";
+		reg = <0 0x10315000 0 0x1000>;
+		interrupts = <GIC_SPI 218 IRQ_TYPE_LEVEL_HIGH 0>;
+		#thermal-sensor-cells = <1>;
+		status = "disabled";
+	};
+
+	lvts_gpu: thermal-sensor@13ff0000 {
+		compatible = "mediatek,mt6878-lvts-gpu";
+		reg = <0 0x13ff0000 0 0x1000>;
+		interrupts = <GIC_SPI 277 IRQ_TYPE_LEVEL_HIGH 0>;
+		#thermal-sensor-cells = <1>;
+		/* Lives in the MFG power domain; enable after GPU power */
+		status = "disabled";
+	};
+
+	/*
+	 * Not yet described here because mainline has no MT6878 binding/data:
+	 * - efuse@11f10000: vendor "mediatek,devinfo" bitfields (mtk-efuse has
+	 *   no MT6878 layout; LVTS calibration is fallback default).
+	 * - dvfsrc@1c00f000 / EMI/DRAMC interconnect: vendor mt6878-dvfsrc.
+	 * - MT6363 auxadc/temp: lives under the SPMI PMIC (PMIC fragment).
+	 * - SCP/SSPM/MCUPM remoteprocs: separate remoteproc work.
+	 */
+
+	/*
+	 * MT6878 I2C controllers (SoC-level prerequisite for the camera and
+	 * audio board fragments; overlaid from the MT6878 mainline DTSI).
+	 * Disabled here; each bus is enabled only by its gated bring-up
+	 * overlay. Addresses, IRQs and clock IDs are the SoC's.
+	 */
+	i2c0: i2c@11c20000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c20000 0 0x1000>, <0 0x11300200 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C0_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c1: i2c@11c21000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c21000 0 0x1000>, <0 0x11300280 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C1_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	oulu_i2c2: i2c@11c22000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c22000 0 0x1000>, <0 0x11300300 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C2_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	oulu_i2c4: i2c@11c23000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11c23000 0 0x1000>, <0 0x11300480 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_es CLK_IMP_E_S_I3C4_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	oulu_i2c7: i2c@11e02000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11e02000 0 0x1000>, <0 0x11300680 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ws CLK_IMP_W_S_I3C7_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	oulu_i2c8: i2c@11e03000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11e03000 0 0x1000>, <0 0x11300780 0 0x100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ws CLK_IMP_W_S_I3C8_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	i2c11: i2c@11d71000 {
+		compatible = "mediatek,mt6878-i2c", "mediatek,mt8188-i2c";
+		reg = <0 0x11d71000 0 0x1000>, <0 0x11300a00 0 0x80>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts = <GIC_SPI 411 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&imp_iic_wrap_ess CLK_IMP_ES_S_I3C11_W1S>,
+			 <&pericfg_ao CLK_PERAOP_DMA_B>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		status = "disabled";
+	};
+
+	/*
+	 * Audio front-end (audiosys) and its AFE child, from the MT6878
+	 * mainline port (karagos01/linux plinius, GPL-2.0, Jan Benedikt).
+	 * Disabled here; the audio board fragment overrides &oulu_afe pin states.
+	 * The AFE keeps CLK_IGNORE_UNUSED gates until the AUDIO power domain
+	 * is enabled in a gated overlay.
+	 */
+	audiosys: syscon@11050000 {
+		compatible = "mediatek,mt6878-audiosys", "syscon";
+		reg = <0 0x11050000 0 0x9000>;
+		#clock-cells = <1>;
+		status = "disabled";
+
+		oulu_afe: audio-controller {
+			compatible = "mediatek,mt6878-sound";
+			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixedsys>;
+			mediatek,infracfg = <&infracfg_ao>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+			clocks = <&audiosys CLK_AFE_AUDIO_HOPPING>,
+				 <&audiosys CLK_AFE_AUDIO_F26M>,
+				 <&audiosys CLK_AFE_DL0_DAC>,
+				 <&audiosys CLK_AFE_DL0_DAC_HIRES>,
+				 <&audiosys CLK_AFE_DL0_PREDIS>,
+				 <&audiosys CLK_AFE_UL0_ADC>,
+				 <&audiosys CLK_AFE_UL0_ADC_HIRES>,
+				 <&audiosys CLK_AFE_UL1_ADC>,
+				 <&audiosys CLK_AFE_UL1_ADC_HIRES>,
+				 <&audiosys CLK_AFE_APLL1>,
+				 <&audiosys CLK_AFE_APLL2>,
+				 <&audiosys CLK_AFE_APLL_TUNER1>,
+				 <&audiosys CLK_AFE_APLL_TUNER2>,
+				 <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+				 <&topckgen CLK_TOP_MAINPLL_D4_D4>,
+				 <&topckgen CLK_TOP_AUD_1_SEL>,
+				 <&topckgen CLK_TOP_APLL1>,
+				 <&topckgen CLK_TOP_AUD_2_SEL>,
+				 <&topckgen CLK_TOP_APLL2>,
+				 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+				 <&topckgen CLK_TOP_APLL1_D4>,
+				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+				 <&topckgen CLK_TOP_APLL2_D4>,
+				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+				 <&topckgen CLK_TOP_APLL1_D2>,
+				 <&topckgen CLK_TOP_APLL2_D2>,
+				 <&topckgen CLK_TOP_APLL_SI1_MCK_SEL>,
+				 <&topckgen CLK_TOP_APLL_FMI2S_MCK_SEL>,
+				 <&topckgen CLK_TOP_APLL12_DIV_SI1>,
+				 <&topckgen CLK_TOP_APLL12_DIV_FMI2S>,
+				 <&topckgen CLK_TOP_TCK_26M_MX9>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO2>;
+			clock-names = "aud_hopping_clk",
+				      "aud_f26m_clk",
+				      "aud_dl0_dac_clk",
+				      "aud_dl0_dac_hires_clk",
+				      "aud_dl0_dac_predis_clk",
+				      "aud_ul0_adc_clk",
+				      "aud_ul0_adc_hires_clk",
+				      "aud_ul1_adc_clk",
+				      "aud_ul1_adc_hires_clk",
+				      "aud_apll1_clk",
+				      "aud_apll2_clk",
+				      "aud_apll_tuner1_clk",
+				      "aud_apll_tuner2_clk",
+				      "top_mux_audio_int",
+				      "top_mainpll_d4_d4",
+				      "top_mux_aud_1",
+				      "top_apll1_ck",
+				      "top_mux_aud_2",
+				      "top_apll2_ck",
+				      "top_mux_aud_eng1",
+				      "top_apll1_d4",
+				      "top_mux_aud_eng2",
+				      "top_apll2_d4",
+				      "top_mux_audio_h",
+				      "top_apll1_d2",
+				      "top_apll2_d2",
+				      "top_i2sin1_m_sel",
+				      "top_fmi2s_m_sel",
+				      "top_apll12_div_i2sin1",
+				      "top_apll12_div_fmi2s",
+				      "top_clk26m_clk",
+				      "aud_slv_ck_peri",
+				      "aud_mst_ck_peri",
+				      "aud_intbus_ck_peri";
+			status = "disabled";
+		};
+	};
+};

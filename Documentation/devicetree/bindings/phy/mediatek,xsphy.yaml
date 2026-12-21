@@ -49,6 +49,7 @@ properties:
       - enum:
           - mediatek,mt3611-xsphy
           - mediatek,mt3612-xsphy
+          - mediatek,mt6878-xsphy
           - mediatek,mt7988-xsphy
       - const: mediatek,xsphy
 
@@ -136,6 +137,24 @@ patternProperties:
         $ref: /schemas/types.yaml#/definitions/uint32
         minimum: 1
         maximum: 63
+
+      nvmem-cells:
+        items:
+          - description: |
+              U2 PHY internal resistor calibration from eFuse, bits 5:0 of
+              the U2 PHY eFuse word
+          - description: |
+              U2 PHY high-speed termination calibration from eFuse, bits
+              11:8 of the U2 PHY eFuse word
+        description: |
+          Phandles to the nvmem cells holding the U2 PHY calibration;
+          when present these override the values in the corresponding
+          mediatek,efuse-* properties.
+
+      nvmem-cell-names:
+        items:
+          - const: intr_cal
+          - const: term_cal
 
       mediatek,efuse-tx-imp:
         description:

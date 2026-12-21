@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (XT2519V, oulu) device tree source
+ */
+
+/dts-v1/;
+
+#include "mt6878.dtsi"
+#include "mt6878-oulu-soc.dtsi"
+#include "mt6878-oulu-media.dtsi"
+#include "mt6878-oulu-pmic.dtsi"
+#include "mt6878-oulu-charge.dtsi"
+#include "mt6878-oulu-perf.dtsi"
+#include "mt6878-oulu-usb.dtsi"
+#include "mt6878-oulu-storage.dtsi"
+#include "mt6878-oulu-input.dtsi"
+#include "mt6878-oulu-sensors.dtsi"
+#include "mt6878-oulu-nfc.dtsi"
+#include "mt6878-oulu-display.dtsi"
+#include "mt6878-oulu-gpu.dtsi"
+#include "mt6878-oulu-camera.dtsi"
+#include "mt6878-oulu-audio.dtsi"
+#include "mt6878-oulu-audio-pmic.dtsi"
+#include "mt6878-oulu-apu.dtsi"
+/* Radio/security fragments; all nodes stay disabled until bring-up. */
+#include "mt6878-oulu-conn.dtsi"
+#include "mt6878-oulu-modem.dtsi"
+#include "mt6878-oulu-tee.dtsi"
+#include "mt6878-oulu-fp.dtsi"
+
+/ {
+	model = "Motorola Edge 2025 (XT2519V)";
+	compatible = "motorola,oulu", "mediatek,mt6878";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uart0;
+		/*
+		 * GZ/MTEE hyp_mmu type2 (mtk_iommu_fdt_scan) discovers M4U
+		 * instances through /aliases/mtksmmuN and each node's
+		 * table_id/reg. Without these, tab 1 (APU) is unknown to GZ
+		 * and neither its PT_BASE trap nor hyp mirror is set up.
+		 */
+		mtksmmu0 = &disp_iommu;
+		mtksmmu1 = &apu_iommu;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,921600n1 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused regulator_ignore_unused pd_ignore_unused panic=10 rdinit=/init transparent_hugepage=never ramoops.max_reason=5 ramoops.ftrace_size=0";
+		stdout-path = "serial0:921600n8";
+		kaslr-seed = /bits/ 64 <0>;
+	};
+
+	/*
+	 * Placeholder matching the stock base DTB: 1 GiB at 0x40000000.
+	 * The bootloader is expected to fix up the real DRAM size (the
+	 * device reports 8 GiB); confirm /proc/meminfo on first boot.
+	 */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x40000000>;
+	};
+};
+
+&oulu_pio {
+	uart0_pins: uart0-pins {
+		pins-tx-rx {
+			pinmux = <PINMUX_GPIO48__FUNC_UTXD0>,
+				 <PINMUX_GPIO49__FUNC_URXD0>;
+		};
+	};
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins>;
+	status = "okay";
+};
+
+/*
+ * Verified oulu core hardware enabled in the minimal installable DTB:
+ * PMIC/regulators/charging/thermal, UFS, USB gadget, touch/keys, display
+ * and GPU.  Optional subsystem nodes stay disabled until their follow-up
+ * driver series are applied.
+ */
+&scpsys { status = "okay"; };
+&hwv { status = "okay"; };
+&hwv_spm { status = "okay"; };
+&spm {
+	power-domain@8 { status = "okay"; }; /* DISP */
+};
+
+&oulu_pio {
+	oulu_periph_i2c5_pins: periph-i2c5-pins {
+		pins-i2c5 {
+			pinmux = <PINMUX_GPIO135__FUNC_SCL5>,
+				 <PINMUX_GPIO136__FUNC_SDA5>;
+		};
+	};
+
+	oulu_periph_i2c9_pins: periph-i2c9-pins {
+		pins-i2c9 {
+			pinmux = <PINMUX_GPIO143__FUNC_SCL9>,
+				 <PINMUX_GPIO144__FUNC_SDA9>;
+		};
+	};
+
+	oulu_periph_eint15_pins: periph-eint15-pins {
+		pins-eint15 {
+			pinmux = <PINMUX_GPIO15__FUNC_GPIO15>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+};
+
+&oulu_spmi { status = "okay"; };
+&mt6363 { status = "okay"; };
+&mt6363keys { status = "okay"; };
+&mt6369 { status = "okay"; };
+&mt6369_vusb { status = "okay"; };
+&mt6369_vant18 { regulator-always-on; };
+&oulu_mt6369_vfp { status = "okay"; };
+&mt6685_mfd { status = "okay"; };
+&mt6685_clkbuf { status = "okay"; };
+
+&oulu_i2c5 {
+	status = "okay";
+	clock-frequency = <1000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c5_pins>;
+};
+
+&mt6375 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_eint15_pins>;
+};
+
+&oulu_i2c9 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c9_pins>;
+};
+
+&nfg1000 { status = "okay"; };
+&{/thermal-zones/battery-thermal} { status = "okay"; };
+
+&ufscfgpdn_rst { status = "okay"; };
+&ufsphy { status = "okay"; };
+&ufshci { status = "okay"; };
+
+&ssusb {
+	status = "okay";
+	dr_mode = "peripheral";
+	/delete-property/ power-domains;
+	/delete-property/ vbus-supply;
+	/delete-property/ usb-role-switch;
+	/delete-property/ role-switch-default-mode;
+	/delete-property/ mediatek,syscon-wakeup;
+	/delete-property/ wakeup-source;
+	/delete-node/ port;
+};
+&usbphy { status = "okay"; };
+&oulu_u2port0 { status = "okay"; };
+&usb_host { status = "disabled"; };
+
+&oulu_touch_avdd { status = "okay"; };
+&oulu_spi3 {
+	status = "okay";
+	touchscreen@0 { status = "okay"; };
+};
+&{/gpio-keys} { status = "okay"; };
+&oulu_keypad { status = "okay"; };
+
+&mmsys { status = "okay"; };
+&mutex0 { status = "okay"; };
+&ovl0_2l { status = "okay"; };
+&rsz0 { status = "okay"; };
+&tdshp0 { status = "okay"; };
+&color0 { status = "okay"; };
+&ccorr0 { status = "okay"; };
+&ccorr1 { status = "okay"; };
+&aal0 { status = "okay"; };
+&gamma0 { status = "okay"; };
+&postmask0 { status = "okay"; };
+&dither0 { status = "okay"; };
+&dsc0 { status = "okay"; };
+&oulu_mipi_tx_config0 { status = "okay"; };
+&oulu_dsi0 {
+	status = "okay";
+	panel@0 {
+		compatible = "tianma,nt37706,vdo,667";
+		status = "okay";
+	};
+};
+&panel_vio { status = "okay"; };
+&panel_dvdd { status = "okay"; };
+&panel_vci { status = "okay"; };
+
+&{/reserved-memory} {
+	/delete-node/ gpueb-gpufreq@7fe70000;
+	/delete-node/ gpueb-reserved@7fe74000;
+};
+/ {
+	gpueb_lk_shared: gpueb-shared-memory {
+	};
+};
+&gpueb_mbox { status = "okay"; };
+&gpufreq {
+	status = "okay";
+	memory-region = <&gpueb_lk_shared>;
+};
+&gpu { status = "okay"; };
+
+
+/* ---------------- Combined fresh-install enables ----------------------- */
+/* Final power-domain gate state matching the live validated DTB. */
+&oulu_pmic_adc { status = "disabled"; };
+&accdet { status = "disabled"; };
+&spm {
+	power-domain@5 { status = "disabled"; }; /* SSUSB (LK-left-on) */
+	power-domain@9 { status = "disabled"; }; /* VEN0 (media gate) */
+	power-domain@19 { status = "disabled"; }; /* VDE0 (media gate) */
+	power-domain@20 { status = "disabled"; }; /* MM_PROC */
+};
+
+/* Verified audio subsystem (MT6369 codec, MT6878 AFE, AW88261 amps, FSA4480). */
+&mt6685_audclk { status = "okay"; };
+&mt6369_codec { status = "okay"; };
+&audiosys { status = "okay"; };
+&oulu_afe { status = "okay"; };
+&oulu_sound { status = "okay"; };
+&aw882xx_smartpa_rcv { status = "okay"; };
+&aw882xx_smartpa_spk { status = "okay"; };
+&fsa4480 { status = "okay"; };
+&oulu_pio {
+	oulu_periph_i2c6_pins: periph-i2c6-pins {
+		pins-i2c6 {
+			pinmux = <PINMUX_GPIO137__FUNC_SCL6>,
+				 <PINMUX_GPIO138__FUNC_SDA6>;
+		};
+	};
+};
+&oulu_i2c6 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c6_pins>;
+};
+&spm {
+	power-domain@2 { status = "okay"; }; /* AUDIO */
+};
+
+/* Verified connectivity subsystem (MT6637 connsys, WiFi, BT, GNSS). */
+&oulu_connsys { status = "okay"; };
+&oulu_wifi { status = "okay"; };
+&oulu_bluetooth { status = "okay"; };
+&oulu_gnss { status = "okay"; };
+&spm {
+	power-domain@1 { status = "okay"; }; /* CONN prerequisite */
+};
+
+/* Verified four-camera subsystem with VCMs and SENINF/CAMSV pipeline. */
+&oulu_i2c2 { status = "okay"; };
+&oulu_i2c3 { status = "okay"; };
+&oulu_i2c4 { status = "okay"; };
+&oulu_i2c7 { status = "okay"; };
+&oulu_i2c8 { status = "okay"; };
+&cam_ext_1v35 { status = "okay"; };
+&cam_iovdd_ldo { status = "okay"; };
+&cam_rm_avdd_ldo { status = "okay"; };
+&cam_rm_afdd_ldo { status = "okay"; };
+&cam_ft_afdd_ldo { status = "okay"; };
+&cam_rw_afdd_ldo { status = "okay"; };
+&cam_oisvdd_ldo { status = "okay"; };
+&cam_oidvin_ldo { status = "okay"; };
+&aw37004 { status = "okay"; };
+&aw37004_2nd { status = "okay"; };
+&sensor0 { status = "okay"; };
+&sensor1 { status = "okay"; };
+&sensor2 { status = "okay"; };
+&sensor4 { status = "okay"; };
+&camera_af_main { status = "okay"; };
+&camera_af_front { status = "okay"; };
+&camera_af_uw { status = "okay"; };
+&camera_ois_tele { status = "okay"; };
+&camsys_main { status = "okay"; };
+&mminfra_config { status = "okay"; };
+&smi_common_disp { status = "okay"; };
+&smi_common_gce { status = "okay"; };
+&smi_larb_gce { status = "okay"; };
+&smi_larb29 { status = "okay"; };
+&disp_iommu {
+	status = "okay";
+	table_id = <0>;
+};
+&gce { status = "okay"; };
+&seninf { status = "okay"; };
+&seninf_csi_port_0 { status = "okay"; };
+&seninf_csi_port_1 { status = "okay"; };
+&seninf_csi_port_2 { status = "okay"; };
+&seninf_csi_port_3 { status = "okay"; };
+&camsv5 {
+	status = "okay";
+	mediatek,seninf = <&seninf_csi_port_0>, <&seninf_csi_port_1>,
+			  <&seninf_csi_port_2>, <&seninf_csi_port_3>;
+};
+&spm {
+	power-domain@3 { status = "okay"; }; /* CSI_RX */
+	power-domain@10 {
+		status = "okay"; /* CAM_VCORE */
+		power-domain@13 { status = "okay"; }; /* CAM_MAIN */
+	};
+};
+
+/* Verified APU/RV33/MDLA stack. */
+&apu_top { status = "okay"; };
+&apu_iommu { status = "okay"; };
+&apusys_rv { status = "okay"; };
+&mdla { status = "okay"; };
+
+/* Verified modem CCCI probe gate. */
+&{/soc/modem@10209000} { status = "okay"; };
+
+/* Verified TEE /mobicore and JIIOV fingerprint board control. */
+&mobicore { status = "okay"; };
+&oulu_spi1 { status = "okay"; };
+&jiiov_tee { status = "okay"; };
+&fingerprint_goodix { status = "disabled"; };
+
+/* Verified AP sensors and NFC. */
+&oulu_pio {
+	oulu_periph_i2c10_pins: periph-i2c10-pins {
+		pins-i2c10 {
+			pinmux = <PINMUX_GPIO145__FUNC_SCL10>,
+				 <PINMUX_GPIO146__FUNC_SDA10>;
+		};
+	};
+	oulu_periph_i2c12_pins: periph-i2c12-pins {
+		pins-i2c12 {
+			pinmux = <PINMUX_GPIO24__FUNC_SCL12>,
+				 <PINMUX_GPIO55__FUNC_SDA12>;
+		};
+	};
+};
+&oulu_i2c10 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c10_pins>;
+};
+&sx937x { status = "okay"; };
+&oulu_hall_phone_case_detect { status = "okay"; };
+&oulu_i2c12 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&oulu_periph_i2c12_pins>;
+};
+&nfc { status = "okay"; };
+&scp { status = "disabled"; };
+
+
+/* ---------------- Stock-LK P0 compatibility contract ------------------- */
+/* Matches the live-validated unified DTB contract (no MKP/hypervisor nodes). */
+/ {
+	/delete-node/ mkp;
+	/delete-node/ hypervisor;
+
+	scp {
+		compatible = "mediatek,scp";
+		status = "okay";
+		scp-sram-size = <0x100000>;
+		secure-dump = "enable";
+		secure-dump-size = <0xe5d000>;
+		scp-protect = "enable";
+		scp-mem-tbl = <0x00 0x00 0x00
+			       0x01 0xca700 0x00
+			       0x02 0x100000 0x00
+			       0x03 0x180000 0x00
+			       0x05 0xa000 0x00
+			       0x07 0x1a000 0x00
+			       0x08 0x10000 0x00
+			       0x09 0x1000 0x00
+			       0x0a 0x2000 0x00
+			       0x0b 0x100 0x00
+			       0x0c 0x100 0x00
+			       0x13 0x200 0x00
+			       0x14 0x100 0x00>;
+		memorydump = <0x100000 0xc4000 0x3c00 0x400 0xc95000>;
+	};
+
+	vcp {
+		compatible = "mediatek,vcp";
+		status = "okay";
+		vcp-support = <0>;
+	};
+
+	scp-audio-mbox {
+		compatible = "mediatek,scp-audio-mbox";
+		status = "okay";
+		adsp-rsv-logger-a = <0x180000>;
+		adsp-rsv-ipidma-a = <0x200000>;
+		adsp-rsv-audio = <0x5c0000>;
+		adsp-rsv-xhci = <0x80000>;
+	};
+
+	/*
+	 * Root LK firmware-load trigger (first path LK looks up).  The
+	 * kernel device remains the /soc/apusys-rv@190e1000 node.
+	 */
+	apusys-rv@190e1000 {
+		reg = <0x0 0x190e1000 0x0 0x1000>;
+		status = "okay";
+		up-code-buf-sz = <0x100000>;
+		up-coredump-buf-sz = <0x160000>;
+		ce-coredump-buf-sz = <0x010000>;
+		regdump-buf-sz = <0x10000>;
+		mdla-coredump-buf-sz = <0x0>;
+		mvpu-coredump-buf-sz = <0x0>;
+		mvpu-sec-coredump-buf-sz = <0x0>;
+	};
+
+	dbg-error-flag {
+		compatible = "mediatek,dbg-error-flag";
+		mediatek,error-flag = <0x4f>;
+	};
+
+	debug-kinfo {
+		status = "disabled";
+	};
+};
+
+&{/reserved-memory} {
+	/delete-node/ mkp-kernel-code-protection-memory;
+};
+
+/* Match the live-validated DTB: mdla keeps direct DMA (no IOMMU consumer). */
+&mdla {
+	/delete-property/ iommus;
+	/delete-property/ dma-ranges;
+};
+
+&{/soc} {
+	emicen@10219000 {
+		compatible = "mediatek,mt6877-emicen";
+		reg = <0 0x10219000 0 0x1000>;
+		status = "disabled";
+	};
+
+	emiisu {
+		compatible = "mediatek,common-emiisu";
+		status = "disabled";
+	};
+
+	soc-dbg-error-flag@d01a000 {
+		compatible = "mediatek,soc-dbg-error-flag";
+		reg = <0 0x0d01a000 0 0x1000>;
+		status = "disabled";
+	};
+};
+
+/ {
+#include "mt6878-oulu-dtbo-placeholders.dtsi"
+};

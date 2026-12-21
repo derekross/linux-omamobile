@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+/*
+ * GPU fragment for the Motorola Edge 2025 (oulu, MT6878).
+ *
+ * The nodes are disabled until the on-phone G5 gate has passed; enable all
+ * three together from the board DTS or a bring-up overlay. Include this
+ * fragment from mt6878-motorola-oulu.dts after mt6878.dtsi; it expects the
+ * base SoC DTSI's /soc node with #address-cells = <2> and #size-cells = <2>
+ * and its GIC interrupt cells.
+ *
+ * The GPU is a Mali-G615 MC2 driven by Panthor through the GPUEB: the
+ * GPUEB firmware, loaded and started by LK from the gpueb partition, owns
+ * the MFG0/1/2 MTCMOS domains, the MFG/MFGSC PLLs and the MT6319/MT6363
+ * GPU rails, and exposes the GPU core clock, the OPP table and the
+ * shader-present mask to Linux through the mt6878-gpufreq power domain.
+ *
+ * Register addresses, IRQs and mailbox layout come from the stock oulu
+ * device tree (mt6878.dts) and the MT6878 reference; the node shape is
+ * based on karagos01/linux (branch plinius, commits ea9be2055048,
+ * 791656d2ae82 and 488ccfdb5545, GPL-2.0, author Jan Benedikt) and the
+ * CMF Phone 1 mainline port (mt6878-cmf-phone-1.dts, GPL-2.0).
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * The MT6878 bootloader reserves 0x180000 at 0x7fe70000 for
+		 * the GPUEB; the first 16 KiB hold the gpufreq shared state
+		 * that the firmware expects the AP to hand it (gpueb-mem-table
+		 * MEM_ID_GPUFREQ). Confirm this range against the live DT
+		 * (/proc/device-tree/reserved-memory) before enabling G5.
+		 */
+		gpueb_gpufreq_mem: gpueb-gpufreq@7fe70000 {
+			reg = <0x0 0x7fe70000 0x0 0x4000>;
+			no-map;
+		};
+
+		gpueb_reserved: gpueb-reserved@7fe74000 {
+			reg = <0x0 0x7fe74000 0x0 0x17c000>;
+			no-map;
+		};
+	};
+};
+
+&soc {
+	/*
+	 * GIC cells match the MT6878 SoC DTSI (#interrupt-cells = <4>).
+	 *
+	 * Stock has five Mali interrupts (JOB 271, MMU 270, GPU 269,
+	 * EVENT 272, PWR 273); Panthor uses the first three and pulls the
+	 * power state from the GPUEB. GIC_SPI 273 is also the GPUEB mailbox
+	 * interrupt and is owned by gpueb_mbox in mt6878-oulu-soc.dtsi.
+	 */
+	gpu: gpu@13000000 {
+		compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
+		reg = <0x0 0x13000000 0x0 0x480000>;
+
+		interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "job", "mmu", "gpu";
+
+		clocks = <&gpufreq 0>;
+		clock-names = "core";
+
+		nvmem-cells = <&gpufreq_shader_present>;
+		nvmem-cell-names = "shader-present";
+
+		power-domains = <&gpufreq>;
+		#cooling-cells = <2>;
+
+		/*
+		 * Oulu's stock "gpu" thermal zone reads LVTS sensor 24 and
+		 * uses this device as its cooling device (Panthor registers
+		 * a devfreq cooling device). The LVTS MT6878 support is a
+		 * separate series.
+		 */
+		status = "disabled";
+	};
+
+	gpufreq: power-controller@13c3fd1c {
+		compatible = "mediatek,mt6878-gpufreq";
+		reg = <0x0 0x13c3fd1c 0x0 0x64>,
+		      <0x0 0x13f90000 0x0 0x2000>;
+		reg-names = "gpr", "rpc";
+
+		mboxes = <&gpueb_mbox 0>, <&gpueb_mbox 1>, <&gpueb_mbox 2>,
+			 <&gpueb_mbox 3>, <&gpueb_mbox 4>, <&gpueb_mbox 5>,
+			 <&gpueb_mbox 7>;
+		mbox-names = "fast-dvfs-event", "gpufreq", "sleep", "timer",
+			     "fhctl", "ccf", "fast-dvfs";
+		memory-region = <&gpueb_gpufreq_mem>;
+
+		#clock-cells = <1>;
+		#nvmem-cell-cells = <0>;
+		#power-domain-cells = <0>;
+		status = "disabled";
+
+		gpufreq_shader_present: shader-present {
+		};
+	};
+};

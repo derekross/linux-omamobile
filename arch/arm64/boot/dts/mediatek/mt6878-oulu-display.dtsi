@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
+/*
+ * Motorola Edge 2025 (oulu) MT6878 display pipeline fragment.
+ *
+ * Include after the MT6878 SoC base DTSI and the soc/power-domain fragment:
+ *   &scpsys, MT6878_POWER_DOMAIN_DISP and mt6878-power.h are supplied by the
+ *   SoC branch (scpsys: syscon@1c001000, spm: power-controller). The display SMI
+ *   and display IOMMU nodes from the soc fragment can be wired in later via
+ *   mediatek,larb / iommus once their port IDs are defined.
+ *
+ * All nodes are disabled here; a bring-up overlay enables mmsys, mutex0 and
+ * every DDP component plus dsi0 when the display gate is approved.
+ *
+ * Addresses, interrupts and GPIOs come from the Motorola GPL-2.0 W1VDS
+ * MT6878/oulu device tree (kernel-kernel_device_modules-6.1, commit
+ * e247395aa6017b7c7ed19ab7d3ffaa107075e9f2: mt6878.dts, oulu-display.dtsi)
+ * and stock DTBO 6. The graph follows the mainline Mediatek DRM OF-graph
+ * pipeline binding.
+ */
+
+#include <dt-bindings/clock/mediatek,mt6878-clock.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+
+/ {
+	aliases {
+		ccorr0 = &ccorr0;
+		ccorr1 = &ccorr1;
+	};
+};
+
+&soc {
+	mmsys: syscon@14000000 {
+		compatible = "mediatek,mt6878-mmsys0", "syscon";
+		reg = <0 0x14000000 0 0x1000>;
+		#clock-cells = <1>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		port {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mmsys_ep_main: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&ovl0_2l_in>;
+			};
+		};
+	};
+
+	mutex0: mutex@14001000 {
+		compatible = "mediatek,mt6878-disp-mutex";
+		reg = <0 0x14001000 0 0x1000>;
+		interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+	};
+
+	ovl0_2l: ovl@14002000 {
+		compatible = "mediatek,mt6878-disp-ovl",
+			     "mediatek,mt8192-disp-ovl-2l";
+		reg = <0 0x14002000 0 0x1000>;
+		interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				ovl0_2l_in: endpoint {
+					remote-endpoint = <&mmsys_ep_main>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				ovl0_2l_out: endpoint {
+					remote-endpoint = <&rsz0_in>;
+				};
+			};
+		};
+	};
+
+	rsz0: rsz@14008000 {
+		compatible = "mediatek,mt6878-disp-rsz";
+		reg = <0 0x14008000 0 0x1000>;
+		interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_RSZ0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				rsz0_in: endpoint {
+					remote-endpoint = <&ovl0_2l_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				rsz0_out: endpoint {
+					remote-endpoint = <&tdshp0_in>;
+				};
+			};
+		};
+	};
+
+	tdshp0: tdshp@14009000 {
+		compatible = "mediatek,mt6878-disp-tdshp";
+		reg = <0 0x14009000 0 0x1000>;
+		interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_TDSHP0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				tdshp0_in: endpoint {
+					remote-endpoint = <&rsz0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				tdshp0_out: endpoint {
+					remote-endpoint = <&color0_in>;
+				};
+			};
+		};
+	};
+
+	color0: color@1400b000 {
+		compatible = "mediatek,mt6878-disp-color",
+			     "mediatek,mt8173-disp-color";
+		reg = <0 0x1400b000 0 0x1000>;
+		interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_COLOR0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				color0_in: endpoint {
+					remote-endpoint = <&tdshp0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				color0_out: endpoint {
+					remote-endpoint = <&ccorr0_in>;
+				};
+			};
+		};
+	};
+
+	ccorr0: ccorr@1400c000 {
+		compatible = "mediatek,mt6878-disp-ccorr",
+			     "mediatek,mt8192-disp-ccorr";
+		reg = <0 0x1400c000 0 0x1000>;
+		interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_CCORR0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				ccorr0_in: endpoint {
+					remote-endpoint = <&color0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				ccorr0_out: endpoint {
+					remote-endpoint = <&ccorr1_in>;
+				};
+			};
+		};
+	};
+
+	ccorr1: ccorr@1400d000 {
+		compatible = "mediatek,mt6878-disp-ccorr",
+			     "mediatek,mt8192-disp-ccorr";
+		reg = <0 0x1400d000 0 0x1000>;
+		interrupts = <GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_CCORR1>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				ccorr1_in: endpoint {
+					remote-endpoint = <&ccorr0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				ccorr1_out: endpoint {
+					remote-endpoint = <&aal0_in>;
+				};
+			};
+		};
+	};
+
+	aal0: aal@1400e000 {
+		compatible = "mediatek,mt6878-disp-aal",
+			     "mediatek,mt8183-disp-aal";
+		reg = <0 0x1400e000 0 0x1000>;
+		interrupts = <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_AAL0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				aal0_in: endpoint {
+					remote-endpoint = <&ccorr1_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				aal0_out: endpoint {
+					remote-endpoint = <&gamma0_in>;
+				};
+			};
+		};
+	};
+
+	gamma0: gamma@1400f000 {
+		compatible = "mediatek,mt6878-disp-gamma",
+			     "mediatek,mt8183-disp-gamma";
+		reg = <0 0x1400f000 0 0x1000>;
+		interrupts = <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_GAMMA0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				gamma0_in: endpoint {
+					remote-endpoint = <&aal0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				gamma0_out: endpoint {
+					remote-endpoint = <&postmask0_in>;
+				};
+			};
+		};
+	};
+
+	postmask0: postmask@14010000 {
+		compatible = "mediatek,mt6878-disp-postmask",
+			     "mediatek,mt8192-disp-postmask";
+		reg = <0 0x14010000 0 0x1000>;
+		interrupts = <GIC_SPI 317 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_POSTMASK0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				postmask0_in: endpoint {
+					remote-endpoint = <&gamma0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				postmask0_out: endpoint {
+					remote-endpoint = <&dither0_in>;
+				};
+			};
+		};
+	};
+
+	dither0: dither@14011000 {
+		compatible = "mediatek,mt6878-disp-dither",
+			     "mediatek,mt8183-disp-dither";
+		reg = <0 0x14011000 0 0x1000>;
+		interrupts = <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_DITHER0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				dither0_in: endpoint {
+					remote-endpoint = <&postmask0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				dither0_out: endpoint {
+					remote-endpoint = <&dsc0_in>;
+				};
+			};
+		};
+	};
+
+	dsc0: dsc@14019000 {
+		compatible = "mediatek,mt6878-disp-dsc",
+			     "mediatek,mt8195-disp-dsc";
+		reg = <0 0x14019000 0 0x1000>;
+		interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				dsc0_in: endpoint {
+					remote-endpoint = <&dither0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				dsc0_out: endpoint {
+					remote-endpoint = <&dsi0_in>;
+				};
+			};
+		};
+	};
+
+	oulu_mipi_tx_config0: dsi-phy@11e50000 {
+		compatible = "mediatek,mt6878-mipi-tx";
+		reg = <0 0x11e50000 0 0x1000>;
+		clocks = <&clk26m>;
+		clock-output-names = "mipi_tx0_pll";
+		#clock-cells = <0>;
+		#phy-cells = <0>;
+		status = "disabled";
+	};
+
+	oulu_dsi0: dsi@1401a000 {
+		compatible = "mediatek,mt6878-dsi";
+		reg = <0 0x1401a000 0 0x1000>;
+		interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&mmsys CLK_MM_DISP_DSI0>,
+			 <&mmsys CLK_MM_DSI0>,
+			 <&oulu_mipi_tx_config0>;
+		clock-names = "engine", "digital", "hs";
+		phys = <&oulu_mipi_tx_config0>;
+		phy-names = "dphy";
+		power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		panel@0 {
+			compatible = "csot,nt37706,vdo,667";
+			reg = <0>;
+			vio-supply = <&panel_vio>;
+			dvdd-supply = <&panel_dvdd>;
+			vci-supply = <&panel_vci>;
+			reset-gpios = <&oulu_pio 90 GPIO_ACTIVE_HIGH>;
+			panel-version = <3>;
+			data-rate-mbps = <898>;
+
+			port {
+				panel_in: endpoint {
+					remote-endpoint = <&dsi0_out>;
+				};
+			};
+		};
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				dsi0_in: endpoint {
+					remote-endpoint = <&dsc0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				dsi0_out: endpoint {
+					remote-endpoint = <&panel_in>;
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Fixed regulators must be children of the root node (a populated platform
+ * bus), not of the pinctrl node: of_platform_bus_create() only recurses into
+ * children of nodes matching of_default_bus_match_table, so regulator-fixed
+ * nodes under &oulu_pio never become platform devices and devm_regulator_get()
+ * for the panel supplies defers forever. GPIOs 188/28/185 are requested by
+ * regulator-fixed via gpiolib (pinctrl switches them to GPIO mode).
+ */
+/ {
+	panel_vio: regulator-panel-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vio";
+		gpio = <&oulu_pio 188 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	panel_dvdd: regulator-panel-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-dvdd";
+		gpio = <&oulu_pio 28 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vci";
+		gpio = <&oulu_pio 185 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+};

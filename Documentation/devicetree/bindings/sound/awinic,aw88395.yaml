@@ -21,6 +21,7 @@ properties:
       - awinic,aw88083
       - awinic,aw88166
       - awinic,aw88261
+      - awinic,aw882xx_smartpa
       - awinic,aw88395
       - awinic,aw88399
 
@@ -52,11 +53,34 @@ properties:
       Flag bit used to keep the phase synchronized in the case of multiple PA
     $ref: /schemas/types.yaml#/definitions/flag
 
+  sound-channel:
+    description:
+      Downstream alias for awinic,audio-channel. 0 is primary left, 1 is
+      primary right, 2 is secondary left and 3 is secondary right.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 0
+    maximum: 7
+
+  irq-gpio:
+    description:
+      Legacy GPIO specifier for the amplifier interrupt/fault line. The
+      mainline driver leaves the line unmasked and does not request it as
+      an interrupt yet; the property is kept so downstream board trees can
+      be used unchanged.
+    maxItems: 1
+
+  aw-re-min:
+    description: Legacy minimum voice-coil resistance for speaker protection.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  aw-re-max:
+    description: Legacy maximum voice-coil resistance for speaker protection.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
 required:
   - compatible
   - reg
   - '#sound-dai-cells'
-  - awinic,audio-channel
 
 allOf:
   - $ref: dai-common.yaml#
@@ -65,9 +89,8 @@ allOf:
         compatible:
           contains:
             enum:
-              - awinic,aw88081
-              - awinic,aw88083
               - awinic,aw88261
+              - awinic,aw882xx_smartpa
     then:
       properties:
         reset-gpios: false
@@ -79,9 +102,35 @@ allOf:
     then:
       required:
         - dvdd-supply
+        - awinic,audio-channel
     else:
       properties:
         dvdd-supply: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: awinic,aw882xx_smartpa
+    then:
+      required:
+        - sound-channel
+        - irq-gpio
+    else:
+      properties:
+        sound-channel: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - awinic,aw88081
+              - awinic,aw88083
+              - awinic,aw88166
+              - awinic,aw88395
+              - awinic,aw88399
+    then:
+      required:
+        - awinic,audio-channel
 
 unevaluatedProperties: false
 

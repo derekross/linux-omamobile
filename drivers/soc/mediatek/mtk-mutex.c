@@ -348,8 +348,16 @@ enum mtk_mutex_sof_id {
 	DDP_MUTEX_SOF_MAX,
 };
 
+/* Extra MOD bits for pass-through engines on a component's data path. */
+struct mtk_mutex_extra_mod {
+	enum mtk_ddp_comp_id comp;
+	u8 mod;
+};
+
 struct mtk_mutex_data {
 	const u8 *mutex_mod;
+	const struct mtk_mutex_extra_mod *extra_mods;
+	const unsigned int num_extra_mods;
 	const u8 *mutex_table_mod;
 	const u16 *mutex_sof;
 	const u16 mutex_mod_reg;
@@ -566,6 +574,39 @@ static const u8 mt8192_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_OVL_2L2] = MT8192_MUTEX_MOD_DISP_OVL2_2L,
 	[DDP_COMPONENT_RDMA0] = MT8192_MUTEX_MOD_DISP_RDMA0,
 	[DDP_COMPONENT_RDMA4] = MT8192_MUTEX_MOD_DISP_RDMA4,
+};
+
+/*
+ * MT6878 main path passes through RSZ0 -> TDSHP0 before COLOR0 and CCORR1
+ * after CCORR. They are DDP components when the extended DT graph is used;
+ * the extra MOD bits below also cover the legacy graph where only COLOR0 and
+ * CCORR are path members.
+ */
+#define MT6878_MUTEX_MOD_DISP_RSZ0	6
+#define MT6878_MUTEX_MOD_DISP_TDSHP0	7
+#define MT6878_MUTEX_MOD_DISP_CCORR1	11
+
+static const u8 mt6878_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_OVL_2L0] = 0,
+	[DDP_COMPONENT_OVL_2L1] = 1,
+	[DDP_COMPONENT_OVL_2L2] = 2,
+	[DDP_COMPONENT_RSZ0] = MT6878_MUTEX_MOD_DISP_RSZ0,
+	[DDP_COMPONENT_TDSHP0] = MT6878_MUTEX_MOD_DISP_TDSHP0,
+	[DDP_COMPONENT_COLOR0] = 9,
+	[DDP_COMPONENT_CCORR] = 10,
+	[DDP_COMPONENT_CCORR1] = MT6878_MUTEX_MOD_DISP_CCORR1,
+	[DDP_COMPONENT_AAL0] = 12,
+	[DDP_COMPONENT_GAMMA] = 13,
+	[DDP_COMPONENT_POSTMASK0] = 14,
+	[DDP_COMPONENT_DITHER0] = 15,
+	[DDP_COMPONENT_DSC0] = 23,
+	[DDP_COMPONENT_DSI0] = 25,
+};
+
+static const struct mtk_mutex_extra_mod mt6878_mutex_extra_mods[] = {
+	{ DDP_COMPONENT_COLOR0, MT6878_MUTEX_MOD_DISP_RSZ0 },
+	{ DDP_COMPONENT_COLOR0, MT6878_MUTEX_MOD_DISP_TDSHP0 },
+	{ DDP_COMPONENT_CCORR, MT6878_MUTEX_MOD_DISP_CCORR1 },
 };
 
 static const u8 mt8195_mutex_mod[DDP_COMPONENT_ID_MAX] = {
@@ -820,6 +861,16 @@ static const struct mtk_mutex_data mt8192_mutex_driver_data = {
 	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
 };
 
+static const struct mtk_mutex_data mt6878_mutex_driver_data = {
+	.mutex_mod = mt6878_mutex_mod,
+	.extra_mods = mt6878_mutex_extra_mods,
+	.num_extra_mods = ARRAY_SIZE(mt6878_mutex_extra_mods),
+	.mutex_sof = mt8183_mutex_sof,
+	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
+	.mutex_mod1_reg = MT8183_MUTEX0_MOD1,
+	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
+};
+
 static const struct mtk_mutex_data mt8195_mutex_driver_data = {
 	.mutex_mod = mt8195_mutex_mod,
 	.mutex_sof = mt8195_mutex_sof,
@@ -871,11 +922,35 @@ void mtk_mutex_put(struct mtk_mutex *mutex)
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_put);
 
+static bool mt6878_clear_stale_mod;
+module_param_named(clear_stale_mod, mt6878_clear_stale_mod, bool, 0644);
+MODULE_PARM_DESC(clear_stale_mod, "clear stale DISP mutex MOD bits before adding pipeline components");
+
 int mtk_mutex_prepare(struct mtk_mutex *mutex)
 {
 	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
 						 mutex[mutex->id]);
-	return clk_prepare_enable(mtx->clk);
+	int ret;
+
+	ret = clk_prepare_enable(mtx->clk);
+	if (ret)
+		return ret;
+
+	/*
+	 * The bootloader may leave stale component bits in the mutex MOD
+	 * registers; a phantom component that is not clocked stalls the
+	 * frame. This is opt-in because the mainline DSI add path does not
+	 * re-add the DSI0 MOD bit (vendor sets bit 25), so clearing without
+	 * a verified path can remove a bit the bootloader provided.
+	 */
+	if (mt6878_clear_stale_mod) {
+		writel_relaxed(0, mtx->regs +
+			       DISP_REG_MUTEX_MOD(mtx, 0, mutex->id));
+		writel_relaxed(0, mtx->regs +
+			       mtx->data->mutex_mod1_reg + 0x20 * mutex->id);
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_prepare);
 
@@ -886,6 +961,30 @@ void mtk_mutex_unprepare(struct mtk_mutex *mutex)
 	clk_disable_unprepare(mtx->clk);
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_unprepare);
+
+static void mtk_mutex_update_extra_mods(struct mtk_mutex_ctx *mtx,
+					struct mtk_mutex *mutex,
+					enum mtk_ddp_comp_id id, bool set)
+{
+	unsigned int i;
+
+	for (i = 0; i < mtx->data->num_extra_mods; i++) {
+		u8 mod;
+		unsigned int offset;
+		u32 reg;
+
+		if (mtx->data->extra_mods[i].comp != id)
+			continue;
+		mod = mtx->data->extra_mods[i].mod;
+		offset = DISP_REG_MUTEX_MOD(mtx, mod, mutex->id);
+		reg = readl_relaxed(mtx->regs + offset);
+		if (set)
+			reg |= BIT(mod % 32);
+		else
+			reg &= ~BIT(mod % 32);
+		writel_relaxed(reg, mtx->regs + offset);
+	}
+}
 
 void mtk_mutex_add_comp(struct mtk_mutex *mutex,
 			enum mtk_ddp_comp_id id)
@@ -929,6 +1028,7 @@ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
 		reg = readl_relaxed(mtx->regs + offset);
 		reg |= BIT(mod_id);
 		writel_relaxed(reg, mtx->regs + offset);
+		mtk_mutex_update_extra_mods(mtx, mutex, id, true);
 		return;
 	}
 
@@ -969,6 +1069,7 @@ void mtk_mutex_remove_comp(struct mtk_mutex *mutex,
 		reg = readl_relaxed(mtx->regs + offset);
 		reg &= ~BIT(mod_id);
 		writel_relaxed(reg, mtx->regs + offset);
+		mtk_mutex_update_extra_mods(mtx, mutex, id, false);
 		break;
 	}
 }
@@ -1134,6 +1235,7 @@ static const struct of_device_id mutex_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt2701-disp-mutex", .data = &mt2701_mutex_driver_data },
 	{ .compatible = "mediatek,mt2712-disp-mutex", .data = &mt2712_mutex_driver_data },
 	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
+	{ .compatible = "mediatek,mt6878-disp-mutex", .data = &mt6878_mutex_driver_data },
 	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
 	{ .compatible = "mediatek,mt8173-disp-mutex", .data = &mt8173_mutex_driver_data },
 	{ .compatible = "mediatek,mt8183-disp-mutex", .data = &mt8183_mutex_driver_data },

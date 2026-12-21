@@ -145,7 +145,7 @@ struct s5kgn1_mode {
 	unsigned int num_regs;
 };
 
-#define S5KGN1_MAX_SUPPLIES	7
+#define S5KGN1_MAX_SUPPLIES	8
 
 /*
  * A part: its chip ID, its supplies in power-up order (the board supplies
@@ -277,6 +277,37 @@ static const struct s5kgn1_variant s5kgn8_variant = {
 	.delay_supply = 2,			/* 1 ms after vio */
 	.delays_us = { 1000, 1000, 1000, 10000 },
 	.reset_before_clock = true,		/* reset, 1 ms, clock, 10 ms */
+	.direct_page = true,
+	.clock_enable = false,
+	.soft_reset_us = 10000,
+	.crop_x_div = 1,
+};
+
+/*
+ * GNK (model 0x08ef), the Pixel 9 Pro XL main camera (stock sensor-boitata),
+ * in stock's power-up order (dtbo module_power_seq@1): pp3200_bb, pp1350,
+ * slg51002 ldo1 (2.25 V, analog), the digital supply's enable (S2MPG14
+ * GPIO 0), s2mpg15 ldo12 (I/O), ldo5 and ldo4 (the actuator's and OIS's),
+ * reset released, the OIS motor supply (S2MPG14 GPIO 1), the clock; 1 ms
+ * after ldo1, the digital supply, ldo12 and reset, 9 ms after the clock.
+ * The OIS motor supply comes before reset here (one supply loop). Its
+ * settings start with their own boot writes (0x6012, 0x7002, 0x6014, 10 ms)
+ * through the direct page, after this driver's soft reset.
+ */
+static const char * const s5kgnk_supplies[] = {
+	"vbb", "vbuck", "vana", "vdig", "vio", "vaux", "vaux2", "vois",
+};
+
+static const struct s5kgn1_variant s5kgnk_variant = {
+	.name = "S5KGNK",
+	.model = "s5kgnk",
+	.chip_id = 0x08ef,
+	.supplies = s5kgnk_supplies,
+	.num_supplies = ARRAY_SIZE(s5kgnk_supplies),
+	.optional = BIT(0) | BIT(1) | BIT(7),
+	.delay_supply = 4,			/* 1 ms after vio */
+	.delays_us = { 1000, 1000, 1000, 9000 },
+	.reset_before_clock = true,
 	.direct_page = true,
 	.clock_enable = false,
 	.soft_reset_us = 10000,
@@ -1384,6 +1415,7 @@ static const struct of_device_id s5kgn1_of_match[] = {
 	{ .compatible = "samsung,s5kgm5", .data = &s5kgm5_variant },
 	{ .compatible = "samsung,s5kgn1", .data = &s5kgn1_variant },
 	{ .compatible = "samsung,s5kgn8", .data = &s5kgn8_variant },
+	{ .compatible = "samsung,s5kgnk", .data = &s5kgnk_variant },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, s5kgn1_of_match);
@@ -1399,5 +1431,5 @@ static struct i2c_driver s5kgn1_driver = {
 };
 module_i2c_driver(s5kgn1_driver);
 
-MODULE_DESCRIPTION("Samsung S5KGN1, S5K3J1, S5KGM5 and S5KGN8 sensor driver");
+MODULE_DESCRIPTION("Samsung S5KGN1, S5K3J1, S5KGM5, S5KGN8 and S5KGNK sensor driver");
 MODULE_LICENSE("GPL");

@@ -802,6 +802,27 @@ static void mtk_iommu_domain_free(struct iommu_domain *domain)
 static void mtk_iommu_hyp_sync(struct mtk_iommu_data *data,
 			       unsigned long start, unsigned long end);
 
+#define MTK_SIP_HYPMMU_TYPE2_IOVA_TO_PHYS	0xbb00ffa6
+
+/*
+ * Diagnostic only: ask GZ/MTEE what physical address the hypervisor-owned
+ * (type2) hardware table resolves an IOVA to. On the APU table (tab 1) this
+ * distinguishes "kernel page table wrong" from "hyp mirror never populated".
+ */
+static u64 mtk_iommu_hyp_iova_to_phys(struct mtk_iommu_data *data,
+				      unsigned long iova)
+{
+	struct arm_smccc_res res;
+	u32 ns_res;
+
+	arm_smccc_smc(MTK_SIP_HYPMMU_TYPE2_IOVA_TO_PHYS,
+		      lower_32_bits(iova), upper_32_bits(iova),
+		      data->plat_data->hyp_tab_id, 0, 0, 0, 0, &res);
+	ns_res = (u32)res.a0;
+	return ((u64)FIELD_GET(GENMASK(2, 0), ns_res) << 32) |
+	       (ns_res & ~(PAGE_SIZE - 1));
+}
+
 /*
  * The firmware switches the masters behind such an M4U between bypass and
  * translation on its own (the display ports get translated after every power
@@ -1005,9 +1026,21 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 			      size_t size)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+	struct mtk_iommu_data *data = dom->bank->parent_data;
+	u64 gz_phys;
 
-	mtk_iommu_hyp_sync(dom->bank->parent_data, iova, iova + size - 1);
+	mtk_iommu_hyp_sync(data, iova, iova + size - 1);
 	mtk_iommu_tlb_flush_range_sync(iova, size, dom->bank);
+
+	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_APU)) {
+		phys_addr_t cpu_phys = dom->iop->iova_to_phys(dom->iop, iova);
+
+		gz_phys = mtk_iommu_hyp_iova_to_phys(data, iova);
+		dev_info(data->dev,
+			 "APU map iova=0x%lx-0x%lx kernel_pa=0x%llx gz_pa=0x%llx pt_base=0x%x\n",
+			 iova, iova + size - 1, (u64)cpu_phys, gz_phys,
+			 readl_relaxed(dom->bank->base + REG_MMU_PT_BASE_ADDR));
+	}
 	return 0;
 }
 
@@ -1299,7 +1332,13 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 		regval = 0;
 	} else {
 		regval = readl_relaxed(bank0->base + REG_MMU_MISC_CTRL);
-		if (!MTK_IOMMU_HAS_FLAG(data->plat_data, STD_AXI_MODE))
+		/*
+		 * Vendor MT6878 APU IOMMU neither sets NOT_STD_AXI_MODE nor
+		 * OUT_ORDER_WR_EN, so it preserves whatever LK/ATF programmed.
+		 * Clearing the standard-AXI bits here was a mainline-only delta.
+		 */
+		if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_APU) &&
+		    !MTK_IOMMU_HAS_FLAG(data->plat_data, STD_AXI_MODE))
 			regval &= ~F_MMU_STANDARD_AXI_MODE_MASK;
 		if (MTK_IOMMU_HAS_FLAG(data->plat_data, OUT_ORDER_WR_EN))
 			regval &= ~F_MMU_IN_ORDER_WR_EN_MASK;
@@ -1721,7 +1760,11 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 			writel(bank->m4u_dom->cfg.arm_v7s_cfg.ttbr,
 			       bank->base + REG_MMU_PT_BASE_ADDR);
 			dev_info(data->dev,
-				 "APU IOMMU initialized after APU power-on\n");
+				 "APU IOMMU initialized after APU power-on (ttbr=0x%x pt_base=0x%x ctrl=0x%x misc=0x%x)\n",
+				 bank->m4u_dom->cfg.arm_v7s_cfg.ttbr,
+				 readl_relaxed(bank->base + REG_MMU_PT_BASE_ADDR),
+				 readl_relaxed(bank->base + REG_MMU_CTRL_REG),
+				 readl_relaxed(bank->base + REG_MMU_MISC_CTRL));
 		}
 		if (bank->m4u_dom)
 			mtk_iommu_tlb_flush_all(data);
@@ -1928,7 +1971,14 @@ static const struct mtk_iommu_plat_data mt6878_data = {
 static const struct mtk_iommu_iova_region mt6878_multi_dom_apu[] = {
 	{ .iova_base = SZ_4K,		.size = (SZ_4G * 4ULL - SZ_4K) }, /* 0 APU_DATA */
 	{ .iova_base = SZ_4K,		.size = (SZ_512M - SZ_4K) },     /* 1 APU_SECURE */
-	{ .iova_base = SZ_1G,		.size = (SZ_1G * 3ULL) },        /* 2 APU_CODE */
+	/*
+	 * Keep the top 8 MiB of the 4 GiB boundary out of the allocator.
+	 * With the full 3 GiB region the first dma_alloc_coherent() lands on
+	 * IOVA 0xfffff000, whose end-of-range is 0xffffffff; that top page
+	 * faulted (translation fault, pa=0) in the T3 test. The plinius
+	 * mainline port used the same 3 GiB - 8 MiB aperture.
+	 */
+	{ .iova_base = SZ_1G,		.size = (SZ_1G * 3ULL - SZ_8M) }, /* 2 APU_CODE */
 	{ .iova_base = 0x106000000ULL,	.size = SZ_32M },                /* 3 LK_RESV */
 	{ .iova_base = SZ_512M,		.size = SZ_512M },               /* 4 APU_INVALID */
 };

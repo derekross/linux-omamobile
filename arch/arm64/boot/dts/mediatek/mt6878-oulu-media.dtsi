@@ -72,8 +72,10 @@
 		reg = <0 0x1602e000 0 0x1000>;
 		mediatek,smi = <&smi_common_disp>;
 		mediatek,larb-id = <4>;
-		clocks = <&vdec_gcon_base_clk CLK_VDE2_LARB_CKEN>;
-		clock-names = "apb";
+		/* larb4 exposes one gate; the SMI driver requires apb and smi. */
+		clocks = <&vdec_gcon_base_clk CLK_VDE2_LARB_CKEN>,
+			 <&vdec_gcon_base_clk CLK_VDE2_LARB_CKEN>;
+		clock-names = "apb", "smi";
 		power-domains = <&spm MT6878_POWER_DOMAIN_VDE0>;
 		status = "disabled";
 	};

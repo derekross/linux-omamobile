@@ -40,7 +40,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&oulu_key_volup_pins &oulu_key_assistant_pins>;
 
-		volumeup {
+		key-volumeup {
 			label = "Volume_Up";
 			linux,code = <KEY_VOLUMEUP>;
 			linux,input-type = <1>;
@@ -48,7 +48,7 @@
 			debounce-interval = <30>;
 		};
 
-		googlekey {
+		key-googlekey {
 			label = "google-key";
 			linux,code = <KEY_ASSISTANT>;
 			linux,input-type = <1>;

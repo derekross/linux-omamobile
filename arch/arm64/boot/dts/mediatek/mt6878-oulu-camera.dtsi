@@ -122,56 +122,56 @@
  */
 
 &oulu_pio {
-	camera_pins_cam0_mclk: camera-pins-cam0-mclk {
+	camera_pins_cam0_mclk: camera-pins-cam0-mclk-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO94__FUNC_CMMCLK2>;
 			drive-strength = <4>;
 		};
 	};
 
-	camera_pins_cam0_rst: camera-pins-cam0-rst {
+	camera_pins_cam0_rst: camera-pins-cam0-rst-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO26__FUNC_GPIO26>;
 			slew-rate = <1>;
 		};
 	};
 
-	camera_pins_cam1_mclk: camera-pins-cam1-mclk {
+	camera_pins_cam1_mclk: camera-pins-cam1-mclk-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO96__FUNC_CMMCLK4>;
 			drive-strength = <4>;
 		};
 	};
 
-	camera_pins_cam1_rst: camera-pins-cam1-rst {
+	camera_pins_cam1_rst: camera-pins-cam1-rst-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO82__FUNC_GPIO82>;
 			slew-rate = <1>;
 		};
 	};
 
-	camera_pins_cam2_mclk: camera-pins-cam2-mclk {
+	camera_pins_cam2_mclk: camera-pins-cam2-mclk-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO95__FUNC_CMMCLK3>;
 			drive-strength = <4>;
 		};
 	};
 
-	camera_pins_cam2_rst: camera-pins-cam2-rst {
+	camera_pins_cam2_rst: camera-pins-cam2-rst-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO25__FUNC_GPIO25>;
 			slew-rate = <1>;
 		};
 	};
 
-	camera_pins_cam4_mclk: camera-pins-cam4-mclk {
+	camera_pins_cam4_mclk: camera-pins-cam4-mclk-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO93__FUNC_CMMCLK1>;
 			drive-strength = <4>;
 		};
 	};
 
-	camera_pins_cam4_rst: camera-pins-cam4-rst {
+	camera_pins_cam4_rst: camera-pins-cam4-rst-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO27__FUNC_GPIO27>;
 			slew-rate = <1>;
@@ -182,35 +182,35 @@
 	 * Camera I2C bus pin states (stock GPIO mux; the camera fragment has
 	 * no stock pinctrl nodes, so rely on these instead of bootloader state).
 	 */
-	camera_pins_i2c2: camera-pins-i2c2 {
+	camera_pins_i2c2: camera-pins-i2c2-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO129__FUNC_SCL2>,
 				 <PINMUX_GPIO130__FUNC_SDA2>;
 		};
 	};
 
-	camera_pins_i2c3: camera-pins-i2c3 {
+	camera_pins_i2c3: camera-pins-i2c3-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO131__FUNC_SCL3>,
 				 <PINMUX_GPIO132__FUNC_SDA3>;
 		};
 	};
 
-	camera_pins_i2c4: camera-pins-i2c4 {
+	camera_pins_i2c4: camera-pins-i2c4-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO133__FUNC_SCL4>,
 				 <PINMUX_GPIO134__FUNC_SDA4>;
 		};
 	};
 
-	camera_pins_i2c7: camera-pins-i2c7 {
+	camera_pins_i2c7: camera-pins-i2c7-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO139__FUNC_SCL7>,
 				 <PINMUX_GPIO140__FUNC_SDA7>;
 		};
 	};
 
-	camera_pins_i2c8: camera-pins-i2c8 {
+	camera_pins_i2c8: camera-pins-i2c8-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO141__FUNC_SCL8>,
 				 <PINMUX_GPIO142__FUNC_SDA8>;

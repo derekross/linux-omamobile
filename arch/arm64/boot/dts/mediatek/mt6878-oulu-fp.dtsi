@@ -24,14 +24,14 @@
 
 &oulu_pio {
 	/* Reset GPIO muxed to GPIO function; level is driven by gpiolib. */
-	fingerfp_rst_pin: fingerfp-rst-pin {
+	fingerfp_rst_pin: fingerfp-rst-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
 			slew-rate = <1>;
 		};
 	};
 
-	fingerfp_irq_active: fingerfp-irq-active {
+	fingerfp_irq_active: fingerfp-irq-active-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
 			slew-rate = <0>;
@@ -39,7 +39,7 @@
 		};
 	};
 
-	jiiov_fp_reset_output_low: jiiov-fp-reset-output-low {
+	jiiov_fp_reset_output_low: jiiov-fp-reset-low-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
 			slew-rate = <1>;
@@ -47,7 +47,7 @@
 		};
 	};
 
-	jiiov_fp_reset_output_high: jiiov-fp-reset-output-high {
+	jiiov_fp_reset_output_high: jiiov-fp-reset-high-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO155__FUNC_GPIO155>;
 			slew-rate = <1>;
@@ -55,7 +55,7 @@
 		};
 	};
 
-	jiiov_fp_irq_default: jiiov-fp-irq-default {
+	jiiov_fp_irq_default: jiiov-fp-irq-default-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
 			slew-rate = <0>;
@@ -63,7 +63,7 @@
 		};
 	};
 
-	jiiov_fp_spi_active: jiiov-fp-spi-active {
+	jiiov_fp_spi_active: jiiov-fp-spi-active-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO63__FUNC_SPI1_MI>,
 				 <PINMUX_GPIO61__FUNC_SPI1_CSB>,

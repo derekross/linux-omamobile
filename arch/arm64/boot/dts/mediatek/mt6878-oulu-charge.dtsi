@@ -161,42 +161,9 @@
 			<70000 2227>;
 	};
 
-	/*
-	 * Fast-charge and wireless parts: no public register map or GPL
-	 * source found. Skeleton drivers refuse to probe; nodes stay off.
-	 */
-	sc_wls_charger@60 {
-		compatible = "sc9624-wls-chg";
-		reg = <0x60>;
-		wireless-fw-name = "sc9624.bin";
-		status = "disabled";
-	};
-
-	nu2115_master@6e {
-		compatible = "ti,nu2115-master";
-		reg = <0x6e>;
-		status = "disabled";
-	};
-
-	nu2115_slave@6f {
-		compatible = "ti,nu2115-slave";
-		reg = <0x6f>;
-		status = "disabled";
-	};
-
-	sc8541d_master@61 {
-		compatible = "southchip,sc8541d-master";
-		reg = <0x61>;
-		charger-name = "primary_dvchg";
-		status = "disabled";
-	};
-
-	sc8541d_slave@63 {
-		compatible = "southchip,sc8541d-slave";
-		reg = <0x63>;
-		charger-name = "secondary_dvchg";
-		status = "disabled";
-	};
+	/* The wireless/fast-charge ICs (SC9624, NU2115, SC8541D) are not
+	 * described until their mainline drivers and bindings exist; USB 5 V
+	 * charging uses the MT6375 charger above. */
 };
 
 / {

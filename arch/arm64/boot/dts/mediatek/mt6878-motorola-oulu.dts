@@ -49,7 +49,6 @@
 		bootargs = "console=ttyS0,921600n1 earlycon=uart8250,mmio32,0x11001000 clk_ignore_unused regulator_ignore_unused pd_ignore_unused panic=10 rdinit=/init transparent_hugepage=never ramoops.max_reason=5 ramoops.ftrace_size=0";
 		stdout-path = "serial0:921600n8";
 		kaslr-seed = /bits/ 64 <0>;
-		mmi,panel_name = "tianma_nt37706";
 	};
 
 	/*
@@ -161,6 +160,7 @@
 	/delete-property/ role-switch-default-mode;
 	/delete-property/ mediatek,syscon-wakeup;
 	/delete-property/ wakeup-source;
+	/delete-node/ port;
 };
 &usbphy { status = "okay"; };
 &oulu_u2port0 { status = "okay"; };
@@ -446,6 +446,7 @@
 &{/soc} {
 	emicen@10219000 {
 		compatible = "mediatek,mt6877-emicen";
+		reg = <0 0x10219000 0 0x1000>;
 		status = "disabled";
 	};
 
@@ -455,7 +456,8 @@
 	};
 
 	soc-dbg-error-flag@d01a000 {
-		compatible = "mediatek, soc-dbg-error-flag";
+		compatible = "mediatek,soc-dbg-error-flag";
+		reg = <0 0x0d01a000 0 0x1000>;
 		status = "disabled";
 	};
 };

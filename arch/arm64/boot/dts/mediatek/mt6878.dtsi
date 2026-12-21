@@ -139,9 +139,9 @@
 		 * handshake in TF-A.
 		 */
 		idle-states {
-			entry-method = "arm,psci";
+			entry-method = "psci";
 
-			cpuoff_l: cpuoff-l {
+			cpuoff_l: cpu-off-l {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00010000>;
 				local-timer-stop;
@@ -150,7 +150,7 @@
 				min-residency-us = <5700>;
 			};
 
-			cpuoff_b: cpuoff-b {
+			cpuoff_b: cpu-off-b {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x00010000>;
 				local-timer-stop;

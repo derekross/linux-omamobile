@@ -395,8 +395,6 @@
 			 <&pericfg_ao CLK_PERAOP_DMA_B>;
 		clock-names = "main", "dma";
 		clock-div = <1>;
-		scl-gpio-id = <139>;
-		sda-gpio-id = <140>;
 		status = "disabled";
 	};
 
@@ -475,6 +473,7 @@
 				 <&topckgen CLK_TOP_APLL_SI1_MCK_SEL>,
 				 <&topckgen CLK_TOP_APLL_FMI2S_MCK_SEL>,
 				 <&topckgen CLK_TOP_APLL12_DIV_SI1>,
+				 <&topckgen CLK_TOP_APLL12_DIV_FMI2S>,
 				 <&topckgen CLK_TOP_TCK_26M_MX9>,
 				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
 				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
@@ -508,6 +507,7 @@
 				      "top_i2sin1_m_sel",
 				      "top_fmi2s_m_sel",
 				      "top_apll12_div_i2sin1",
+				      "top_apll12_div_fmi2s",
 				      "top_clk26m_clk",
 				      "aud_slv_ck_peri",
 				      "aud_mst_ck_peri",

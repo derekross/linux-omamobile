@@ -764,6 +764,25 @@ static void zp_core_set_addr(struct gs201_csis *csis, dma_addr_t addr)
 	img_write(csis, ZP_IMG_WDMA_CONFIG_ENABLE, 1);
 }
 
+/*
+ * Abort the LoCH with its DMA already off: enable it (a disabled LoCH
+ * ignores the abort), abort, wait for abort-done, then leave it disabled
+ * with the abort-done status cleared. Returns the abort-done status read.
+ */
+static u32 zp_core_abort(struct gs201_csis *csis)
+{
+	u32 val = 0;
+
+	core_write(csis, ZP_LOCH_EN_SET, BIT(csis->loch));
+	core_write(csis, ZP_LOCH_ABORT, BIT(csis->loch));
+	readl_poll_timeout(csis->core + ZP_IMG(csis->loch, ZP_IMG_ABORT_DONE_ISR),
+			   val, val & ZP_IMG_ABORT_DONE, 100, 50000);
+	core_write(csis, ZP_LOCH_EN_CLR, BIT(csis->loch));
+	img_write(csis, ZP_IMG_ABORT_DONE_ISR, val);
+
+	return val;
+}
+
 /* The LoCH takes the link's channel 0 (VC 0) data type, as the HAL routes it. */
 static void zp_core_route(struct gs201_csis *csis)
 {
@@ -773,19 +792,16 @@ static void zp_core_route(struct gs201_csis *csis)
 	img_write(csis, ZP_IMG_WDMA_CONFIG_ENABLE, 0);
 	img_write(csis, ZP_IMG_WDMA_CONTEXT_ENABLE, 0);
 	/*
-	 * A stream that stopped cleanly leaves the LoCH bound to its link
-	 * (EN_STATUS active), and a disabled LoCH ignores the abort, so the
-	 * next stream on another link got no interrupt at all. Abort it
-	 * enabled, with its DMA off.
+	 * A disabled LoCH ignores the abort. A stream that stopped cleanly
+	 * leaves it bound to its link (EN_STATUS active), and one stopped
+	 * inside a frame can leave it waiting for that frame's end with
+	 * EN_STATUS clear: either way the next stream on any link got no
+	 * frame written. Always abort it enabled, with its DMA off.
 	 */
-	if (img_read(csis, ZP_IMG_LOCH_EN_STATUS) & ZP_IMG_LOCH_EN_STATUS_ACTIVE)
-		core_write(csis, ZP_LOCH_EN_SET, BIT(csis->loch));
-	core_write(csis, ZP_LOCH_ABORT, BIT(csis->loch));
-	if (readl_poll_timeout(csis->core + ZP_IMG(csis->loch, ZP_IMG_ABORT_DONE_ISR),
-			       val, val & ZP_IMG_ABORT_DONE, 100, 20000))
-		dev_dbg(csis->dev, "LoCH %u: no abort-done at start\n", csis->loch);
-	core_write(csis, ZP_LOCH_EN_CLR, BIT(csis->loch));
-	img_write(csis, ZP_IMG_ABORT_DONE_ISR, val);
+	val = zp_core_abort(csis);
+	if (!(val & ZP_IMG_ABORT_DONE))
+		dev_warn(csis->dev, "LoCH %u: no abort-done at start, activity 0x%08x\n",
+			 csis->loch, img_read(csis, ZP_IMG_ACTIVITY_STATUS));
 	img_write(csis, ZP_IMG_PROC_ISR, img_read(csis, ZP_IMG_PROC_ISR));
 	img_write(csis, ZP_IMG_ERR_ISR, img_read(csis, ZP_IMG_ERR_ISR));
 	core_write(csis, ZP_LOCH_INT_ISR, BIT(csis->loch));
@@ -858,12 +874,11 @@ static void zp_core_wdma_stop(struct gs201_csis *csis)
 
 	img_write(csis, ZP_IMG_WDMA_CONFIG_ENABLE, 0);
 	img_write(csis, ZP_IMG_WDMA_CONTEXT_ENABLE, 0);
-	core_write(csis, ZP_LOCH_EN_CLR, BIT(csis->loch));
-	core_write(csis, ZP_LOCH_ABORT, BIT(csis->loch));
-	if (readl_poll_timeout(csis->core + ZP_IMG(csis->loch, ZP_IMG_ABORT_DONE_ISR),
-			       val, val & ZP_IMG_ABORT_DONE, 100, 50000))
-		dev_dbg(csis->dev, "LoCH %u: no abort-done\n", csis->loch);
-	img_write(csis, ZP_IMG_ABORT_DONE_ISR, val);
+	/* abort while still enabled: a disabled LoCH ignores it */
+	val = zp_core_abort(csis);
+	if (!(val & ZP_IMG_ABORT_DONE))
+		dev_warn(csis->dev, "LoCH %u: no abort-done at stop, activity 0x%08x\n",
+			 csis->loch, img_read(csis, ZP_IMG_ACTIVITY_STATUS));
 	core_write(csis, ZP_LOCH_INT_IMR,
 		   core_read(csis, ZP_LOCH_INT_IMR) & ~BIT(csis->loch));
 	img_write(csis, ZP_IMG_PROC_IMR, 0);
@@ -2078,7 +2093,11 @@ static void gs201_csis_stop_streaming(struct vb2_queue *vq)
 	spin_lock_irqsave(&csis->slock, flags);
 	csis->wdma_arm = 0;
 	spin_unlock_irqrestore(&csis->slock, flags);
-	v4l2_subdev_disable_streams(&csis->sd, CSIS_PAD_SOURCE, BIT(0));
+	/*
+	 * zumapro: stop the LoCH while its link still sends, so it isn't left
+	 * waiting inside a frame whose end never comes (which wedged it, and
+	 * with it every later stream on every link, until a reboot).
+	 */
 	if (csis->dma_on && csis->core) {
 		dev_info(csis->dev, "LoCH %u at stop: frame %u, done frame %u, activity 0x%08x, WDMA debug 0x%08x, AXI response errors 0x%08x\n",
 			 csis->loch, img_read(csis, ZP_IMG_FRAME_ID),
@@ -2087,6 +2106,9 @@ static void gs201_csis_stop_streaming(struct vb2_queue *vq)
 			 img_read(csis, ZP_IMG_WDMA_DBG_INFO),
 			 img_read(csis, ZP_IMG_AXI_RESP_ERR_STATUS));
 		zp_core_wdma_stop(csis);
+	}
+	v4l2_subdev_disable_streams(&csis->sd, CSIS_PAD_SOURCE, BIT(0));
+	if (csis->dma_on && csis->core) {
 		zp_core_unroute(csis);
 		dma_free_coherent(csis->dev, csis->scratch_size, csis->scratch,
 				  csis->scratch_dma);

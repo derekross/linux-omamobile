@@ -47,7 +47,8 @@ static int nxp_nci_open(struct nci_dev *ndev)
 	if (info->phy_ops->set_mode)
 		r = info->phy_ops->set_mode(info->phy_id, NXP_NCI_MODE_NCI);
 
-	info->mode = NXP_NCI_MODE_NCI;
+	if (!r)
+		info->mode = NXP_NCI_MODE_NCI;
 
 open_exit:
 	mutex_unlock(&info->info_lock);

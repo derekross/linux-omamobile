@@ -624,6 +624,22 @@ struct brcmf_wsec_pmk_le {
 };
 
 /**
+ * struct brcmf_wsec_pmk_ext_le - the same with the longer key field newer
+ * firmware (BCM4398, 24.100) checks the size of; a shorter one is refused.
+ *
+ * @key_len: number of octets in key material.
+ * @flags: key handling qualifiers.
+ * @key: PMK key material.
+ * @opt_len: length of optional parameters (none are sent).
+ */
+struct brcmf_wsec_pmk_ext_le {
+	__le16  key_len;
+	__le16  flags;
+	u8 key[256];
+	__le16  opt_len;
+};
+
+/**
  * struct brcmf_wsec_sae_pwd_le - firmware SAE password material.
  *
  * @key_len: number of octets in key materials.

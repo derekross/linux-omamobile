@@ -6,6 +6,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -85,6 +86,13 @@ struct ak7375_device {
 	/* active or standby mode */
 	bool active;
 	bool ready;	/* the VCM answered and is in active mode */
+	/*
+	 * Powered only by the sensor that names it in lens-focus, while it
+	 * streams (omamobile,powered-with-sensor): its supplies feed the
+	 * whole camera module, and camera stacks keep the lens open all the
+	 * time. Positions set meanwhile are applied at the next power-up.
+	 */
+	bool with_sensor;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -125,6 +133,9 @@ static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
 	int ret;
 
+	if (dev_vcm->with_sensor && !dev_vcm->active)
+		return 0;
+
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && dev_vcm->active &&
 	    !dev_vcm->ready) {
 		ret = ak7375_i2c_write(dev_vcm, cdef->reg_cont,
@@ -147,11 +158,15 @@ static const struct v4l2_ctrl_ops ak7375_vcm_ctrl_ops = {
 
 static int ak7375_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
+	if (sd_to_ak7375_vcm(sd)->with_sensor)
+		return 0;
 	return pm_runtime_resume_and_get(sd->dev);
 }
 
 static int ak7375_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
+	if (sd_to_ak7375_vcm(sd)->with_sensor)
+		return 0;
 	pm_runtime_put(sd->dev);
 
 	return 0;
@@ -202,6 +217,9 @@ static int ak7375_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ak7375_dev->cdef = device_get_match_data(&client->dev);
+	ak7375_dev->with_sensor =
+		device_property_read_bool(&client->dev,
+					  "omamobile,powered-with-sensor");
 
 	for (i = 0; i < ARRAY_SIZE(ak7375_supply_names); i++)
 		ak7375_dev->supplies[i].supply = ak7375_supply_names[i];

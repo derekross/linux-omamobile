@@ -1300,6 +1300,8 @@ int ath11k_core_resume_early(struct ath11k_base *ab)
 	if (ret)
 		ath11k_warn(ab, "failed to power up hif during resume: %d\n", ret);
 
+	ab->resume_failed = !!ret;
+
 	return ret;
 }
 EXPORT_SYMBOL(ath11k_core_resume_early);
@@ -1309,6 +1311,14 @@ static int ath11k_core_resume_default(struct ath11k_base *ab)
 	struct ath11k *ar;
 	long time_left;
 	int ret;
+
+	/* The firmware is not running, so nothing will complete the restart.
+	 * Don't hold up the resume of the whole system waiting for it.
+	 */
+	if (ab->resume_failed) {
+		ab->resume_failed = false;
+		return -EIO;
+	}
 
 	time_left = wait_for_completion_timeout(&ab->restart_completed,
 						ATH11K_RESET_TIMEOUT_HZ);

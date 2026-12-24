@@ -329,6 +329,7 @@ struct mhi_controller_config {
  * @reg_len: Length of the MHI MMIO region (required)
  * @fbc_image: Points to firmware image buffer
  * @rddm_image: Points to RAM dump buffer
+ * @bhi_image: Points to the BHI image buffer, if @keep_images is set
  * @mhi_chan: Points to the channel configuration table
  * @lpm_chans: List of channels that require LPM notifications
  * @irq: base irq # to request (required)
@@ -377,6 +378,7 @@ struct mhi_controller_config {
  * @index: Index of the MHI controller instance
  * @bounce_buf: Use of bounce buffer
  * @fbc_download: MHI host needs to do complete image transfer (optional)
+ * @keep_images: Keep the BHI image buffer for the next power up (optional)
  * @wake_set: Device wakeup set flag
  * @no_m3: Device doesn't support M3 state
  * @no_m2: Keep device wake asserted so device stays out of M1/M2 states
@@ -411,6 +413,7 @@ struct mhi_controller {
 	size_t sfr_len;
 	struct image_info *fbc_image;
 	struct image_info *rddm_image;
+	struct image_info *bhi_image;
 	struct mhi_sfr_info *mhi_sfr;
 	struct mhi_chan *mhi_chan;
 	struct list_head lpm_chans;
@@ -467,6 +470,7 @@ struct mhi_controller {
 	int index;
 	bool bounce_buf;
 	bool fbc_download;
+	bool keep_images;
 	bool wake_set;
 	bool no_m3;
 	bool no_m2;
@@ -673,6 +677,17 @@ void mhi_power_down_keep_dev(struct mhi_controller *mhi_cntrl, bool graceful);
  * @mhi_cntrl: MHI controller
  */
 void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_unprepare_after_power_down_keep_images - Like
+ *                  mhi_unprepare_after_power_down(), but keep the firmware and
+ *                  RAM dump buffers, so that the next power up doesn't need to
+ *                  find memory for them. For suspend; a controller that uses
+ *                  this sets @keep_images and must still call
+ *                  mhi_unprepare_after_power_down() in the end.
+ * @mhi_cntrl: MHI controller
+ */
+void mhi_unprepare_after_power_down_keep_images(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_pm_suspend - Move MHI into a suspended state

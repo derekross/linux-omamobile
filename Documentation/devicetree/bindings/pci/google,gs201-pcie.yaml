@@ -118,6 +118,13 @@ properties:
   vpcie1v8-supply:
     description: PCIe analog 1.8 V supply.
 
+  memory-region:
+    maxItems: 1
+    description:
+      Restricted DMA pool for the devices below the controller, for boards whose
+      endpoint is a bus master running firmware that nothing else confines. It
+      has no effect while the controller is behind an IOMMU.
+
   num-lanes:
     maximum: 2
 

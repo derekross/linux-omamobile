@@ -133,6 +133,22 @@ static const struct gs_dsim_rate gs_dsim_rates[][2] = {
 		{ .hz = 60, .underrun = 0x2235, .te_ctrl1 = 0x34c53c1e },
 		{ .hz = 120, .underrun = 0x06a7, .te_ctrl1 = 0x1a621e0f },
 	},
+	/*
+	 * Pixel 7, S6E3FC3 P10: the bootloader's 60 Hz pair, read on the
+	 * phone. The 90 Hz pair follows the derivation the other entries
+	 * use: the two TE timeouts scale by 60/90 where a 120 Hz entry
+	 * halves them, and the underrun drops by the frame time saved,
+	 * 1e9 / 101 * (1/60 - 1/90) ns at the link's word clock. This link
+	 * runs at 1102 Mbit/s per lane (gs201-panther-display.dtsi,
+	 * hs-clk = <1102>), so that clock is 1102 / 16 = 68.875 MHz and the
+	 * step is 3788: 0x1cf8 - 3788 is 0x0e2c. The same formula
+	 * reproduces the Pixel 9a's pair above, at its own 1100 Mbit/s:
+	 * its 60-to-120 step is 5672, and 0x18c8 - 5672 is 0x02a0.
+	 */
+	{
+		{ .hz = 60, .underrun = 0x1cf8, .te_ctrl1 = 0x2a82306d },
+		{ .hz = 90, .underrun = 0x0e2c, .te_ctrl1 = 0x1c562048 },
+	},
 };
 
 struct gs_dsim {

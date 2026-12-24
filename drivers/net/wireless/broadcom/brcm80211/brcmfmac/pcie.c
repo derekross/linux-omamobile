@@ -5,13 +5,17 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/completion.h>
 #include <linux/firmware.h>
+#include <linux/suspend.h>
 #include <linux/pci.h>
+#include <linux/pm_runtime.h>
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/dma-map-ops.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/bcma/bcma.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -82,6 +86,8 @@ BRCMF_FW_CLM_DEF(4389C1, "brcmfmac4389c1-pcie");
 BRCMF_FW_CLM_DEF(4383, "brcmfmac4383-pcie");
 /* BCM4398 rev 3, d0 (Pixel 8 Pro): the owner's firmware set */
 BRCMF_FW_CLM_DEF(4398D0, "brcmfmac4398d0-pcie");
+/* BCM4390 rev b1 (Pixel 11 / Malibu): provisional firmware set */
+BRCMF_FW_CLM_DEF(4390B1, "brcmfmac4390b1-pcie");
 BRCMF_FW_CLM_DEF(54591, "brcmfmac54591-pcie");
 
 /* firmware config files */
@@ -125,6 +131,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 	BRCMF_FW_ENTRY(BRCM_CC_4387_CHIP_ID, 0xFFFFFFFF, 4387C2), /* revision ID 7 */
 	BRCMF_FW_ENTRY(BRCM_CC_4389_CHIP_ID, 0xFFFFFFFF, 4389C1),
 	BRCMF_FW_ENTRY(BRCM_CC_4383_CHIP_ID, 0xFFFFFFFF, 4383),
+	BRCMF_FW_ENTRY(BRCM_CC_4390_CHIP_ID, 0xFFFFFFFF, 4390B1),
 	BRCMF_FW_ENTRY(BRCM_CC_4398_CHIP_ID, 0xFFFFFFF8, 4398D0),
 };
 
@@ -418,7 +425,20 @@ struct brcmf_pciedev_info {
 	/* How the last D3 ACK arrived, for the log. */
 	const char *d3_ack_via;
 	bool irq_allocated;
+	bool irq_disabled;
 	bool wowl_enabled;
+	bool laguna_rpm;
+	bool d3_suspended;
+	bool rpm_boot_held;
+	bool rpm_reset_held;
+	bool pm_suspending;
+	bool reset_deferred;
+	spinlock_t setup_lock;
+	struct completion setup_done;
+#ifdef CONFIG_PM
+	struct notifier_block pm_notifier;
+	bool pm_notifier_registered;
+#endif
 	u8 dma_idx_sz;
 	void *idxbuf;
 	u32 idxbuf_sz;
@@ -857,13 +877,19 @@ brcmf_pcie_select_core(struct brcmf_pciedev_info *devinfo, u16 coreid)
 
 
 /*
- * The BCM4389 and the BCM4398 after it are reset, told the host is ready and
+ * The BCM4389, BCM4398, and BCM4390 are reset, told the host is ready and
  * serviced the way Broadcom's driver does for its multi-backplane chips.
  */
+static bool brcmf_pcie_is_4398_family(struct brcmf_pciedev_info *devinfo)
+{
+	return devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID ||
+	       devinfo->pdev->device == BRCM_PCIE_4390_DEVICE_ID;
+}
+
 static bool brcmf_pcie_is_4389_family(struct brcmf_pciedev_info *devinfo)
 {
 	return devinfo->pdev->device == BRCM_PCIE_4389_DEVICE_ID ||
-	       devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID;
+	       brcmf_pcie_is_4398_family(devinfo);
 }
 
 /*
@@ -877,6 +903,7 @@ static u32 brcmf_pcie_srpwr_domains(struct brcmf_pciedev_info *devinfo)
 	switch (devinfo->pdev->device) {
 	case BRCM_PCIE_4389_DEVICE_ID:
 		return BRCMF_PCIE_SRPWR_DMN_ALL;
+	case BRCM_PCIE_4390_DEVICE_ID:
 	case BRCM_PCIE_4398_DEVICE_ID:
 		/* and the scan MAC and SAQM domains (si_srpwr_domain_all_mask()) */
 		return BRCMF_PCIE_SRPWR_DMN_ALL | BRCMF_PCIE_SRPWR_DMN4_MACSCAN |
@@ -1084,6 +1111,9 @@ static void brcmf_pcie_attach(struct brcmf_pciedev_info *devinfo)
 	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGADDR, 0x4e0);
 	config = brcmf_pcie_read_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA);
 	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA, config);
+
+	if (devinfo->laguna_rpm)
+		device_set_wakeup_enable(&devinfo->pdev->dev, false);
 }
 
 
@@ -1353,6 +1383,11 @@ static irqreturn_t brcmf_pcie_quick_check_isr(int irq, void *arg)
 {
 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)arg;
 
+	if (devinfo->laguna_rpm &&
+	    (READ_ONCE(devinfo->state) != BRCMFMAC_PCIE_STATE_UP ||
+	     READ_ONCE(devinfo->d3_suspended)))
+		return IRQ_NONE;
+
 	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint)) {
 		brcmf_pcie_intr_disable(devinfo);
 		brcmf_dbg(PCIE, "Enter\n");
@@ -1434,6 +1469,11 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)arg;
 	u32 status;
 
+	if (devinfo->laguna_rpm &&
+	    (READ_ONCE(devinfo->state) != BRCMFMAC_PCIE_STATE_UP ||
+	     READ_ONCE(devinfo->d3_suspended)))
+		return IRQ_HANDLED;
+
 	devinfo->in_irq = true;
 	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
 	brcmf_dbg(PCIE, "Enter %x\n", status);
@@ -1484,6 +1524,9 @@ static int brcmf_pcie_request_irq(struct brcmf_pciedev_info *devinfo)
 		return -EIO;
 	}
 	devinfo->irq_allocated = true;
+	devinfo->irq_disabled = false;
+	if (devinfo->laguna_rpm)
+		irq_set_status_flags(pdev->irq, IRQ_DISABLE_UNLAZY);
 	return 0;
 }
 
@@ -1515,6 +1558,7 @@ static void brcmf_pcie_release_irq(struct brcmf_pciedev_info *devinfo)
 	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint, status);
 
 	devinfo->irq_allocated = false;
+	devinfo->irq_disabled = false;
 }
 
 
@@ -2168,6 +2212,26 @@ static int brcmf_pcie_get_blob(struct device *dev, const struct firmware **fw,
 
 static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo);
 
+static void brcmf_pcie_arm_setup(struct brcmf_pciedev_info *devinfo)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&devinfo->setup_lock, flags);
+	devinfo->reset_deferred = false;
+	reinit_completion(&devinfo->setup_done);
+	spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+}
+
+static void brcmf_pcie_complete_setup(struct brcmf_pciedev_info *devinfo)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&devinfo->setup_lock, flags);
+	devinfo->reset_deferred = false;
+	complete_all(&devinfo->setup_done);
+	spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+}
+
 static int brcmf_pcie_reset(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
@@ -2183,7 +2247,12 @@ static int brcmf_pcie_reset(struct device *dev)
 	 * interrupt thread and the poll from re-arming. brcmf_pcie_setup()
 	 * sets it UP again.
 	 */
-	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+	brcmf_pcie_arm_setup(devinfo);
+	WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_DOWN);
+	if (devinfo->laguna_rpm && !devinfo->rpm_reset_held) {
+		devinfo->rpm_reset_held = true;
+		pm_runtime_get_sync(dev);
+	}
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_pcie_intr_disable(devinfo);
 	if (devinfo->irq_allocated)
@@ -2210,15 +2279,26 @@ static int brcmf_pcie_reset(struct device *dev)
 	fwreq = brcmf_pcie_prepare_fw_request(devinfo);
 	if (!fwreq) {
 		dev_err(dev, "Failed to prepare FW request\n");
-		return -ENOMEM;
+		err = -ENOMEM;
+		goto err_put_rpm;
 	}
 
 	err = brcmf_fw_get_firmwares(dev, fwreq, brcmf_pcie_setup);
 	if (err) {
 		dev_err(dev, "Failed to prepare FW request\n");
 		kfree(fwreq);
+		goto err_put_rpm;
 	}
 
+	return 0;
+
+err_put_rpm:
+	brcmf_pcie_complete_setup(devinfo);
+	if (devinfo->rpm_reset_held) {
+		devinfo->rpm_reset_held = false;
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
 	return err;
 }
 
@@ -2417,7 +2497,7 @@ static void brcmf_pcie_db7_trap(struct brcmf_pciedev_info *devinfo)
 {
 	u32 flags2;
 
-	if (devinfo->pdev->device != BRCM_PCIE_4398_DEVICE_ID ||
+	if (!brcmf_pcie_is_4398_family(devinfo) ||
 	    devinfo->fw_halted || !devinfo->shared.tcm_base_address)
 		return;
 
@@ -2513,7 +2593,7 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 	 * dhdpcie_wait_readshared_area_addr(), "boot intr"). Interrupts are
 	 * not set up yet, so poll for it.
 	 */
-	if (devinfo->pdev->device == BRCM_PCIE_4398_DEVICE_ID) {
+	if (brcmf_pcie_is_4398_family(devinfo)) {
 		u32 mbint = BRCMF_PCIE_BARO_PCIE_ENUM_OFFSET +
 			    devinfo->reginfo->mailboxint;
 		u32 intstatus = 0;
@@ -3036,7 +3116,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	if (ret)
 		goto fail;
 
-	devinfo->state = BRCMFMAC_PCIE_STATE_UP;
+	WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_UP);
+	WRITE_ONCE(devinfo->d3_suspended, false);
 
 	ret = brcmf_pcie_init_ringbuffers(devinfo);
 	if (ret)
@@ -3086,6 +3167,19 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 
 	brcmf_pcie_fwcon_timer(devinfo, true);
 
+	if (devinfo->rpm_boot_held) {
+		devinfo->rpm_boot_held = false;
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+		pm_runtime_allow(dev);
+	}
+	if (devinfo->rpm_reset_held) {
+		devinfo->rpm_reset_held = false;
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_put_autosuspend(dev);
+	}
+	brcmf_pcie_complete_setup(devinfo);
+
 	return;
 
 fail:
@@ -3099,6 +3193,7 @@ fail:
 	 */
 	brcmf_bus_cancel_reset_work(bus);
 	brcmf_fw_crashed(dev);
+	brcmf_pcie_complete_setup(devinfo);
 	device_release_driver(dev);
 }
 
@@ -3321,6 +3416,79 @@ static void brcmf_pcie_tcm_win_setup(struct brcmf_pciedev_info *devinfo)
 		  devinfo->ci->rambase, end, devinfo->tcm_size / 1024);
 }
 
+#ifdef CONFIG_PM
+static int brcmf_pcie_pm_notify(struct notifier_block *nb,
+				unsigned long action, void *data)
+{
+	struct brcmf_pciedev_info *devinfo =
+		container_of(nb, struct brcmf_pciedev_info, pm_notifier);
+	unsigned long flags;
+
+	switch (action) {
+	case PM_SUSPEND_PREPARE:
+		if (!wait_for_completion_timeout(&devinfo->setup_done,
+						 msecs_to_jiffies(8000))) {
+			dev_warn(&devinfo->pdev->dev,
+				 "deferring suspend while reset/firmware setup completes\n");
+			return notifier_from_errno(-EBUSY);
+		}
+		spin_lock_irqsave(&devinfo->setup_lock, flags);
+		if (!completion_done(&devinfo->setup_done) ||
+		    devinfo->reset_deferred) {
+			spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+			dev_warn(&devinfo->pdev->dev,
+				 "deferring suspend after reset re-armed\n");
+			return notifier_from_errno(-EBUSY);
+		}
+		devinfo->pm_suspending = true;
+		spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+		break;
+	case PM_POST_SUSPEND:
+		spin_lock_irqsave(&devinfo->setup_lock, flags);
+		devinfo->pm_suspending = false;
+		if (devinfo->reset_deferred) {
+			devinfo->reset_deferred = false;
+			reinit_completion(&devinfo->setup_done);
+		}
+		spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+		break;
+	}
+
+	return NOTIFY_DONE;
+}
+
+static void brcmf_pcie_register_pm_notifier(struct brcmf_pciedev_info *devinfo)
+{
+	int err;
+
+	devinfo->pm_notifier.notifier_call = brcmf_pcie_pm_notify;
+	err = register_pm_notifier(&devinfo->pm_notifier);
+	if (err)
+		dev_warn(&devinfo->pdev->dev,
+			 "failed to register PM notifier: %d\n", err);
+	else
+		devinfo->pm_notifier_registered = true;
+}
+
+static void brcmf_pcie_unregister_pm_notifier(struct brcmf_pciedev_info *devinfo)
+{
+	brcmf_pcie_complete_setup(devinfo);
+	if (devinfo->pm_notifier_registered) {
+		unregister_pm_notifier(&devinfo->pm_notifier);
+		devinfo->pm_notifier_registered = false;
+	}
+}
+#else
+static inline void brcmf_pcie_register_pm_notifier(struct brcmf_pciedev_info *devinfo)
+{
+}
+
+static inline void brcmf_pcie_unregister_pm_notifier(struct brcmf_pciedev_info *devinfo)
+{
+	brcmf_pcie_complete_setup(devinfo);
+}
+#endif
+
 static int
 brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -3347,10 +3515,15 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return ret;
 
 	devinfo->pdev = pdev;
+	devinfo->laguna_rpm = (pdev->device == BRCM_PCIE_4390_DEVICE_ID &&
+			       of_machine_is_compatible("google,lga"));
 	devinfo->restricted_dma =
 		of_property_read_bool(pdev->dev.of_node, "brcm,requires-restricted-dma");
 	spin_lock_init(&devinfo->tcm_lock);
+	spin_lock_init(&devinfo->setup_lock);
 	mutex_init(&devinfo->rx_lock);
+	init_completion(&devinfo->setup_done);
+	complete_all(&devinfo->setup_done);
 	INIT_DELAYED_WORK(&devinfo->poll_work, brcmf_pcie_poll_worker);
 	pcie_bus_dev = NULL;
 	devinfo->ci = brcmf_chip_attach(devinfo, pdev->device,
@@ -3413,6 +3586,7 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	bus->proto_type = BRCMF_PROTO_MSGBUF;
 	bus->chip = devinfo->coreid;
 	bus->wowl_supported = pci_pme_capable(pdev, PCI_D3hot);
+	bus->laguna_pm = devinfo->laguna_rpm;
 	bus->fwvid = drvdata[id->driver_data].vendor;
 	devinfo->fwseed = drvdata[id->driver_data].fw_seed;
 	dev_set_drvdata(&pdev->dev, bus);
@@ -3447,14 +3621,34 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto fail_brcmf;
 	}
 
+	if (devinfo->laguna_rpm) {
+		devinfo->rpm_boot_held = true;
+		/* Clear any stale runtime_error left by an earlier bind before autosuspend. */
+		(void)pm_runtime_set_active(&pdev->dev);
+		/* Avoid pci_pme_list_scan() polling 0xffff config space when RC gates off. */
+		pdev->pme_poll = false;
+		/* Keep runtime-suspended D3cold endpoints asleep across s2idle/suspend. */
+		dev_pm_set_driver_flags(&pdev->dev,
+					DPM_FLAG_SMART_SUSPEND |
+					DPM_FLAG_MAY_SKIP_RESUME);
+		pm_runtime_set_autosuspend_delay(&pdev->dev, 200);
+		pm_runtime_use_autosuspend(&pdev->dev);
+
+		brcmf_pcie_register_pm_notifier(devinfo);
+	}
+	brcmf_pcie_arm_setup(devinfo);
 	ret = brcmf_fw_get_firmwares(bus->dev, fwreq, brcmf_pcie_setup);
 	if (ret < 0) {
+		brcmf_pcie_unregister_pm_notifier(devinfo);
 		kfree(fwreq);
+		if (devinfo->laguna_rpm)
+			pm_runtime_dont_use_autosuspend(&pdev->dev);
 		goto fail_brcmf;
 	}
 	return 0;
 
 fail_brcmf:
+	brcmf_pcie_unregister_pm_notifier(devinfo);
 	brcmf_free(&devinfo->pdev->dev);
 fail_bus:
 	kfree(bus->msgbuf);
@@ -3485,10 +3679,19 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 		return;
 
 	devinfo = bus->bus_priv.pcie->devinfo;
+	/* Undo brcmf_pcie_setup()'s allow/put before pci_device_remove() puts. */
+	if (devinfo->laguna_rpm) {
+		if (!devinfo->rpm_boot_held) {
+			pm_runtime_forbid(&pdev->dev);
+			pm_runtime_get_noresume(&pdev->dev);
+		} else {
+			devinfo->rpm_boot_held = false;
+		}
+	}
 	brcmf_pcie_bus_console_read(devinfo, false);
 	brcmf_pcie_fwcon_timer(devinfo, false);
 
-	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+	WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_DOWN);
 	cancel_delayed_work_sync(&devinfo->poll_work);
 	if (devinfo->ci)
 		brcmf_pcie_intr_disable(devinfo);
@@ -3497,6 +3700,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 		synchronize_irq(pdev->irq);
 
 	brcmf_bus_cancel_reset_work(bus);
+	brcmf_pcie_unregister_pm_notifier(devinfo);
 
 	brcmf_detach(&pdev->dev);
 	brcmf_free(&pdev->dev);
@@ -3519,6 +3723,13 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 		brcmf_chip_detach(devinfo->ci);
 	if (devinfo->settings)
 		brcmf_release_module_param(devinfo->settings);
+
+	if (devinfo->rpm_reset_held) {
+		devinfo->rpm_reset_held = false;
+		pm_runtime_put_noidle(&pdev->dev);
+	}
+	if (devinfo->laguna_rpm)
+		pm_runtime_dont_use_autosuspend(&pdev->dev);
 
 	kfree(devinfo);
 	dev_set_drvdata(&pdev->dev, NULL);
@@ -3598,7 +3809,9 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	dev_dbg(dev, "D3 ACK by %s after %lld us\n", devinfo->d3_ack_via,
 		ktime_us_delta(ktime_get(), start));
 
-	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+	if (devinfo->laguna_rpm)
+		WRITE_ONCE(devinfo->d3_suspended, true);
+	WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_DOWN);
 	/*
 	 * The interrupt thread that published the ACK may still be running
 	 * and, having seen STATE_UP, unmask the interrupt or kick the poll.
@@ -3613,26 +3826,73 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
 			       brcmf_pcie_read_reg32(devinfo,
 						     devinfo->reginfo->mailboxint));
+	if (devinfo->laguna_rpm && devinfo->irq_allocated &&
+	    !devinfo->irq_disabled) {
+		disable_irq(devinfo->pdev->irq);
+		devinfo->irq_disabled = true;
+	}
 
 	return 0;
 }
 
 
+static void brcmf_pcie_request_reset_with_rpm(struct device *dev,
+					      struct brcmf_bus *bus,
+					      struct brcmf_pciedev_info *devinfo,
+					      bool put_noidle)
+{
+	unsigned long flags;
+
+	WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_DOWN);
+	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
+	if (!devinfo->rpm_reset_held) {
+		devinfo->rpm_reset_held = true;
+		pm_runtime_get_noresume(dev);
+		/*
+		 * Outside suspend, arm setup_done before queueing on
+		 * system_freezable_wq so PM_SUSPEND_PREPARE waits for the reload
+		 * before dpm_prepare(). Inside suspend, the queue is frozen
+		 * until thaw; track reset_deferred so PM_POST_SUSPEND arms it.
+		 */
+		spin_lock_irqsave(&devinfo->setup_lock, flags);
+		if (!devinfo->pm_suspending)
+			reinit_completion(&devinfo->setup_done);
+		else
+			devinfo->reset_deferred = true;
+		spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+		if (!brcmf_bus_request_reset(bus)) {
+			brcmf_pcie_complete_setup(devinfo);
+			devinfo->rpm_reset_held = false;
+			if (put_noidle) {
+				pm_runtime_put_noidle(dev);
+			} else {
+				pm_runtime_mark_last_busy(dev);
+				pm_runtime_put_autosuspend(dev);
+			}
+		}
+	}
+}
+
 static int brcmf_pcie_pm_leave_D3(struct device *dev)
 {
 	struct brcmf_pciedev_info *devinfo;
 	struct brcmf_bus *bus;
-	struct pci_dev *pdev;
-	int err;
+	u32 intmask;
 
 	brcmf_dbg(PCIE, "Enter\n");
 
 	bus = dev_get_drvdata(dev);
 	devinfo = bus->bus_priv.pcie->devinfo;
+	if (devinfo->laguna_rpm) {
+		if (!READ_ONCE(devinfo->d3_suspended))
+			return 0;
+		WRITE_ONCE(devinfo->d3_suspended, false);
+	}
 	brcmf_dbg(PCIE, "Enter, dev=%p, bus=%p\n", dev, bus);
 
 	/* Check if device is still up and running, if so we are ready */
-	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask) != 0) {
+	intmask = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->intmask);
+	if (intmask != 0 && (!devinfo->laguna_rpm || intmask != U32_MAX)) {
 		brcmf_dbg(PCIE, "Try to wakeup device....\n");
 		/*
 		 * With mailbox data as control messages there is no D0 inform:
@@ -3643,10 +3903,15 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 			goto cleanup;
 		brcmf_dbg(PCIE, "Hot resume, continue....\n");
 		dev_dbg(dev, "hot resume\n");
-		devinfo->state = BRCMFMAC_PCIE_STATE_UP;
+		WRITE_ONCE(devinfo->state, BRCMFMAC_PCIE_STATE_UP);
 		devinfo->d3_ack_pending = false;
 		brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
 		brcmf_bus_change_state(bus, BRCMF_BUS_UP);
+		if (devinfo->laguna_rpm && devinfo->irq_allocated &&
+		    devinfo->irq_disabled) {
+			devinfo->irq_disabled = false;
+			enable_irq(devinfo->pdev->irq);
+		}
 		brcmf_pcie_intr_enable(devinfo);
 		brcmf_pcie_hostready(devinfo);
 		brcmf_pcie_fwcon_timer(devinfo, true);
@@ -3661,25 +3926,130 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 	}
 
 cleanup:
-	brcmf_chip_detach(devinfo->ci);
-	devinfo->ci = NULL;
-	pdev = devinfo->pdev;
-	brcmf_pcie_remove(pdev);
+	if (!devinfo->laguna_rpm) {
+		struct pci_dev *pdev = devinfo->pdev;
+		int err;
 
-	dev_dbg(dev, "device lost its state in sleep, probing again\n");
-	err = brcmf_pcie_probe(pdev, NULL);
-	if (err)
-		__brcmf_err(NULL, __func__, "probe after resume failed, err=%d\n", err);
+		brcmf_chip_detach(devinfo->ci);
+		devinfo->ci = NULL;
+		brcmf_pcie_remove(pdev);
 
-	return err;
+		dev_dbg(dev, "device lost its state in sleep, probing again\n");
+		err = brcmf_pcie_probe(pdev, NULL);
+		if (err)
+			__brcmf_err(NULL, __func__,
+				    "probe after resume failed, err=%d\n", err);
+		return err;
+	}
+
+	/*
+	 * Device lost power in D3cold; pin runtime PM and defer reset/firmware
+	 * reload outside dpm_resume / rtnl_lock / pm_runtime_resume contexts.
+	 */
+	dev_dbg(dev, "device lost state in D3; scheduling bus reset\n");
+	brcmf_pcie_request_reset_with_rpm(dev, bus, devinfo, false);
+
+	return 0;
 }
 
+static int __maybe_unused brcmf_pcie_suspend(struct device *dev)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(dev);
+	struct brcmf_pciedev_info *devinfo;
+
+	if (!bus)
+		return 0;
+
+	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo->laguna_rpm)
+		return brcmf_pcie_pm_enter_D3(dev);
+	if (pm_runtime_suspended(dev))
+		return 0;
+	if (!completion_done(&devinfo->setup_done))
+		return -EBUSY;
+	if (bus->state != BRCMF_BUS_UP ||
+	    devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+		return 0;
+
+	device_set_wakeup_enable(dev, devinfo->wowl_enabled);
+
+	return brcmf_pcie_pm_enter_D3(dev);
+}
+
+static int __maybe_unused brcmf_pcie_resume(struct device *dev)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(dev);
+	struct brcmf_pciedev_info *devinfo;
+	unsigned long flags;
+
+	if (!bus)
+		return 0;
+
+	devinfo = bus->bus_priv.pcie->devinfo;
+	if (!devinfo->laguna_rpm)
+		return brcmf_pcie_pm_leave_D3(dev);
+
+	spin_lock_irqsave(&devinfo->setup_lock, flags);
+	devinfo->pm_suspending = false;
+	spin_unlock_irqrestore(&devinfo->setup_lock, flags);
+
+	if (pm_runtime_suspended(dev) || !devinfo->d3_suspended)
+		return 0;
+
+	return brcmf_pcie_pm_leave_D3(dev);
+}
+
+static int brcmf_pcie_runtime_suspend(struct device *dev)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(dev);
+	struct brcmf_pciedev_info *devinfo;
+	int err;
+
+	if (!bus || !bus->laguna_pm)
+		return 0;
+
+	devinfo = bus->bus_priv.pcie->devinfo;
+	if (bus->state != BRCMF_BUS_UP ||
+	    devinfo->state != BRCMFMAC_PCIE_STATE_UP)
+		return 0;
+
+	/* Allow RC/pwrctrl to drop to D3cold when interfaces are idle/down. */
+	device_set_wakeup_enable(dev, false);
+
+	err = brcmf_pcie_pm_enter_D3(dev);
+	if (err) {
+		/*
+		 * Never propagate a fatal errno like -EIO from runtime_suspend:
+		 * the PM core latches runtime_error and wedges the device in
+		 * status=error across later s2idle cycles. Trigger bus recovery
+		 * and return -EBUSY instead.
+		 */
+		dev_warn(dev, "runtime D3 inform failed (%d); scheduling bus reset\n",
+			 err);
+		brcmf_pcie_request_reset_with_rpm(dev, bus, devinfo, true);
+		return -EBUSY;
+	}
+
+	return 0;
+}
+
+static int brcmf_pcie_runtime_resume(struct device *dev)
+{
+	struct brcmf_bus *bus = dev_get_drvdata(dev);
+
+	if (!bus || !bus->laguna_pm)
+		return 0;
+
+	return brcmf_pcie_pm_leave_D3(dev);
+}
 
 static const struct dev_pm_ops brcmf_pciedrvr_pm = {
-	.suspend = brcmf_pcie_pm_enter_D3,
-	.resume = brcmf_pcie_pm_leave_D3,
-	.freeze = brcmf_pcie_pm_enter_D3,
-	.restore = brcmf_pcie_pm_leave_D3,
+	.suspend = pm_sleep_ptr(brcmf_pcie_suspend),
+	.resume = pm_sleep_ptr(brcmf_pcie_resume),
+	.freeze = pm_sleep_ptr(brcmf_pcie_suspend),
+	.restore = pm_sleep_ptr(brcmf_pcie_resume),
+	RUNTIME_PM_OPS(brcmf_pcie_runtime_suspend, brcmf_pcie_runtime_resume,
+		       NULL)
 };
 
 
@@ -3732,6 +4102,7 @@ static const struct pci_device_id brcmf_pcie_devid_table[] = {
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4387_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4389_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4383_DEVICE_ID, WCC_SEED),
+	BRCMF_PCIE_DEVICE(BRCM_PCIE_4390_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4398_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(BRCM_PCIE_43752_DEVICE_ID, WCC_SEED),
 	BRCMF_PCIE_DEVICE(CY_PCIE_54591_DEVICE_ID, CYW),

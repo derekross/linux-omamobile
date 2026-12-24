@@ -215,6 +215,14 @@
 		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
 		wakeup-source;
 
+		/* Main-PMIC GPIOs; nothing on this board uses them. */
+		gpio {
+			compatible = "samsung,s2mpg12-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "disabled";
+		};
+
 		regulators {
 			/* Stock's 1.8 V, which ABL leaves programmed */
 			ldo25m: ldo25m {

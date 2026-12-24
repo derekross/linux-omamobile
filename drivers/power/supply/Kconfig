@@ -669,6 +669,18 @@ config CHARGER_MAX77705
 	help
 	  Say Y to enable support for the Maxim MAX77705 battery charger.
 
+config CHARGER_P9412
+	tristate "IDT/Renesas P9412 wireless power receiver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say M or Y here to enable the IDT/Renesas P9412 Qi wireless power
+	  receiver, as used on the Pixel 7 Pro. This receive-only driver brings
+	  the receiver up and exposes a "wireless" power supply that tells the
+	  charger feeding from it (MAX77759 WCIN) how much current to draw.
+
+	  This driver can also be built as a module, called p9412_charger.
+
 config CHARGER_MAX77759
 	tristate "Maxim MAX77759 battery charger driver"
 	depends on MFD_MAX77759 && REGULATOR

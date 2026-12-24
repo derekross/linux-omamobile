@@ -251,6 +251,18 @@
 		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
 		wakeup-source;
 		status = "disabled";
+
+		/*
+		 * Main-PMIC GPIOs. On cheetah GPIO0 is WLC_RX_SW_EN, the switch
+		 * of the wireless charger's direct-charge path, and GPIO2/3 are
+		 * wireless transmit enables. Nothing here switches a pin; the
+		 * wireless-charging overlay's receiver holds GPIO0 low.
+		 */
+		pmic_1_gpio: gpio {
+			compatible = "samsung,s2mpg12-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
 	};
 
 	/*
@@ -675,7 +687,7 @@
 		>;
 	};
 
-	pmic@66 {
+	max77759_pmic: pmic@66 {
 		compatible = "maxim,max77759";
 		reg = <0x66>;
 		interrupts-extended = <&gpa9 4 IRQ_TYPE_LEVEL_LOW>;
@@ -800,6 +812,40 @@
 			led-max-microamp = <50000>;
 		};
 	};
+
+	/*
+	 * IDT P9412 Qi receiver, receive-only. Its rectified output reaches
+	 * the MAX77759's WCIN input directly. The enable QI_EN_L is gpp0-0
+	 * (active low) and the open-drain interrupt QI_INT_R is gpa9-5, which
+	 * needs the pull-up of wc_irq: off a pad the receiver is unpowered.
+	 * WLC_RX_SW_EN (main-PMIC GPIO0) switches the wireless direct-charge
+	 * path, which is held open: closed with a pad present it back-fed the
+	 * receiver from the battery side. Disabled: the wireless-charging
+	 * bring-up overlay enables it and links the charger to it
+	 * (power-supplies on pmic@66), which only works with the main PMIC
+	 * (pmic-1) enabled.
+	 */
+	wireless_charger: wireless-charger@3c {
+		compatible = "idt,p9412";
+		reg = <0x3c>;
+		interrupts-extended = <&gpa9 5 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&wc_irq &wc_en>;
+		pinctrl-names = "default";
+		enable-gpios = <&gpp0 0 GPIO_ACTIVE_LOW>;
+		dc-switch-gpios = <&pmic_1_gpio 0 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+};
+
+&pinctrl_peric0 {
+	/* QI_EN_L keeps its level in power-down, as on stock */
+	wc_en: wc-en-pins {
+		samsung,pins = "gpp0-0";
+		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
+	};
 };
 
 &pinctrl_far_alive {
@@ -825,6 +871,13 @@
 		samsung,pins = "gpa9-2";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
+		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+	};
+
+	wc_irq: wc-irq-pins {
+		samsung,pins = "gpa9-5";
+		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
+		samsung,pin-pud = <GS101_PIN_PULL_UP>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 	};
 

@@ -13,6 +13,7 @@
 
 extern void first_save_s51xx_status(struct pci_dev *pdev);
 extern int s51xx_pcie_init(struct modem_ctl *mc);
+#if IS_REACHABLE(CONFIG_PCIE_GS201_CP)
 extern int exynos_pcie_register_event(struct exynos_pcie_register_event *reg);
 extern int exynos_pcie_deregister_event(struct exynos_pcie_register_event *reg);
 
@@ -25,6 +26,20 @@ extern void exynos_pcie_rc_set_cpl_timeout_state(int ch_num, bool recovery);
 extern bool exynos_pcie_rc_get_sudden_linkdown_state(int ch_num);
 extern void exynos_pcie_rc_set_sudden_linkdown_state(int ch_num, bool recovery);
 extern void exynos_pcie_rc_force_linkdown_work(int ch_num);
+#else
+static inline int exynos_pcie_register_event(struct exynos_pcie_register_event *reg) { return -ENODEV; }
+static inline int exynos_pcie_deregister_event(struct exynos_pcie_register_event *reg) { return -ENODEV; }
+static inline void exynos_pcie_rc_register_dump(int ch_num) {}
+static inline void exynos_pcie_rc_dump_all_status(int ch_num) {}
+static inline void exynos_pcie_rc_print_msi_register(int ch_num) {}
+static inline int exynos_pcie_rc_set_outbound_atu(int ch_num, u32 target_addr,
+						 u32 offset, u32 size) { return -EOPNOTSUPP; }
+static inline bool exynos_pcie_rc_get_cpl_timeout_state(int ch_num) { return false; }
+static inline void exynos_pcie_rc_set_cpl_timeout_state(int ch_num, bool recovery) {}
+static inline bool exynos_pcie_rc_get_sudden_linkdown_state(int ch_num) { return false; }
+static inline void exynos_pcie_rc_set_sudden_linkdown_state(int ch_num, bool recovery) {}
+static inline void exynos_pcie_rc_force_linkdown_work(int ch_num) {}
+#endif
 
 struct s51xx_pcie {
 	unsigned int busdev_num;
@@ -47,6 +62,7 @@ struct s51xx_pcie {
 
 //extern struct s51xx_pcie s5100pcie;
 
+#if IS_REACHABLE(CONFIG_PCIE_GS201_CP)
 extern int exynos_pcie_rc_chk_link_status(int ch_num);
 extern int exynos_pcie_rc_doorbell(int ch_num, void __iomem *addr, u32 val, u32 *readback);
 extern int exynos_pcie_rc_l1ss_ctrl(int enable, int id, int ch_num);
@@ -55,12 +71,24 @@ extern int exynos_pcie_poweron(int ch_num, int spd, int width);
 extern int exynos_pcie_poweroff(int ch_num);
 extern void exynos_pcie_set_perst_gpio(int ch_num, bool on);
 extern void exynos_pcie_set_ready_cto_recovery(int ch_num);
-/* not used: extern int exynos_pcie_gpio_onoff(int ch_num, int val); */
-/* not used(comment out): extern void exynos_pcie_msi_init_ext(int ch_num); */
 extern int register_separated_msi_vector(int ch_num,
 					 irq_handler_t handler, void *context,
 					 int *irq_num);
 extern int exynos_pcie_set_msi_ctrl_addr(int num, u64 msi_ctrl_addr);
+#else
+static inline int exynos_pcie_rc_chk_link_status(int ch_num) { return 0; }
+static inline int exynos_pcie_rc_doorbell(int ch_num, void __iomem *addr,
+					  u32 val, u32 *readback) { return -ENODEV; }
+static inline int exynos_pcie_rc_l1ss_ctrl(int enable, int id, int ch_num) { return -ENODEV; }
+static inline int exynos_pcie_poweron(int ch_num, int spd, int width) { return -ENODEV; }
+static inline int exynos_pcie_poweroff(int ch_num) { return -ENODEV; }
+static inline void exynos_pcie_set_perst_gpio(int ch_num, bool on) {}
+static inline void exynos_pcie_set_ready_cto_recovery(int ch_num) {}
+static inline int register_separated_msi_vector(int ch_num,
+						  irq_handler_t handler,
+						  void *context, int *irq_num) { return -ENODEV; }
+static inline int exynos_pcie_set_msi_ctrl_addr(int num, u64 msi_ctrl_addr) { return -ENODEV; }
+#endif
 
 #define AUTOSUSPEND_TIMEOUT	200
 

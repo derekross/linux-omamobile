@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/google/google,s5910-spmi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google S5910 SPMI Modem Clock Buffer
+
+maintainers:
+  - Ryan Saari <ryan@smokyproduct.co>
+
+properties:
+  compatible:
+    const: google,s5910-spmi
+
+  reg:
+    items:
+      - items:
+          - minimum: 0
+            maximum: 0xf
+          - const: 0
+
+  google,seq:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Shutdown register write sequence encoded as (delay_ms, reg, val) triples.
+
+  google,on-seq:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Power-on register write sequence encoded as (delay_ms, reg, val) triples.
+
+required:
+  - compatible
+  - reg
+  - google,seq
+  - google,on-seq
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi-bitbang {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        s5910@5 {
+            compatible = "google,s5910-spmi";
+            reg = <5 SPMI_USID>;
+            google,seq = <0 0x215 0x0f 1000 0x20e 0x04>;
+            google,on-seq = <0 0x211 0x47 0 0x20e 0x00>;
+        };
+    };

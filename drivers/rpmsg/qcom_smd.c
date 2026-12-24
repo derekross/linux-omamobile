@@ -190,9 +190,11 @@ struct qcom_smd_endpoint {
  * @rx_fifo:		pointer to the incoming ring buffer
  * @fifo_size:		size of each ring buffer
  * @bounce_buffer:	bounce buffer for reading wrapped packets
+ * @bounce_size:	size of @bounce_buffer
  * @cb:			callback function registered for this channel
  * @recv_lock:		guard for rx info modifications and cb pointer
  * @pkt_size:		size of the currently handled packet
+ * @pkt_off:		bytes of a packet larger than the fifo read so far
  * @drvdata:		driver private data
  * @list:		lite entry for @channels in qcom_smd_edge
  */
@@ -218,10 +220,12 @@ struct qcom_smd_channel {
 	int fifo_size;
 
 	void *bounce_buffer;
+	size_t bounce_size;
 
 	spinlock_t recv_lock;
 
 	int pkt_size;
+	size_t pkt_off;
 
 	void *drvdata;
 
@@ -405,6 +409,7 @@ static void qcom_smd_channel_reset(struct qcom_smd_channel *channel)
 
 	channel->state = SMD_CHANNEL_CLOSED;
 	channel->pkt_size = 0;
+	channel->pkt_off = 0;
 }
 
 /*
@@ -537,6 +542,29 @@ static void qcom_smd_channel_advance(struct qcom_smd_channel *channel,
 }
 
 /*
+ * Make the bounce buffer hold at least @size bytes. It starts at up to 4 KiB,
+ * but packets aren't limited to that: a modem's DIAG channel sends larger
+ * ones. Called from the interrupt handler, hence GFP_ATOMIC.
+ */
+static int qcom_smd_channel_grow_bounce(struct qcom_smd_channel *channel,
+					size_t size)
+{
+	void *buf;
+
+	if (size <= channel->bounce_size)
+		return 0;
+
+	buf = krealloc(channel->bounce_buffer, size, GFP_ATOMIC);
+	if (!buf)
+		return -ENOMEM;
+
+	channel->bounce_buffer = buf;
+	channel->bounce_size = size;
+
+	return 0;
+}
+
+/*
  * Read out a single packet from the rx fifo and deliver it to the device
  */
 static int qcom_smd_channel_recv_single(struct qcom_smd_channel *channel)
@@ -551,6 +579,10 @@ static int qcom_smd_channel_recv_single(struct qcom_smd_channel *channel)
 
 	/* Use bounce buffer if the data wraps */
 	if (tail + channel->pkt_size >= channel->fifo_size) {
+		ret = qcom_smd_channel_grow_bounce(channel, channel->pkt_size);
+		if (ret)
+			return ret;
+
 		ptr = channel->bounce_buffer;
 		len = qcom_smd_channel_peek(channel, ptr, channel->pkt_size);
 	} else {
@@ -571,11 +603,41 @@ static int qcom_smd_channel_recv_single(struct qcom_smd_channel *channel)
 }
 
 /*
+ * Read part of a packet that can't fit in the rx fifo at once, freeing fifo
+ * space as it goes, and deliver it once it is complete. Returns the number of
+ * bytes consumed from the fifo.
+ */
+static size_t qcom_smd_channel_recv_partial(struct qcom_smd_channel *channel,
+					    int avail)
+{
+	struct rpmsg_endpoint *ept = &channel->qsept->ept;
+	size_t n;
+
+	n = min_t(size_t, avail, channel->pkt_size - channel->pkt_off);
+	if (!n || qcom_smd_channel_grow_bounce(channel, channel->pkt_size))
+		return 0;
+
+	qcom_smd_channel_peek(channel, channel->bounce_buffer + channel->pkt_off, n);
+	qcom_smd_channel_advance(channel, n);
+	channel->pkt_off += n;
+
+	if (channel->pkt_off == channel->pkt_size) {
+		ept->cb(ept->rpdev, channel->bounce_buffer, channel->pkt_size,
+			ept->priv, RPMSG_ADDR_ANY);
+		channel->pkt_size = 0;
+		channel->pkt_off = 0;
+	}
+
+	return n;
+}
+
+/*
  * Per channel interrupt handling
  */
 static bool qcom_smd_channel_intr(struct qcom_smd_channel *channel)
 {
 	bool need_state_scan = false;
+	bool freed_partial = false;
 	int remote_state;
 	__le32 pktlen;
 	int avail;
@@ -611,6 +673,12 @@ static bool qcom_smd_channel_intr(struct qcom_smd_channel *channel)
 			qcom_smd_channel_peek(channel, &pktlen, sizeof(pktlen));
 			qcom_smd_channel_advance(channel, SMD_PACKET_HEADER_LEN);
 			channel->pkt_size = le32_to_cpu(pktlen);
+		} else if (channel->pkt_size &&
+			   channel->pkt_size + SMD_PACKET_HEADER_LEN >= channel->fifo_size) {
+			/* Never fits in the fifo: take it in pieces */
+			if (!qcom_smd_channel_recv_partial(channel, avail))
+				break;
+			freed_partial = true;
 		} else if (channel->pkt_size && avail >= channel->pkt_size) {
 			ret = qcom_smd_channel_recv_single(channel);
 			if (ret)
@@ -623,8 +691,16 @@ static bool qcom_smd_channel_intr(struct qcom_smd_channel *channel)
 	/* Indicate that we have seen and updated tail */
 	SET_RX_CHANNEL_FLAG(channel, fTAIL, 1);
 
+	/*
+	 * A writer blocked on a full fifo, in the middle of a packet larger
+	 * than the fifo, waits for fTAIL in our tx half of the channel info and
+	 * for the interrupt, whatever it asked for in fBLOCKREADINTR.
+	 */
+	if (freed_partial)
+		SET_TX_CHANNEL_FLAG(channel, fTAIL, 1);
+
 	/* Signal the remote that we've consumed the data (if requested) */
-	if (!GET_RX_CHANNEL_FLAG(channel, fBLOCKREADINTR)) {
+	if (freed_partial || !GET_RX_CHANNEL_FLAG(channel, fBLOCKREADINTR)) {
 		/* Ensure ordering of channel info updates */
 		wmb();
 
@@ -826,6 +902,8 @@ static int qcom_smd_channel_open(struct qcom_smd_channel *channel,
 	channel->bounce_buffer = kmalloc(bb_size, GFP_KERNEL);
 	if (!channel->bounce_buffer)
 		return -ENOMEM;
+	channel->bounce_size = bb_size;
+	channel->pkt_off = 0;
 
 	qcom_smd_channel_set_callback(channel, cb);
 	qcom_smd_channel_set_state(channel, SMD_CHANNEL_OPENING);
@@ -867,6 +945,7 @@ static void qcom_smd_channel_close(struct qcom_smd_channel *channel)
 
 	kfree(channel->bounce_buffer);
 	channel->bounce_buffer = NULL;
+	channel->bounce_size = 0;
 
 	qcom_smd_channel_set_state(channel, SMD_CHANNEL_CLOSED);
 	qcom_smd_channel_reset(channel);

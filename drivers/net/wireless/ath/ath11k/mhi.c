@@ -431,7 +431,7 @@ void ath11k_mhi_unregister(struct ath11k_pci *ab_pci)
 	mhi_free_controller(mhi_ctrl);
 }
 
-int ath11k_mhi_start(struct ath11k_pci *ab_pci)
+int ath11k_mhi_start(struct ath11k_pci *ab_pci, bool is_resume)
 {
 	struct ath11k_base *ab = ab_pci->ab;
 	int ret;
@@ -444,7 +444,14 @@ int ath11k_mhi_start(struct ath11k_pci *ab_pci)
 		return ret;
 	}
 
-	ret = mhi_sync_power_up(ab_pci->mhi_ctrl);
+	/* The MHI devices kept by ath11k_mhi_stop() during suspend must also
+	 * survive a failed start, otherwise a second attempt can't bring QMI
+	 * back before resume has finished.
+	 */
+	if (is_resume)
+		ret = mhi_sync_power_up_keep_dev(ab_pci->mhi_ctrl);
+	else
+		ret = mhi_sync_power_up(ab_pci->mhi_ctrl);
 	if (ret) {
 		ath11k_warn(ab, "failed to power up mhi: %d", ret);
 		return ret;

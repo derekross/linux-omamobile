@@ -1611,6 +1611,10 @@ void mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
 	if (mhi_chan->offload_ch)
 		return;
 
+	/* The rings are gone if the last mhi_prepare_for_power_up() failed */
+	if (!mhi_cntrl->mhi_ctxt)
+		return;
+
 	read_lock_bh(&mhi_cntrl->pm_lock);
 	mhi_event = &mhi_cntrl->mhi_event[mhi_chan->er_index];
 	er_ctxt = &mhi_cntrl->mhi_ctxt->er_ctxt[mhi_chan->er_index];

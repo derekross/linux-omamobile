@@ -386,14 +386,24 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 		drvr->feat_flags &= ~BIT(BRCMF_FEAT_HOST_SFHLLC);
 
 	/*
-	 * The BCM4383's firmware (20.123.13 on the Pixel 9a) and the
-	 * BCM4398's (24.100 on the Pixel 8 Pro) advertise the supplicant
-	 * offload but refuse the key: brcmf_set_wsec() fails with "failed to
-	 * change PSK in firmware" and the join never gets past
+	 * The BCM4398's firmware (24.100 on the Pixel 8 Pro) takes the PMK
+	 * when it comes in the longer struct brcmf_wsec_pmk_ext_le, and it
+	 * must run the PSK handshake itself: it adds elements of its own to
+	 * the association request, and an AP that offers RSN overriding ends
+	 * a host's handshake with reason 2 after message 2/4. SAE and the AP
+	 * side stay with the host.
+	 */
+	if (drvr->bus_if->chip == BRCM_CC_4398_CHIP_ID)
+		drvr->feat_flags &= ~(BIT(BRCMF_FEAT_SAE) |
+				      BIT(BRCMF_FEAT_FWAUTH));
+
+	/*
+	 * The BCM4383's firmware (20.123.13 on the Pixel 9a) advertises the
+	 * supplicant offload but refuses the key: brcmf_set_wsec() fails with
+	 * "failed to change PSK in firmware" and the join never gets past
 	 * authentication. Leave the handshakes to the host.
 	 */
-	if (drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID ||
-	    drvr->bus_if->chip == BRCM_CC_4398_CHIP_ID)
+	if (drvr->bus_if->chip == BRCM_CC_4383_CHIP_ID)
 		drvr->feat_flags &= ~(BIT(BRCMF_FEAT_FWSUP) | BIT(BRCMF_FEAT_SAE) |
 				      BIT(BRCMF_FEAT_FWAUTH));
 

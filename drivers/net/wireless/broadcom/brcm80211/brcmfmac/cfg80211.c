@@ -1739,6 +1739,7 @@ static u16 brcmf_map_fw_linkdown_reason(const struct brcmf_event_msg *e)
 int brcmf_set_wsec(struct brcmf_if *ifp, const u8 *key, u16 key_len, u16 flags)
 {
 	struct brcmf_pub *drvr = ifp->drvr;
+	struct brcmf_wsec_pmk_ext_le ext = {};
 	struct brcmf_wsec_pmk_le pmk;
 	int err;
 
@@ -1756,8 +1757,17 @@ int brcmf_set_wsec(struct brcmf_if *ifp, const u8 *key, u16 key_len, u16 flags)
 	memcpy(pmk.key, key, key_len);
 
 	/* store key material in firmware */
-	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_WSEC_PMK,
-				     &pmk, sizeof(pmk));
+	if (drvr->bus_if->chip == BRCM_CC_4398_CHIP_ID) {
+		ext.key_len = pmk.key_len;
+		ext.flags = pmk.flags;
+		memcpy(ext.key, pmk.key, key_len);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_WSEC_PMK,
+					     &ext, sizeof(ext));
+		memzero_explicit(&ext, sizeof(ext));
+	} else {
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_WSEC_PMK,
+					     &pmk, sizeof(pmk));
+	}
 	if (err < 0)
 		bphy_err(drvr, "failed to change PSK in firmware (len=%u)\n",
 			 key_len);

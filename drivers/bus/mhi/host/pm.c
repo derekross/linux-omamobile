@@ -1434,7 +1434,8 @@ void mhi_power_down_keep_dev(struct mhi_controller *mhi_cntrl,
 }
 EXPORT_SYMBOL_GPL(mhi_power_down_keep_dev);
 
-int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
+static int __mhi_sync_power_up(struct mhi_controller *mhi_cntrl,
+			       bool destroy_device)
 {
 	int ret = mhi_async_power_up(mhi_cntrl);
 	u32 timeout_ms;
@@ -1452,11 +1453,22 @@ int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
 
 	ret = (MHI_IN_MISSION_MODE(mhi_cntrl->ee)) ? 0 : -ETIMEDOUT;
 	if (ret)
-		mhi_power_down(mhi_cntrl, false);
+		__mhi_power_down(mhi_cntrl, false, destroy_device);
 
 	return ret;
 }
+
+int mhi_sync_power_up(struct mhi_controller *mhi_cntrl)
+{
+	return __mhi_sync_power_up(mhi_cntrl, true);
+}
 EXPORT_SYMBOL(mhi_sync_power_up);
+
+int mhi_sync_power_up_keep_dev(struct mhi_controller *mhi_cntrl)
+{
+	return __mhi_sync_power_up(mhi_cntrl, false);
+}
+EXPORT_SYMBOL_GPL(mhi_sync_power_up_keep_dev);
 
 int mhi_force_rddm_mode(struct mhi_controller *mhi_cntrl)
 {

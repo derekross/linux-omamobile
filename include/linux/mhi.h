@@ -650,6 +650,16 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl);
 int mhi_sync_power_up(struct mhi_controller *mhi_cntrl);
 
 /**
+ * mhi_sync_power_up_keep_dev - Like mhi_sync_power_up(), but keep the
+ *                              'struct device' for the channels if the device
+ *                              fails to start. For use during resume, where
+ *                              new devices can't be probed, so that the caller
+ *                              can try again.
+ * @mhi_cntrl: MHI controller
+ */
+int mhi_sync_power_up_keep_dev(struct mhi_controller *mhi_cntrl);
+
+/**
  * mhi_power_down - Power down the MHI device and also destroy the
  *                  'struct device' for the channels associated with it.
  *                  See also mhi_power_down_keep_dev() which is a variant

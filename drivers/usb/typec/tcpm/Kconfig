@@ -52,6 +52,15 @@ config TYPEC_TCPCI_MAXIM
 	  MAXIM TCPCI based Type-C/PD chip driver. Works with
 	  with Type-C Port Controller Manager.
 
+config TYPEC_TCPCI_MAXIM_SPMI
+	tristate "Maxim MAX77779 SPMI Type-C controller"
+	depends on SPMI && OF
+	default ARCH_EXYNOS
+	select REGMAP_SPMI
+	help
+	  Support the MAX77779 Type-C controller on an SPMI bus in USB2 sink
+	  mode or serialized thermal CC isolation mode.
+
 endif # TYPEC_TCPCI
 
 config TYPEC_FUSB302

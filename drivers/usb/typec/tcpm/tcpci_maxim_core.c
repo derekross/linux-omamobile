@@ -5,6 +5,7 @@
  * MAXIM TCPCI based TCPC driver
  */
 
+#include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
@@ -222,6 +223,29 @@ static int get_vbus_regulator_handle(struct max_tcpci_chip *chip)
 	return 0;
 }
 
+/*
+ * Source VBUS through the board's external boost: enable the boost IC (bst-on
+ * gpio) first, then gate its output onto CC with EXT_BST_EN; reverse on stop.
+ * Used only when a "bst-on" gpio is wired (DT); otherwise a "vbus" regulator
+ * is used instead. The caller guarantees VBUS is at vSafe0V before sourcing.
+ */
+static int max_tcpci_ext_boost(struct max_tcpci_chip *chip, bool on)
+{
+	int ret;
+
+	if (on) {
+		gpiod_set_value_cansleep(chip->bst_on_gpio, 1);
+		ret = max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL, EXT_BST_EN);
+		if (ret < 0)
+			gpiod_set_value_cansleep(chip->bst_on_gpio, 0);
+	} else {
+		ret = max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL, 0);
+		gpiod_set_value_cansleep(chip->bst_on_gpio, 0);
+	}
+
+	return ret;
+}
+
 static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, bool source, bool sink)
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
@@ -230,6 +254,11 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 	if (source && sink) {
 		dev_err(chip->dev, "Both source and sink set\n");
 		return -EINVAL;
+	}
+
+	if (chip->bst_on_gpio) {
+		ret = max_tcpci_ext_boost(chip, source);
+		return ret < 0 ? ret : 1;
 	}
 
 	ret = get_vbus_regulator_handle(chip);
@@ -542,6 +571,12 @@ static int max_tcpci_probe(struct i2c_client *client)
 
 	chip->dev = &client->dev;
 	i2c_set_clientdata(client, chip);
+
+	/* Optional external-boost enable (boost IC) for VBUS sourcing. */
+	chip->bst_on_gpio = devm_gpiod_get_optional(chip->dev, "bst-on", GPIOD_OUT_LOW);
+	if (IS_ERR(chip->bst_on_gpio))
+		return dev_err_probe(chip->dev, PTR_ERR(chip->bst_on_gpio),
+				     "Failed to get bst-on gpio\n");
 
 	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power_status);
 	if (ret < 0)

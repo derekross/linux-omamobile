@@ -41,6 +41,14 @@
 #define ADCINSEL                                GENMASK(7, 5)
 #define ADCEN                                   BIT(0)
 
+/*
+ * External-boost VBUS source control. On boards that source VBUS through an
+ * external boost (DT "bst-on" gpio for the boost IC enable) rather than the
+ * charger's own reverse boost, EXT_BST_EN gates the boosted VBUS onto CC.
+ */
+#define TCPC_VENDOR_EXTBST_CTRL                 0x92
+#define EXT_BST_EN                              BIT(0)
+
 enum contamiant_state {
 	NOT_DETECTED,
 	DETECTED,
@@ -66,6 +74,7 @@ struct max_tcpci_chip {
 	enum contamiant_state contaminant_state;
 	bool veto_vconn_swap;
 	struct regulator *vbus_reg;
+	struct gpio_desc *bst_on_gpio;
 	const struct max_tcpci_variant *variant;
 };
 

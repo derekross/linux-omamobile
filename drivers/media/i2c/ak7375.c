@@ -6,6 +6,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -68,6 +69,13 @@ static const struct ak73xx_chipdef ak7375_cdef = {
 /* about 250 ms in all: a camera PMIC's first enable after probe is slow */
 #define AK7375_RESUME_TRIES	12
 #define AK7375_RESUME_RETRY_US	20000
+/*
+ * A position write can be NACKed while the VCM is still leaving standby (on
+ * the Pixel 9 Pro XL's lenses, the first one after every power-up): retry
+ * it a few times before counting it as failed.
+ */
+#define AK7375_POS_TRIES	4
+#define AK7375_POS_RETRY_US	2000
 
 static const char * const ak7375_supply_names[] = {
 	"vdd",
@@ -85,6 +93,13 @@ struct ak7375_device {
 	/* active or standby mode */
 	bool active;
 	bool ready;	/* the VCM answered and is in active mode */
+	/*
+	 * Powered only by the sensor that names it in lens-focus, while it
+	 * streams (omamobile,powered-with-sensor): its supplies feed the
+	 * whole camera module, and camera stacks keep the lens open all the
+	 * time. Positions set meanwhile are applied at the next power-up.
+	 */
+	bool with_sensor;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -119,11 +134,33 @@ static int ak7375_i2c_write(struct ak7375_device *ak7375,
 	return 0;
 }
 
+static int ak7375_write_pos(struct ak7375_device *ak7375, int val)
+{
+	const struct ak73xx_chipdef *cdef = ak7375->cdef;
+	unsigned int tries;
+	int ret;
+
+	for (tries = 0; tries < AK7375_POS_TRIES; tries++) {
+		if (tries)
+			usleep_range(AK7375_POS_RETRY_US,
+				     AK7375_POS_RETRY_US + 200);
+		ret = ak7375_i2c_write(ak7375, cdef->reg_position,
+				       val << cdef->shift_pos, 2);
+		if (ret != -ENXIO && ret != -EREMOTEIO)
+			break;
+	}
+
+	return ret;
+}
+
 static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
 	int ret;
+
+	if (dev_vcm->with_sensor && !dev_vcm->active)
+		return 0;
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE && dev_vcm->active &&
 	    !dev_vcm->ready) {
@@ -135,8 +172,7 @@ static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 	}
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
-					ctrl->val << cdef->shift_pos, 2);
+		return ak7375_write_pos(dev_vcm, ctrl->val);
 
 	return -EINVAL;
 }
@@ -147,11 +183,15 @@ static const struct v4l2_ctrl_ops ak7375_vcm_ctrl_ops = {
 
 static int ak7375_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
+	if (sd_to_ak7375_vcm(sd)->with_sensor)
+		return 0;
 	return pm_runtime_resume_and_get(sd->dev);
 }
 
 static int ak7375_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
+	if (sd_to_ak7375_vcm(sd)->with_sensor)
+		return 0;
 	pm_runtime_put(sd->dev);
 
 	return 0;
@@ -202,6 +242,9 @@ static int ak7375_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ak7375_dev->cdef = device_get_match_data(&client->dev);
+	ak7375_dev->with_sensor =
+		device_property_read_bool(&client->dev,
+					  "omamobile,powered-with-sensor");
 
 	for (i = 0; i < ARRAY_SIZE(ak7375_supply_names); i++)
 		ak7375_dev->supplies[i].supply = ak7375_supply_names[i];
@@ -312,8 +355,8 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ak7375_device *ak7375_dev = sd_to_ak7375_vcm(sd);
 	const struct ak73xx_chipdef *cdef = ak7375_dev->cdef;
-	unsigned int tries;
-	int ret, val;
+	unsigned int tries, failed = 0;
+	int ret, val, last = 0;
 
 	if (ak7375_dev->active)
 		return 0;
@@ -350,16 +393,26 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	if (tries)
 		dev_info(dev, "answered after %u retries\n", tries);
 
+	/*
+	 * The first position write right after leaving standby can be
+	 * refused (NAK): seen on comet's ultrawide actuator, which then
+	 * kept its reset position. Give it one control step's time.
+	 */
+	usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
+
 	for (val = ak7375_dev->focus->val % cdef->ctrl_steps;
 	     val <= ak7375_dev->focus->val;
 	     val += cdef->ctrl_steps) {
-		ret = ak7375_i2c_write(ak7375_dev, cdef->reg_position,
-				       val << cdef->shift_pos, 2);
-		if (ret)
-			dev_err_ratelimited(dev, "%s I2C failure: %d\n",
-						__func__, ret);
+		ret = ak7375_write_pos(ak7375_dev, val);
+		if (ret) {
+			failed++;
+			last = ret;
+		}
 		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
 	}
+	if (failed)
+		dev_err_ratelimited(dev, "%s: %u position writes failed (last %d)\n",
+				    __func__, failed, last);
 
 	ak7375_dev->active = true;
 

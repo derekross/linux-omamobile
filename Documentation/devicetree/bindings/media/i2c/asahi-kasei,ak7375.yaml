@@ -28,6 +28,15 @@ properties:
   vio-supply:
     description: I/O pull-up supply
 
+  omamobile,powered-with-sensor:
+    type: boolean
+    description:
+      The lens is powered only by the image sensor that names it in
+      lens-focus, while that sensor streams; opening the lens does not
+      power it. For a module whose lens supplies feed the whole module, so
+      a lens held open doesn't keep the module on. Positions set meanwhile
+      are applied at the next power-up.
+
 required:
   - compatible
   - reg

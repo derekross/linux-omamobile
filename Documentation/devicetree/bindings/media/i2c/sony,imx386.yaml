@@ -4,25 +4,120 @@
 $id: http://devicetree.org/schemas/media/i2c/sony,imx386.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Sony IMX386 and IMX712 image sensors
+title: Sony IMX386, IMX712, IMX787 and IMX858 image sensors
 
 maintainers:
   - Derek Ross <derekross@gmail.com>
 
 description:
   Sony IMX386 12 MP Bayer CMOS sensor with a MIPI CSI-2 D-PHY output,
-  controlled over I2C, and the IMX712 (the Pixel 9a's ultrawide and front
-  cameras), which has the same register map. Their initialisation and
-  readout modes are loaded from a data file named by firmware-name.
+  controlled over I2C, the IMX712 (the Pixel 9a's ultrawide and front
+  cameras), which has the same register map, and the IMX787 (the Pixel 9
+  Pro Fold's main camera), which uses a MIPI CSI-2 C-PHY output and the
+  same register map, and the IMX858 (the Pixel 9 Pro XL's ultrawide, front
+  and telephoto cameras), also on C-PHY. Their initialisation and readout
+  modes are loaded from a data file named by firmware-name.
+
+  The Pixel 9 Pro XL's front and telephoto modules have their own power-up
+  order, named by their own compatibles. The front module has two switched
+  supplies and releases the sensor before its clock starts; the telephoto
+  releases its AF/OIS controller before the clock starts and the sensor
+  after, with its pins in a streaming state while powered.
 
 allOf:
   - $ref: /schemas/media/video-interface-devices.yaml#
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: sony,imx787
+    then:
+      properties:
+        vaux2-supply: false
+        vana2-supply: false
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              enum:
+                - sony,imx787
+                - google,komodo-imx858-tele
+    then:
+      properties:
+        vaux-supply: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - sony,imx787
+              - sony,imx858
+              - google,komodo-imx858-front
+              - google,komodo-imx858-tele
+    then:
+      properties:
+        port:
+          patternProperties:
+            "^endpoint(@[0-9a-f]+)?$":
+              required:
+                - bus-type
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: google,komodo-imx858-front
+    then:
+      properties:
+        vdig-supply: false
+        vana-supply: false
+      required:
+        - vbb-supply
+        - vbuck-supply
+        - sw1-supply
+        - sw2-supply
+    else:
+      properties:
+        sw1-supply: false
+        sw2-supply: false
+      required:
+        - vdig-supply
+        - vana-supply
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: google,komodo-imx858-tele
+    then:
+      properties:
+        pinctrl-names:
+          items:
+            - const: default
+            - const: stream
+      required:
+        - vbb-supply
+        - vbuck-supply
+        - vaux-supply
+        - sw3-supply
+        - afois-reset-gpios
+        - pinctrl-0
+        - pinctrl-1
+        - pinctrl-names
+    else:
+      properties:
+        sw3-supply: false
+        afois-reset-gpios: false
 
 properties:
   compatible:
     enum:
       - sony,imx386
       - sony,imx712
+      - sony,imx787
+      - sony,imx858
+      - google,komodo-imx858-front
+      - google,komodo-imx858-tele
 
   reg:
     maxItems: 1
@@ -32,7 +127,9 @@ properties:
 
   reset-gpios:
     maxItems: 1
-    description: XCLR, active low.
+    description:
+      XCLR, active low. On the IMX787 the line may be shared with the
+      module's AF/OIS controller.
 
   vif-supply:
     description: Interface (1.8 V) supply.
@@ -42,6 +139,38 @@ properties:
 
   vana-supply:
     description: Analog supply.
+
+  vana2-supply:
+    description: Second analog supply (IMX787), on after vana-supply.
+
+  vaux-supply:
+    description:
+      The module's AF/OIS controller's analog supply (IMX787, and the
+      Pixel 9 Pro XL's IMX858 telephoto), which the
+      module's power-up order switches on before the sensor's own.
+
+  vaux2-supply:
+    description:
+      The module's AF/OIS actuator supply (IMX787), on after vaux-supply.
+
+  sw1-supply:
+    description: Front module load switch, on before the interface supply.
+
+  sw2-supply:
+    description: Front module load switch, on after the interface supply.
+
+  sw3-supply:
+    description: Telephoto module load switch, on after vaux-supply.
+
+  afois-reset-gpios:
+    maxItems: 1
+    description: Active-low reset of the telephoto's AF/OIS controller.
+
+  sony,horizontal-flip:
+    type: boolean
+    description:
+      Read each line out right to left. For a module whose optics mirror
+      the image horizontally, such as a folded telephoto lens.
 
   vbb-supply:
     description:
@@ -82,7 +211,12 @@ properties:
         unevaluatedProperties: false
 
         properties:
+          bus-type:
+            enum:
+              - 1 # MEDIA_BUS_TYPE_CSI2_CPHY (IMX787, IMX858)
+              - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
           data-lanes:
+            description: D-PHY data lanes, or C-PHY trios.
             minItems: 2
             maxItems: 4
           link-frequencies: true
@@ -97,8 +231,6 @@ required:
   - clocks
   - reset-gpios
   - vif-supply
-  - vdig-supply
-  - vana-supply
   - firmware-name
   - port
 
@@ -128,6 +260,38 @@ examples:
                     remote-endpoint = <&csis_in>;
                     data-lanes = <1 2 3 4>;
                     link-frequencies = /bits/ 64 <600000000>;
+                };
+            };
+        };
+    };
+
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/media/video-interfaces.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@1a {
+            compatible = "sony,imx787";
+            reg = <0x1a>;
+            clocks = <&mclk>;
+            reset-gpios = <&gpp10 2 GPIO_ACTIVE_LOW>;
+            vif-supply = <&vddio_cam>;
+            vaux-supply = <&afois_vana>;
+            vaux2-supply = <&afois_vm>;
+            vana-supply = <&main_avdd1>;
+            vana2-supply = <&main_avdd2>;
+            vdig-supply = <&main_dvdd>;
+            firmware-name = "omamobile/camera/imx787-main.bin";
+            orientation = <1>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&csis1_in>;
+                    bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+                    data-lanes = <1 2 3>;
+                    link-frequencies = /bits/ 64 <691200000>;
                 };
             };
         };

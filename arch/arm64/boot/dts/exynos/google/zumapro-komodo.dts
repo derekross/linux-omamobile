@@ -1,0 +1,1196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Google Pixel 9 Pro XL (komodo): first-light board file.
+ *
+ * Bootloader selector values, board ids and the battery's data from
+ * Google's GPL zumapro device tree for this board.
+ * Copyright 2023 Google LLC.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/google,zumapro-acpm.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/usb/pd.h>
+#include "../exynos-pinctrl.h"
+#include "zumapro.dtsi"
+#include "zumapro-reserved-memory.dtsi"
+
+/ {
+	model = "Google Pixel 9 Pro XL";
+	compatible = "google,zumapro-komodo", "google,zumapro";
+
+	/*
+	 * The 4942 mAh pack, as stock's zuma-komodo-battery.dtsi: 4.48 V (the
+	 * last google,chg-cv-limits step) from 10 to 46 C, no charging below
+	 * 0 C and from 48 C. The current cap is 0.5C, which stock's
+	 * google,chg-cc-limits allow wherever this lets the battery charge.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
+		charge-full-design-microamp-hours = <4942000>;
+		constant-charge-voltage-max-microvolt = <4480000>;
+		constant-charge-current-max-microamp = <2471000>;
+		alert-celsius = <10 46>;
+		operating-range-celsius = <0 48>;
+	};
+
+	chosen {
+		/*
+		 * ABL requires bootargs to exist and appends its own after
+		 * these. It also appends console=null, so a panic is silent:
+		 * panic=10 resets the phone by itself.
+		 * The firmware advertises PSCI SYSTEM_SUSPEND, but Linux has no
+		 * Tensor SoC sleep sequence for "deep": suspend to idle only.
+		 * The panel is DSI command mode and ABL leaves DECON0's trigger
+		 * masked: frames reach it only once gs-decon's stage 1 starts
+		 * the trigger. Stage 1 leaves the display to simpledrm.
+		 */
+		bootargs = "console=tty0 fbcon=font:TER16x32 gs_decon.stage=1 clk_ignore_unused pd_ignore_unused rdinit=/init panic=10 mem_sleep_default=s2idle";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* ABL's splash, still scanned out by DPP0 at handover. */
+		framebuffer0: framebuffer {
+			compatible = "simple-framebuffer";
+			memory-region = <&cont_splash_mem>;
+			width = <1344>;
+			height = <2992>;
+			stride = <(1344 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/*
+	 * ABL picks the base DTB by matching these children against the
+	 * SoC's product id, revision and package. This phone reports package
+	 * mode 0 (FOPLP); the IPOP entries are the Pixel 9a's.
+	 */
+	soc_compatible {
+		A0_FOPLP {
+			product_id = <0x9875>;
+			major = <0>;
+			minor = <0>;
+			pkg_mode = <0>;
+		};
+
+		A1_FOPLP {
+			product_id = <0x9875>;
+			major = <0>;
+			minor = <1>;
+			pkg_mode = <0>;
+		};
+
+		A0_IPOP {
+			product_id = <0x9875>;
+			major = <0>;
+			minor = <0>;
+			pkg_mode = <1>;
+		};
+
+		A1_IPOP {
+			product_id = <0x9875>;
+			major = <0>;
+			minor = <1>;
+			pkg_mode = <1>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa4 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa4 1 GPIO_ACTIVE_LOW>;
+		};
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa6 2 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/*
+	 * The GPU's levels: the same SoC's levels as the Pixel 9a's, through
+	 * the ACPM "gpu" clock, up to 723 MHz. Every row of this board's
+	 * battery current limiter (google-bcl in stock's device tree) caps
+	 * the GPU there, and no such limiter runs here to step down from the
+	 * levels above. gpu-thermal throttles them from 85 C.
+	 */
+	gpu_opp: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-150000000 {
+			opp-hz = /bits/ 64 <150000000>;
+		};
+
+		opp-302000000 {
+			opp-hz = /bits/ 64 <302000000>;
+		};
+
+		opp-337000000 {
+			opp-hz = /bits/ 64 <337000000>;
+		};
+
+		opp-376000000 {
+			opp-hz = /bits/ 64 <376000000>;
+		};
+
+		opp-419000000 {
+			opp-hz = /bits/ 64 <419000000>;
+		};
+
+		opp-467000000 {
+			opp-hz = /bits/ 64 <467000000>;
+		};
+
+		opp-521000000 {
+			opp-hz = /bits/ 64 <521000000>;
+		};
+
+		opp-580000000 {
+			opp-hz = /bits/ 64 <580000000>;
+		};
+
+		opp-649000000 {
+			opp-hz = /bits/ 64 <649000000>;
+		};
+
+		opp-723000000 {
+			opp-hz = /bits/ 64 <723000000>;
+		};
+	};
+
+	/* The cameras' 1.35 V (stock's PP1350_CAM), on the sub-PMIC's GPIO 2. */
+	cam_1v35: regulator-cam-1v35 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp1350-cam";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+		gpio = <&pmic_sub_gpio 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <2000>;
+	};
+
+	/* The main camera's digital supply: a switch on the main PMIC's GPIO 0. */
+	cam_main_vdig: regulator-cam-main-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-main-vdig";
+		gpio = <&pmic_main_gpio 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* The main camera's OIS motor supply: the main PMIC's GPIO 1. */
+	cam_main_ois_vm: regulator-cam-main-ois-vm {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-main-ois-vm";
+		gpio = <&pmic_main_gpio 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* UFS VCC, switched by gpp0-1 as on stock. */
+	ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpp0 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&{/reserved-memory} {
+	abl@f8800000 {
+		reg = <0x0 0xf8800000 0x02000000>;
+		no-map;
+	};
+
+	/* ABL's splash, 1344x2992 at 32 bits per pixel. */
+	cont_splash_mem: splash@fac00000 {
+		reg = <0x0 0xfac00000 (1344 * 2992 * 4)>;
+		no-map;
+	};
+
+	/* DECON's scanout buffers, below 4 GiB for its 32-bit DMA. */
+	display_pool: display-pool {
+		compatible = "shared-dma-pool";
+		reusable;
+		size = <0x04000000>;
+		alignment = <0x0 0x00200000>;
+		alloc-ranges = <0x0 0xc4000000 0x10000000>;
+	};
+};
+
+&acpm_ipc {
+	status = "okay";
+
+	pmic-1 {
+		compatible = "samsung,s2mpg14-pmic";
+		interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
+		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
+		wakeup-source;
+
+		/* GPIO 0: the main camera's digital supply; GPIO 1: its OIS motor supply */
+		pmic_main_gpio: gpio {
+			compatible = "samsung,s2mpg14-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		regulators {
+			touch_avdd: ldo4m {
+				regulator-name = "touch-avdd";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			eusb_vdd: ldo8m {
+				regulator-name = "eusb-vdd";
+			};
+
+			eusb_vdda12: ldo9m {
+				regulator-name = "eusb-vdda12";
+			};
+
+			touch_vdd: ldo25m {
+				regulator-name = "touch-vdd";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
+	};
+
+	pmic-2 {
+		compatible = "samsung,s2mpg15-pmic";
+
+		/*
+		 * GPIO 0 selects the camera PMIC, GPIO 1 enables the camera
+		 * buck-boost and GPIO 2 the cameras' 1.35 V (stock dtbo 34).
+		 */
+		pmic_sub_gpio: gpio {
+			compatible = "samsung,s2mpg15-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		regulators {
+			sensor_3v3: ldo5s {
+				regulator-name = "sensor-3v3";
+			};
+
+			sensor_1v8: ldo7s {
+				regulator-name = "sensor-1v8";
+			};
+
+			/* the camera sensors' shared 1.8 V */
+			cam_1v8: ldo12s {
+				regulator-name = "cam-1v8";
+			};
+		};
+	};
+};
+
+/*
+ * The AoC's firmware is the board's own signed image; the board id
+ * (config "KM4") and revision are stock's for this board, and GNSS type 2
+ * is the modem's integrated receiver.
+ */
+&aoc {
+	memory-region = <&aoc_reserved>;
+	firmware-name = "aoc-komodo.bin";
+	google,board-id = <0x40802>;
+	google,board-rev = <0x10000>;
+	google,gnss-type = <2>;
+	sensor-1v8-supply = <&sensor_1v8>;
+	sensor-3v3-supply = <&sensor_3v3>;
+	status = "okay";
+};
+
+&aoc_mbox_a32 {
+	status = "okay";
+};
+
+&aoc_mbox_f1 {
+	status = "okay";
+};
+
+&aoc_mbox_p6 {
+	status = "okay";
+};
+
+&ap2apm_mailbox {
+	status = "okay";
+};
+
+&apm_sram {
+	status = "okay";
+};
+
+&cmu_apm {
+	status = "okay";
+};
+
+&cmu_g3d {
+	status = "okay";
+};
+
+&cmu_hsi0 {
+	status = "okay";
+};
+
+&cmu_hsi1 {
+	status = "okay";
+};
+
+&cmu_hsi2 {
+	status = "okay";
+};
+
+&cmu_misc {
+	status = "okay";
+};
+
+&cmu_peric0 {
+	status = "okay";
+};
+
+&cmu_peric1 {
+	status = "okay";
+};
+
+&cmu_top {
+	status = "okay";
+};
+
+/*
+ * DECON0 as ABL left it: gs-decon stage 1 (see chosen) starts the trigger
+ * so the panel follows the boot framebuffer. There is no panel driver for
+ * this board's KM4 panel yet, so no DSI link is described.
+ */
+&decon0 {
+	memory-region = <&display_pool>, <&cont_splash_mem>;
+	memory-region-names = "pool", "boot-framebuffer";
+	status = "okay";
+};
+
+/* The keys' banks raise their own interrupts. */
+&gpa4 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&gpa6 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 32 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* The USB-C port controller's interrupt (gpa8-3). */
+&gpa8 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>,
+		     <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&gpn0 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <GIC_SPI 0 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/*
+ * The GPU's core clock is ACPM's paired "gpu" clock, which sets the shader
+ * (G3D) and L2 (G3DL2) domains together; coregroup and stacks stay on
+ * CMU_G3D's gates.
+ */
+&gpu {
+	clocks = <&acpm_ipc ZUMAPRO_CLK_ACPM_GPU>,
+		 <&cmu_g3d CLK_GOUT_G3D_COREGROUP>,
+		 <&cmu_g3d CLK_GOUT_G3D_STACKS>;
+	operating-points-v2 = <&gpu_opp>;
+	status = "okay";
+};
+
+&gsa {
+	status = "okay";
+};
+
+/*
+ * The torch: a TI LM3644 flash driver (stock's flash-lm3644, HWEN on
+ * gpp24-1), both LED outputs on one white LED, at the Pixel 9a's dim cap.
+ * The cameras' power chips share the bus.
+ */
+&hsi2c4 {
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hsi2c4_bus>;
+	status = "okay";
+
+	led-controller@63 {
+		compatible = "ti,lm3644";
+		reg = <0x63>;
+		enable-gpios = <&gpp24 1 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&torch_enable>;
+
+		led {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-sources = <1 2>;
+			/* A dim flashlight, far below the part's and the LED's limits. */
+			led-max-microamp = <75000>;
+		};
+	};
+
+	/*
+	 * The camera PMIC (stock dtbo 34 fragment 13): an SLG51002 behind the
+	 * camera buck-boost. Stock's "gpio1..4" outputs are its load switches.
+	 */
+	cam_pmic: pmic@75 {
+		compatible = "dlg,slg51002";
+		reg = <0x75>;
+		dlg,cs-gpios = <&pmic_sub_gpio 0 GPIO_ACTIVE_HIGH>;
+		vin1-2-supply = <&cam_bb>;
+		vin3-supply = <&cam_bb>;
+		vin4-supply = <&cam_bb>;
+		vin5-supply = <&cam_bb>;
+		vin6-supply = <&cam_1v35>;
+		vin7-supply = <&cam_1v35>;
+
+		regulators {
+			cam_ldo1: ldo1 {
+				regulator-name = "cam-ldo1";
+				regulator-min-microvolt = <2250000>;
+				regulator-max-microvolt = <2250000>;
+			};
+
+			cam_ldo2: ldo2 {
+				regulator-name = "cam-ldo2";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo3: ldo3 {
+				regulator-name = "cam-ldo3";
+				regulator-min-microvolt = <2850000>;
+				regulator-max-microvolt = <2850000>;
+			};
+
+			cam_ldo4: ldo4 {
+				regulator-name = "cam-ldo4";
+				regulator-min-microvolt = <2950000>;
+				regulator-max-microvolt = <2950000>;
+			};
+
+			cam_ldo5: ldo5 {
+				regulator-name = "cam-ldo5";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			cam_ldo6: ldo6 {
+				regulator-name = "cam-ldo6";
+				regulator-min-microvolt = <1150000>;
+				regulator-max-microvolt = <1150000>;
+			};
+
+			cam_ldo7: ldo7 {
+				regulator-name = "cam-ldo7";
+				regulator-min-microvolt = <1150000>;
+				regulator-max-microvolt = <1150000>;
+			};
+
+			cam_sw1: sw1 {
+				regulator-name = "cam-sw1";
+			};
+
+			cam_sw2: sw2 {
+				regulator-name = "cam-sw2";
+			};
+
+			cam_sw3: sw3 {
+				regulator-name = "cam-sw3";
+			};
+		};
+	};
+
+	/* The camera buck-boost (stock's PP3200_CAM_BB), an RT6160. */
+	cam_bb: regulator@77 {
+		compatible = "richtek,rt6160";
+		reg = <0x77>;
+		enable-gpios = <&pmic_sub_gpio 1 GPIO_ACTIVE_HIGH>;
+		regulator-name = "pp3200-cam-bb";
+		regulator-min-microvolt = <3200000>;
+		regulator-max-microvolt = <3200000>;
+		regulator-enable-ramp-delay = <2000>;
+	};
+};
+
+/*
+ * The MAX77779's bus: its USB-C port controller, a sink with no link to the
+ * USB controller's role yet, its fuel gauge and its charger. The charger
+ * takes its input limit from the port controller's supply.
+ */
+&hsi2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&hsi2c6_bus>;
+	status = "okay";
+
+	usb_tcpc: tcpc@25 {
+		compatible = "maxim,max77779-tcpc";
+		reg = <0x25>;
+		interrupt-parent = <&gpa8>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_pd_irq>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "sink";
+			try-power-role = "sink";
+			self-powered;
+			op-sink-microwatt = <2600000>;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+				     PDO_FIXED(9000, 2200, 0)
+				     PDO_PPS_APDO(5000, 11000, 3000)>;
+		};
+	};
+
+	fuel-gauge@36 {
+		compatible = "maxim,max77779-fg";
+		reg = <0x36>;
+		shunt-resistor-micro-ohms = <2000>;
+		power-supplies = <&charger>;
+		/*
+		 * The ATL pack's model (battery ID 1 kOhm; stock
+		 * zuma-komodo-battery-data.dtsi max77779,atl-1k, model
+		 * version 12), loaded after a power-on reset of the gauge.
+		 */
+		maxim,fg-model = /bits/ 16 <
+			0x975e 0xaf47 0xb7cb 0xb898 0xb8fe 0xbb99 0xbc8d 0xbeae
+			0xc08e 0xc2df 0xc8d2 0xce54 0xd265 0xd697 0xdb99 0xde9b
+			0x0050 0x0170 0x0ec0 0x22b0 0x0c40 0x1260 0x1310 0x1200
+			0x0e60 0x07e0 0x06c0 0x06f0 0x06b0 0x07d0 0x05b0 0x05b0
+		>;
+		maxim,fg-params = /bits/ 16 <
+			0xc1b0 0x083b 0x660e 0x4207 0x0081 0x5f00 0x07de 0x07de
+			0x0c80 0x07de 0xa55a 0x3382 0x1700 0x0780 0x0501 0x0600
+			0x1670 0x0278 0x3870 0x0400 0xc8ff 0xcea4
+		>;
+	};
+
+	charger: charger@69 {
+		compatible = "maxim,max77779-charger";
+		reg = <0x69>;
+		monitored-battery = <&battery>;
+		power-supplies = <&usb_tcpc>;
+	};
+};
+
+/* The haptics: a CS40L26 on this phone's LRA, with stock's limits for it. */
+&hsi2c9 {
+	clock-frequency = <950000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hsi2c9_bus>;
+	status = "okay";
+
+	haptic-driver@43 {
+		compatible = "cirrus,cs40l26a";
+		reg = <0x43>;
+		interrupt-parent = <&gpa6>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph2 3 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&haptic_reset>;
+		cirrus,boost-peak-microamp = <2500000>;
+		cirrus,boost-ctl-microvolt = <11000000>;
+		cirrus,lra-f0-hz = <130>;
+		cirrus,lra-redc-micro-ohms = <13000000>;
+		cirrus,vpbr-threshold-microvolt = <3008000>;
+	};
+};
+
+&pinctrl_alive {
+	status = "okay";
+
+	usb_pd_irq: usb-pd-irq-pins {
+		samsung,pins = "gpa8-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+/* Holds gpn0, the touchscreen's interrupt bank. */
+&pinctrl_custom_alive {
+	status = "okay";
+};
+
+&pinctrl_hsi1 {
+	status = "okay";
+
+	haptic_reset: haptic-reset-pins {
+		samsung,pins = "gph2-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_hsi2 {
+	status = "okay";
+};
+
+&pinctrl_hsi2ufs {
+	status = "okay";
+};
+
+&pinctrl_peric0 {
+	status = "okay";
+
+	/* Camera master clocks (CIS_CLK0..3) and sensor buses, as stock and tegu */
+	cam_uw_mclk: cam-uw-mclk-pins {
+		samsung,pins = "gpp3-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_front_mclk: cam-front-mclk-pins {
+		samsung,pins = "gpp5-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	/*
+	 * The telephoto, as stock's module_power_seq@3: its bus pads stay
+	 * floating inputs and its MCLK pad a low output until the sensor
+	 * is powered, then switch to their functions ("stream").
+	 */
+	cam_tele_i2c_idle: cam-tele-i2c-idle-pins {
+		samsung,pins = "gpp2-0", "gpp2-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_tele_i2c_bus: cam-tele-i2c-bus-pins {
+		samsung,pins = "gpp2-0", "gpp2-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_tele_mclk_idle: cam-tele-mclk-idle-pins {
+		samsung,pins = "gpp7-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <2>;
+		samsung,pin-val = <0>;
+	};
+
+	cam_tele_mclk: cam-tele-mclk-pins {
+		samsung,pins = "gpp7-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_main_mclk: cam-main-mclk-pins {
+		samsung,pins = "gpp9-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <2>;
+	};
+
+	cam_hsi2c2_bus: hsi2c2-bus-pins {
+		samsung,pins = "gpp4-0", "gpp4-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_hsi2c3_bus: hsi2c3-bus-pins {
+		samsung,pins = "gpp6-0", "gpp6-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	cam_hsi2c5_bus: hsi2c5-bus-pins {
+		samsung,pins = "gpp10-0", "gpp10-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	hsi2c4_bus: hsi2c4-bus-pins {
+		samsung,pins = "gpp8-0", "gpp8-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+
+	hsi2c6_bus: hsi2c6-bus-pins {
+		samsung,pins = "gpp12-0", "gpp12-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <0>;
+	};
+
+	touch_reset_held: touch-reset-held-pins {
+		samsung,pins = "gpp1-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-val = <0>;
+	};
+};
+
+&pinctrl_peric1 {
+	status = "okay";
+
+	hsi2c9_bus: hsi2c9-bus-pins {
+		samsung,pins = "gpp19-4", "gpp19-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	torch_enable: torch-enable-pins {
+		samsung,pins = "gpp24-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&pmu_system_controller {
+	status = "okay";
+};
+
+&reboot_mode {
+	status = "okay";
+};
+
+/* The touchscreen on USI2's dedicated pads: native CS0, SPI mode 0. */
+&spi20 {
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "syna,s3908";
+		reg = <0>;
+		interrupt-parent = <&gpn0>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gpp1 1 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&touch_vdd>;
+		avdd-supply = <&touch_avdd>;
+		spi-max-frequency = <10000000>;
+	};
+};
+
+&sysreg_apm {
+	status = "okay";
+};
+
+&sysreg_hsi0 {
+	status = "okay";
+};
+
+&sysreg_peric0 {
+	status = "okay";
+};
+
+&sysreg_peric1 {
+	status = "okay";
+};
+
+&sysreg_ufs {
+	status = "okay";
+};
+
+&trusty {
+	status = "okay";
+};
+
+&ufs {
+	vcc-supply = <&ufs_vcc>;
+	status = "okay";
+};
+
+&ufs_phy {
+	status = "okay";
+};
+
+/*
+ * USB 2.0 peripheral. The core also holds the sub-control clock, which
+ * clocks its link registers: the PHY turns that clock off in suspend, and
+ * the core touches those registers before it initialises the PHY again.
+ */
+&usb {
+	clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB_LINK>,
+		 <&cmu_hsi0 CLK_MOUT_HSI0_USB20_REF>,
+		 <&cmu_hsi0 CLK_GOUT_HSI0_USB_SUSPEND>,
+		 <&cmu_hsi0 CLK_GOUT_HSI0_USB_SUBCTL>;
+	clock-names = "bus_early", "ref", "suspend", "subctl";
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	snps,dis-u2-freeclk-exists-quirk;
+	snps,usb2-gadget-lpm-disable;
+	status = "okay";
+};
+
+/* No eUSB2 repeater is described yet. */
+&usb_hsphy {
+	vdd-supply = <&eusb_vdd>;
+	vdda12-supply = <&eusb_vdda12>;
+	status = "okay";
+};
+
+&usbdrd_phy {
+	status = "okay";
+};
+
+/*
+ * Hold the touchscreen in reset before the USI's probe switches it to SPI;
+ * the touch driver releases it.
+ */
+&usi2_hsi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&touch_reset_held>;
+	status = "okay";
+};
+
+&usi4 {
+	status = "okay";
+};
+
+&usi6 {
+	status = "okay";
+};
+
+&usi9 {
+	status = "okay";
+};
+
+&watchdog_cl0 {
+	status = "okay";
+};
+
+&watchdog_cl1 {
+	status = "okay";
+};
+
+&usi2 {
+	status = "okay";
+};
+
+&hsi2c2 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c2_bus>;
+	status = "okay";
+
+	/*
+	 * The ultrawide, a Sony IMX858 (stock's sensor-taotie-uw), powered in
+	 * stock's order (module_power_seq@2): PP3200_CAM_BB, PP1350, LDO6,
+	 * LDO2, LDO12S, master clock. LDO4 (2.95 V) is the lens actuator's:
+	 * the lens node below takes it while the sensor streams. Master
+	 * clock: CIS_CLK0 from OSCCLK (24.576 MHz; stock asks for 24 MHz),
+	 * out on gpp3-0. Three C-PHY trios.
+	 */
+	/*
+	 * The ultrawide's focus VCM driver (stock's act-cornerfolk-taotie-uw,
+	 * the HAL's ak73_family): an AK7375-type at 0x0f, powered with the
+	 * module while the sensor streams.
+	 */
+	uw_vcm: lens@f {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0f>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&cam_1v8>;
+		omamobile,powered-with-sensor;
+	};
+
+	cam_uw: camera@1a {
+		compatible = "sony,imx858";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK0>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK0>,
+				  <&cmu_top CLK_DOUT_CIS_CLK0>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_uw_mclk>;
+		/* high runs the sensor; stock waits 6 ms after it */
+		reset-gpios = <&gpp4 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vif-supply = <&cam_1v8>;
+		vdig-supply = <&cam_ldo6>;
+		vana-supply = <&cam_ldo2>;
+		firmware-name = "omamobile/camera/imx858-uw.bin";
+		lens-focus = <&uw_vcm>;
+		rotation = <270>;	/* checked on the phone: 180 from the main camera */
+		orientation = <1>;	/* back */
+
+		port {
+			cam_uw_out: endpoint {
+				remote-endpoint = <&csis1_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+&usi3 {
+	status = "okay";
+};
+
+&hsi2c3 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c3_bus>;
+	status = "okay";
+
+	/* The front IMX858 uses the module's SW1 and SW2 load switches. */
+	cam_front: camera@1a {
+		compatible = "google,komodo-imx858-front";
+		reg = <0x1a>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK1>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK1>,
+				  <&cmu_top CLK_DOUT_CIS_CLK1>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_mclk>;
+		reset-gpios = <&gpp6 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		sw1-supply = <&cam_sw1>;
+		vif-supply = <&cam_1v8>;
+		sw2-supply = <&cam_sw2>;
+		firmware-name = "omamobile/camera/imx858-front.bin";
+		orientation = <0>;	/* front */
+		rotation = <270>;	/* checked on the phone: a selfie stands upright */
+
+		port {
+			cam_front_out: endpoint {
+				remote-endpoint = <&csis6_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+/*
+ * The 5x telephoto, an IMX858 (stock's sensor-taotie-tele) at 0x33 on
+ * HSI2C1. Its OIS/EEPROM (0x61) shares the module's supplies and is
+ * not described yet.
+ */
+&usi1 {
+	status = "okay";
+};
+
+&hsi2c1 {
+	clock-frequency = <950000>;
+	status = "okay";
+
+	cam_tele: camera@33 {
+		compatible = "google,komodo-imx858-tele";
+		reg = <0x33>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK2>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK2>,
+				  <&cmu_top CLK_DOUT_CIS_CLK2>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default", "stream";
+		pinctrl-0 = <&cam_tele_i2c_idle &cam_tele_mclk_idle>;
+		pinctrl-1 = <&cam_tele_i2c_bus &cam_tele_mclk>;
+		reset-gpios = <&gpp2 2 GPIO_ACTIVE_LOW>;
+		afois-reset-gpios = <&gpp24 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vdig-supply = <&cam_ldo7>;
+		vana-supply = <&cam_ldo3>;
+		vif-supply = <&cam_1v8>;
+		vaux-supply = <&cam_ldo5>;
+		sw3-supply = <&cam_sw3>;
+		firmware-name = "omamobile/camera/imx858-tele.bin";
+		orientation = <1>;	/* back */
+		rotation = <90>;	/* checked on the phone, with the flip */
+		/* it looks through a prism: undo the mirror */
+		sony,horizontal-flip;
+
+		port {
+			cam_tele_out: endpoint {
+				remote-endpoint = <&csis2_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2>;	/* two trios, unlike the other modules */
+				link-frequencies = /bits/ 64 <980992000>;
+			};
+		};
+	};
+};
+
+&usi5 {
+	status = "okay";
+};
+
+&hsi2c5 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_hsi2c5_bus>;
+	status = "okay";
+
+	/*
+	 * The main camera, a Samsung GNK (model 0x08ef, stock's sensor-boitata),
+	 * powered in stock's order (module_power_seq@1). Master clock:
+	 * CIS_CLK3 from OSCCLK, out on gpp9-0. Three C-PHY trios.
+	 */
+	/*
+	 * The main camera's focus VCM driver (stock's act-cornerfolk, the HAL's
+	 * ak73_family): an AK7375-type at 0x0c. It answers while the module is
+	 * powered; the sensor keeps it powered while it streams (lens-focus).
+	 */
+	main_vcm: lens@c {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x0c>;
+		vdd-supply = <&cam_ldo4>;
+		vio-supply = <&cam_1v8>;
+		/* its supplies are the module's: only while the sensor streams */
+		omamobile,powered-with-sensor;
+	};
+
+	cam_main: camera@3d {
+		compatible = "samsung,s5kgnk";
+		reg = <0x3d>;
+		clocks = <&cmu_top CLK_DOUT_CIS_CLK3>;
+		assigned-clocks = <&cmu_top CLK_MOUT_CIS_CLK3>,
+				  <&cmu_top CLK_DOUT_CIS_CLK3>;
+		assigned-clock-parents = <&oscclk>, <0>;
+		assigned-clock-rates = <0>, <24576000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_main_mclk>;
+		reset-gpios = <&gpp10 2 GPIO_ACTIVE_LOW>;
+		vbb-supply = <&cam_bb>;
+		vbuck-supply = <&cam_1v35>;
+		vana-supply = <&cam_ldo1>;
+		vdig-supply = <&cam_main_vdig>;
+		vio-supply = <&cam_1v8>;
+		vaux-supply = <&cam_ldo5>;
+		vaux2-supply = <&cam_ldo4>;
+		vois-supply = <&cam_main_ois_vm>;
+		firmware-name = "omamobile/camera/s5kgnk-main.bin";
+		lens-focus = <&main_vcm>;
+		orientation = <1>;	/* back */
+		rotation = <90>;	/* as the Pixel 7 Pro's main camera */
+
+		port {
+			cam_main_out: endpoint {
+				remote-endpoint = <&csis0_in>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <1359872000>;
+			};
+		};
+	};
+};
+
+/* The ultrawide's receiver: three C-PHY trios on DC-PHY slave 1. */
+&csis1 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis1_in: endpoint {
+			remote-endpoint = <&cam_uw_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The main camera's receiver: three C-PHY trios on DC-PHY slave 0. */
+&csis0 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis0_in: endpoint {
+			remote-endpoint = <&cam_main_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The front camera's receiver: three C-PHY trios on DC-PHY slave 6. */
+&csis6 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis6_in: endpoint {
+			remote-endpoint = <&cam_front_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2 3>;
+		};
+	};
+};
+
+/* The telephoto's receiver: two C-PHY trios on DC-PHY slave 2. */
+&csis2 {
+	google,lrte-packet-delimiters;
+	status = "okay";
+
+	port {
+		csis2_in: endpoint {
+			remote-endpoint = <&cam_tele_out>;
+			bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+			data-lanes = <1 2>;
+		};
+	};
+};
+
+/* The receive settings are a data file taken from the owner's own phone. */
+&csis_dcphy {
+	firmware-name = "omamobile/camera/zumapro-dcphy.bin";
+	status = "okay";
+};
+
+&sysreg_ispfe {
+	status = "okay";
+};

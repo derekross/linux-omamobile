@@ -382,6 +382,7 @@ int ath11k_mhi_register(struct ath11k_pci *ab_pci)
 	mhi_ctrl->sbl_size = SZ_512K;
 	mhi_ctrl->seg_len = SZ_512K;
 	mhi_ctrl->fbc_download = true;
+	mhi_ctrl->keep_images = true;
 	mhi_ctrl->runtime_get = ath11k_mhi_op_runtime_get;
 	mhi_ctrl->runtime_put = ath11k_mhi_op_runtime_put;
 	mhi_ctrl->status_cb = ath11k_mhi_op_status_cb;
@@ -457,13 +458,18 @@ void ath11k_mhi_stop(struct ath11k_pci *ab_pci, bool is_suspend)
 	/* During suspend we need to use mhi_power_down_keep_dev()
 	 * workaround, otherwise ath11k_core_resume() will timeout
 	 * during resume.
+	 *
+	 * Keep the firmware buffers as well. They are needed again before
+	 * anything else resumes, when the receive buffers may have left no
+	 * large enough piece of a restricted DMA pool.
 	 */
-	if (is_suspend)
+	if (is_suspend) {
 		mhi_power_down_keep_dev(ab_pci->mhi_ctrl, true);
-	else
+		mhi_unprepare_after_power_down_keep_images(ab_pci->mhi_ctrl);
+	} else {
 		mhi_power_down(ab_pci->mhi_ctrl, true);
-
-	mhi_unprepare_after_power_down(ab_pci->mhi_ctrl);
+		mhi_unprepare_after_power_down(ab_pci->mhi_ctrl);
+	}
 }
 
 int ath11k_mhi_suspend(struct ath11k_pci *ab_pci)

@@ -56,6 +56,7 @@ enum phy_media {
 enum phy_ufs_state {
 	PHY_UFS_HIBERN8_ENTER,
 	PHY_UFS_HIBERN8_EXIT,
+	PHY_UFS_PREPARE_LINK_RESET,
 };
 
 union phy_notify {

@@ -276,6 +276,10 @@ static int zuma_ufs_drv_init(struct exynos_ufs *ufs)
 
 static int zumapro_ufs_drv_init(struct exynos_ufs *ufs)
 {
+	/* Other Zumapro boards keep the existing resume sequence. */
+	if (of_machine_is_compatible("google,zumapro-komodo"))
+		ufs->hba->quirks |= UFSHCD_QUIRK_REINIT_PHY_ON_LINK_STARTUP;
+
 	/*
 	 * Idle clock gating with the link in Hibern8, as on gs101 and gs201:
 	 * it also drops the CPU latency request the core holds while the
@@ -1898,6 +1902,8 @@ static int exynos_ufs_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 {
 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
+	bool reinit = hba->quirks & UFSHCD_QUIRK_REINIT_PHY_ON_LINK_STARTUP;
+	int ret;
 
 	if (!ufshcd_is_link_active(hba)) {
 		/*
@@ -1909,8 +1915,23 @@ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		 * rpm_lvl 3 this runs on every runtime resume too); the
 		 * "sleep" state exists so the default is really written again.
 		 */
-		pinctrl_pm_select_default_state(hba->dev);
-		phy_power_on(ufs->phy);
+		ret = pinctrl_pm_select_default_state(hba->dev);
+		if (ret && reinit)
+			return ret;
+
+		if (reinit && pm_op == UFS_SYSTEM_PM && ufshcd_is_link_off(hba)) {
+			union phy_notify state = {
+				.ufs_state = PHY_UFS_PREPARE_LINK_RESET,
+			};
+
+			ret = phy_notify_state(ufs->phy, state);
+			if (ret)
+				return ret;
+		}
+
+		ret = phy_power_on(ufs->phy);
+		if (ret && reinit)
+			return ret;
 	}
 
 	exynos_ufs_config_smu(ufs);

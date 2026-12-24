@@ -1286,7 +1286,8 @@ EXPORT_SYMBOL(ath11k_core_suspend_late);
 
 int ath11k_core_resume_early(struct ath11k_base *ab)
 {
-	int ret;
+	unsigned long start;
+	int ret, i;
 
 	ret = ath11k_core_continue_suspend_resume(ab);
 	if (ret <= 0)
@@ -1296,9 +1297,24 @@ int ath11k_core_resume_early(struct ath11k_base *ab)
 		return 0;
 
 	reinit_completion(&ab->restart_completed);
-	ret = ath11k_hif_power_up(ab);
-	if (ret)
-		ath11k_warn(ab, "failed to power up hif during resume: %d\n", ret);
+
+	for (i = 1; ; i++) {
+		start = jiffies;
+		ret = ath11k_hif_power_up(ab, true);
+		if (!ret)
+			break;
+
+		ath11k_warn(ab, "failed to power up hif during resume, try %d of %d: %d\n",
+			    i, ATH11K_RESUME_POWER_UP_TRIES, ret);
+		/* The whole system waits here. A failure that used up the
+		 * power up timeout is not worth another one.
+		 */
+		if (i == ATH11K_RESUME_POWER_UP_TRIES ||
+		    time_after(jiffies, start + ATH11K_RESUME_RETRY_LIMIT_HZ))
+			break;
+
+		ath11k_hif_power_down(ab, true);
+	}
 
 	ab->resume_failed = !!ret;
 
@@ -2015,7 +2031,7 @@ static int ath11k_core_soc_create(struct ath11k_base *ab)
 		goto err_qmi_deinit;
 	}
 
-	ret = ath11k_hif_power_up(ab);
+	ret = ath11k_hif_power_up(ab, false);
 	if (ret) {
 		ath11k_err(ab, "failed to power up :%d\n", ret);
 		goto err_debugfs_reg;
@@ -2609,7 +2625,7 @@ static void ath11k_core_reset(struct work_struct *work)
 	ath11k_hif_ce_irq_disable(ab);
 
 	ath11k_hif_power_down(ab, false);
-	ath11k_hif_power_up(ab);
+	ath11k_hif_power_up(ab, false);
 
 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
 }

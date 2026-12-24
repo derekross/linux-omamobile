@@ -815,7 +815,7 @@ static void ath11k_pci_coredump_download(struct ath11k_base *ab)
 }
 #endif
 
-static int ath11k_pci_power_up(struct ath11k_base *ab)
+static int ath11k_pci_power_up(struct ath11k_base *ab, bool is_resume)
 {
 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
 	int ret;
@@ -831,7 +831,7 @@ static int ath11k_pci_power_up(struct ath11k_base *ab)
 
 	ath11k_pci_msi_enable(ab_pci);
 
-	ret = ath11k_mhi_start(ab_pci);
+	ret = ath11k_mhi_start(ab_pci, is_resume);
 	if (ret) {
 		ath11k_err(ab, "failed to start mhi: %d\n", ret);
 		return ret;

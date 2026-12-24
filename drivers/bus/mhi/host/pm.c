@@ -1381,7 +1381,14 @@ static void __mhi_power_down(struct mhi_controller *mhi_cntrl, bool graceful,
 	if (cur_state == MHI_PM_DISABLE) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		mutex_unlock(&mhi_cntrl->pm_mutex);
-		return; /* Already powered down */
+		/*
+		 * Already powered down, but possibly by a variant that kept the
+		 * channel devices.
+		 */
+		if (destroy_device)
+			device_for_each_child(&mhi_cntrl->mhi_dev->dev, NULL,
+					      mhi_destroy_device);
+		return;
 	}
 
 	/* If it's not a graceful shutdown, force MHI to linkdown state */

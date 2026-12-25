@@ -188,6 +188,11 @@ module_param(fbdev, bool, 0444);
 MODULE_PARM_DESC(fbdev,
 		 "Text console on the panel (replaces the boot splash with a console, default: off)");
 
+static bool idle_mask;
+module_param(idle_mask, bool, 0644);
+MODULE_PARM_DESC(idle_mask,
+		 "Mask DECON's hardware trigger between flips when vblank is off; direct writes to the scanned-out buffer without a DRM commit (such as fbdev=1) are not refreshed while masked (default: off)");
+
 /*
  * The S6E3HC4 at 1440x3120, 60 and 120 Hz, as in Google's panel driver.
  * The bootloader starts it at 60 Hz.
@@ -361,8 +366,13 @@ struct gs_decon {
 	unsigned int max_hz;
 	unsigned int hz;
 
+	/* protects DECON_TRIG_CON and the trigger state below (leaf lock) */
+	spinlock_t trig_lock;
 	/* screen off: DECON's trigger masked, panel asleep; shutting down */
 	bool trigger_masked;
+	bool idle_masked;
+	bool vblank_on;
+	u64 idle_masks;
 	bool panel_asleep;
 	bool going_down;
 
@@ -555,6 +565,39 @@ static bool gs_decon_flip_latched(struct gs_decon *dc, unsigned int poll_us)
 					  !(req & dc->soc->shadow_update_mask), 1, poll_us);
 }
 
+/*
+ * Update DECON_TRIG_CON from trigger_masked and idle_masked.
+ * The caller holds dc->trig_lock.
+ */
+static void gs_decon_trig_update_locked(struct gs_decon *dc)
+{
+	bool mask = dc->trigger_masked || dc->idle_masked;
+	u32 val = readl(dc->regs + DECON_TRIG_CON);
+
+	if (mask) {
+		val |= TRIG_CON_HW_TRIG_MASK_DECON;
+	} else {
+		val &= ~TRIG_CON_HW_TRIG_MASK_DECON;
+		if (dc->soc->start_hw_trigger)
+			val |= TRIG_CON_HW_TRIG_EN;
+	}
+	writel(val, dc->regs + DECON_TRIG_CON);
+}
+
+/* Unmask an idle-masked trigger so frames resume at the next TE pulse. */
+static void gs_decon_idle_wake(struct gs_decon *dc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&dc->trig_lock, flags);
+	if (dc->idle_masked) {
+		dc->idle_masked = false;
+		if (!dc->trigger_masked)
+			gs_decon_trig_update_locked(dc);
+	}
+	spin_unlock_irqrestore(&dc->trig_lock, flags);
+}
+
 static irqreturn_t gs_decon_fs_irq(int irq, void *data)
 {
 	struct gs_decon *dc = data;
@@ -604,6 +647,16 @@ static irqreturn_t gs_decon_fd_irq(int irq, void *data)
 	/* a latch the frame start interrupt missed: don't wait a frame more */
 	if (dc->kms && dc->flip_pending && gs_decon_flip_latched(dc, 0))
 		gs_decon_flip_done_locked(dc, true);
+	if (READ_ONCE(idle_mask) && dc->kms && !dc->flip_pending &&
+	    !READ_ONCE(dc->going_down)) {
+		spin_lock(&dc->trig_lock);
+		if (!dc->vblank_on && !dc->trigger_masked && !dc->idle_masked) {
+			dc->idle_masked = true;
+			dc->idle_masks++;
+			gs_decon_trig_update_locked(dc);
+		}
+		spin_unlock(&dc->trig_lock);
+	}
 	spin_unlock(&dc->lock);
 	wake_up(&dc->frame_wq);
 
@@ -667,6 +720,7 @@ static void gs_decon_set_scanout_locked(struct gs_decon *dc, dma_addr_t addr,
 	       dc->regs + DECON_SHD_REG_UP_REQ);
 	dc->scanout = addr;
 	dc->flip_pending = true;
+	gs_decon_idle_wake(dc);
 }
 
 /*
@@ -705,6 +759,7 @@ static void gs_decon_wait_frame_done(struct gs_decon *dc)
 {
 	unsigned int seq = READ_ONCE(dc->fd_seq);
 
+	gs_decon_idle_wake(dc);
 	if (!wait_event_timeout(dc->frame_wq, READ_ONCE(dc->fd_seq) != seq,
 				msecs_to_jiffies(GS_DECON_FRAME_DONE_TIMEOUT_MS)))
 		dev_warn_ratelimited(dc->dev, "no frame done in %u ms\n",
@@ -783,17 +838,14 @@ static void gs_decon_set_rate(struct gs_decon *dc, unsigned int hz)
  */
 static void gs_decon_set_trigger(struct gs_decon *dc, bool run)
 {
-	u32 val = readl(dc->regs + DECON_TRIG_CON);
+	unsigned long flags;
 
-	if (run) {
-		val &= ~TRIG_CON_HW_TRIG_MASK_DECON;
-		if (dc->soc->start_hw_trigger)
-			val |= TRIG_CON_HW_TRIG_EN;
-	} else {
-		val |= TRIG_CON_HW_TRIG_MASK_DECON;
-	}
-	writel(val, dc->regs + DECON_TRIG_CON);
+	spin_lock_irqsave(&dc->trig_lock, flags);
 	dc->trigger_masked = !run;
+	if (run)
+		dc->idle_masked = false;
+	gs_decon_trig_update_locked(dc);
+	spin_unlock_irqrestore(&dc->trig_lock, flags);
 }
 
 /* Tensor G4 leaves refresh masked; start it only after the IRQs are ready. */
@@ -816,15 +868,19 @@ static void gs_decon_start_boot_trigger(struct gs_decon *dc)
 static void gs_decon_restore_boot_trigger(struct gs_decon *dc)
 {
 	const u32 mask = TRIG_CON_HW_TRIG_MASK_DECON | TRIG_CON_HW_TRIG_EN;
+	unsigned long flags;
 	u32 val;
 
 	if (!dc->trigger_started)
 		return;
 
+	spin_lock_irqsave(&dc->trig_lock, flags);
 	val = readl(dc->regs + DECON_TRIG_CON);
 	val = (val & ~mask) | (dc->trig_con_boot & mask);
 	writel(val, dc->regs + DECON_TRIG_CON);
 	dc->trigger_masked = !!(val & TRIG_CON_HW_TRIG_MASK_DECON);
+	dc->idle_masked = false;
+	spin_unlock_irqrestore(&dc->trig_lock, flags);
 	dc->trigger_started = false;
 }
 
@@ -875,7 +931,7 @@ static void gs_decon_screen_on(struct gs_decon *dc)
 		}
 	}
 
-	if (dc->trigger_masked) {
+	if (READ_ONCE(dc->trigger_masked) || READ_ONCE(dc->idle_masked)) {
 		gs_decon_set_trigger(dc, true);
 		if (wake)
 			gs_decon_wait_frame_done(dc);
@@ -1099,12 +1155,30 @@ static void gs_decon_crtc_atomic_disable(struct drm_crtc *crtc,
 
 static int gs_decon_enable_vblank(struct drm_crtc *crtc)
 {
+	struct gs_decon *dc = drm_to_decon(crtc->dev);
+	unsigned long flags;
+
 	/* the frame start interrupt stays on while the driver is bound */
+	spin_lock_irqsave(&dc->trig_lock, flags);
+	dc->vblank_on = true;
+	if (dc->idle_masked) {
+		dc->idle_masked = false;
+		if (!dc->trigger_masked)
+			gs_decon_trig_update_locked(dc);
+	}
+	spin_unlock_irqrestore(&dc->trig_lock, flags);
+
 	return 0;
 }
 
 static void gs_decon_disable_vblank(struct drm_crtc *crtc)
 {
+	struct gs_decon *dc = drm_to_decon(crtc->dev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&dc->trig_lock, flags);
+	dc->vblank_on = false;
+	spin_unlock_irqrestore(&dc->trig_lock, flags);
 }
 
 static const struct drm_crtc_helper_funcs gs_decon_crtc_helper_funcs = {
@@ -1275,7 +1349,8 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr,
 			  char *buf)
 {
 	struct gs_decon *dc = dev_get_drvdata(dev);
-	u64 fs, fd, flips, timeouts, late, lat_sum, lat_n;
+	u64 fs, fd, flips, timeouts, late, lat_sum, lat_n, idle_masks;
+	bool trigger_masked, idle_masked;
 	u32 lat_max;
 	unsigned long flags;
 	s64 ms;
@@ -1291,6 +1366,11 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr,
 	lat_n = dc->flip_latency_n;
 	lat_max = dc->flip_latency_us_max;
 	ms = ktime_ms_delta(ktime_get(), dc->start);
+	spin_lock(&dc->trig_lock);
+	trigger_masked = dc->trigger_masked;
+	idle_masked = dc->idle_masked;
+	idle_masks = dc->idle_masks;
+	spin_unlock(&dc->trig_lock);
 	spin_unlock_irqrestore(&dc->lock, flags);
 	frames = readl(dc->regs + DECON_FRAME_COUNT) - dc->frame_count_start;
 
@@ -1298,11 +1378,13 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr,
 			  "elapsed_ms %lld\nframe_start %llu\nframe_done %llu\n"
 			  "frame_start_mhz %llu\nframe_count %u\nhw_te_cnt 0x%08x\n"
 			  "flips %llu\nflip_timeouts %llu\nrefresh_hz %u\n"
-			  "trigger_masked %d\npanel_asleep %d\n"
+			  "trigger_masked %d\nidle_masked %d\nidle_masks %llu\n"
+			  "panel_asleep %d\n"
 			  "flips_late %llu\nflip_latency_us_avg %llu\nflip_latency_us_max %u\n",
 			  ms, fs, fd, ms > 0 ? div64_u64(fs * 1000000, ms) : 0,
 			  frames, readl(dc->regs + DECON_HW_TE_CNT), flips,
-			  timeouts, READ_ONCE(dc->hz), READ_ONCE(dc->trigger_masked),
+			  timeouts, READ_ONCE(dc->hz), trigger_masked,
+			  idle_masked, idle_masks,
 			  READ_ONCE(dc->panel_asleep), late,
 			  lat_n ? div64_u64(lat_sum, lat_n) : 0, lat_max);
 }
@@ -1440,6 +1522,7 @@ static int gs_decon_probe(struct platform_device *pdev)
 	dc->hz = GS_DECON_BOOT_HZ;
 	dc->max_hz = GS_DECON_BOOT_HZ;
 	spin_lock_init(&dc->lock);
+	spin_lock_init(&dc->trig_lock);
 	init_waitqueue_head(&dc->frame_wq);
 	INIT_DELAYED_WORK(&dc->flip_timeout, gs_decon_flip_timeout);
 	platform_set_drvdata(pdev, dc);
@@ -1606,7 +1689,7 @@ static void gs_decon_remove(struct platform_device *pdev)
 	if (dc->kms) {
 		if (dc->soc->vt_switch_fbdev_only)
 			pm_vt_switch_unregister(&pdev->dev);
-		dc->going_down = true;
+		WRITE_ONCE(dc->going_down, true);
 		drm_dev_unplug(&dc->drm);
 		drm_atomic_helper_shutdown(&dc->drm);
 		/* no DRM buffer may still be scanned out once they are freed */
@@ -1625,7 +1708,7 @@ static void gs_decon_shutdown(struct platform_device *pdev)
 	struct gs_decon *dc = platform_get_drvdata(pdev);
 
 	if (dc->kms) {
-		dc->going_down = true;
+		WRITE_ONCE(dc->going_down, true);
 		drm_atomic_helper_shutdown(&dc->drm);
 		/* a kexec'd kernel expects the boot state: panel lit, frames running */
 		gs_decon_screen_on(dc);

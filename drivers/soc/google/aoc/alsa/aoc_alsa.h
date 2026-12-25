@@ -14,6 +14,7 @@
 
 #include <linux/device.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/interrupt.h>
 #include <linux/wait.h>
 #include <linux/usb.h>
@@ -37,6 +38,20 @@
 struct snd_usb_audio;
 
 #define AOC_SND_CARD "aoc-snd-card"
+
+/*
+ * The AoC path (the DAIs) and the components that serve the front ends' PCMs
+ * have no device tree nodes: aoc_alsa_dev_util creates their devices, the
+ * path's as a child of the AoC so that <&aoc PORT> names its DAIs, and the
+ * card names its links' platforms by these device names.
+ */
+#define AOC_PATH_DRV_NAME "google-aoc-path"
+#define AOC_PCM_DRV_NAME "google-aoc-snd-pcm"
+#define AOC_VOICE_DRV_NAME "google-aoc-snd-voice"
+#define AOC_COMPR_DRV_NAME "google-aoc-snd-compr"
+#define AOC_NOHOST_DRV_NAME "google-aoc-snd-nohost"
+#define AOC_VOIP_DRV_NAME "google-aoc-snd-voip"
+#define AOC_INCALL_DRV_NAME "google-aoc-snd-incall"
 #define ALSA_AOC_CMD "alsa-aoc"
 #define CMD_INPUT_CHANNEL "audio_input_control"
 #define CMD_OUTPUT_CHANNEL "audio_output_control"
@@ -251,6 +266,26 @@ enum PCM_OPTION_INDEX {
 	PCM_OPTION_INDEX_BITFIELD_1,  /* Custom bit fields */
 };
 
+/*
+ * What a board's AoC firmware does that the SoC's card compatible can't
+ * tell: the match data of a board's card compatible. A card without match
+ * data has none of these.
+ */
+struct aoc_snd_card_data {
+	/*
+	 * The firmware empties a playback entry point's ring when the stream
+	 * starts: what was written before the start is counted as read, never
+	 * played, and raises no period interrupt.
+	 */
+	bool start_drops_playback_ring;
+	/*
+	 * The firmware empties the deep-buffer playback entry point's ring at
+	 * the start, and this card keeps its own copy of what was written
+	 * before the start and writes it again (the Pixel 8 Pro).
+	 */
+	bool deep_buffer_drops_prefill;
+};
+
 struct aoc_chip {
 	struct snd_card *card;
 	struct snd_soc_jack jack; /* TODO: temporary use, need refactor  */
@@ -344,6 +379,10 @@ struct aoc_chip {
 #if !(IS_ENABLED(CONFIG_SOC_GS101) || IS_ENABLED(CONFIG_SOC_GS201))
 	struct CMD_AUDIO_OUTPUT_DECODER_CFG_SPEED decoder_cfg_speed;
 #endif
+	/* From the card's match data (struct aoc_snd_card_data), at probe */
+	bool start_drops_playback_ring;
+	/* From the card's match data (struct aoc_snd_card_data), at probe */
+	bool deep_buffer_drops_prefill;
 };
 
 struct aoc_alsa_stream {
@@ -392,12 +431,27 @@ struct aoc_alsa_stream {
 	int running;
 	int draining;
 	int wq_busy_count;
+	/*
+	 * Where the firmware empties a playback ring at the start: held by
+	 * the ring writes of the copy path and by the start's requeue
+	 */
+	struct mutex ring_lock;
 
 	struct work_struct free_aoc_service_work;
 	struct workqueue_struct *pcm_period_wq;
 	struct workqueue_struct *incall_period_wq;
 	struct workqueue_struct *voip_period_wq;
 	struct work_struct pcm_period_work;
+	/* zuma only: data written before the start, written again once the AoC has started */
+	void *prefill;
+	size_t prefill_len;
+	size_t prefill_cap;
+	/*
+	 * zuma playback only (taken when prefill is set): serialises the
+	 * refill in trigger against the write path, the two writers of the
+	 * down ring, and guards prefill_len and running between them
+	 */
+	struct mutex prefill_lock;
 };
 
 bool aoc_support_interrupt_idx(int idx);

@@ -182,6 +182,7 @@ struct gs201_csis {
 	void __iomem *wdma;
 	void __iomem *ebuf_regs;	/* optional, shared */
 	struct phy *phy;
+	int link_irq;			/* zuma/zumapro: on only while streaming */
 	struct clk *cam_clk;		/* optional: ACPM CAM DVFS domain */
 	struct clk *int_clk;		/* optional: ACPM INT (bus) DVFS domain */
 	unsigned long cam_rate_old;
@@ -877,6 +878,8 @@ static void gs201_csis_link_stop(struct gs201_csis *csis)
 {
 	link_write(csis, CSIS_INT_MSK0, 0);
 	link_write(csis, CSIS_INT_MSK1, 0);
+	if (csis->link_irq > 0)
+		disable_irq(csis->link_irq);
 	link_write(csis, CSIS_CMN_CTRL,
 		   link_read(csis, CSIS_CMN_CTRL) & ~CSIS_CMN_CTRL_CSI_EN);
 	if (csis->soc->phy_cmn_ctrl)
@@ -1506,6 +1509,8 @@ static int gs201_csis_enable_streams(struct v4l2_subdev *sd,
 		goto err_dvfs;
 
 	gs201_csis_link_start(csis, mf, f, lanes);
+	if (csis->link_irq > 0)
+		enable_irq(csis->link_irq);
 	if (csis->dma_on && wdma_after_link && !csis->core)
 		gs201_csis_wdma_start(csis);
 
@@ -2616,10 +2621,17 @@ no_wdma:
 		ret = irq;
 		goto err_mem;
 	}
-	ret = devm_request_irq(dev, irq, gs201_csis_link_irq, 0,
+	/*
+	 * zuma/zumapro: keep the link interrupt off until the link starts
+	 * streaming, whatever state the link was left in before probe.
+	 */
+	ret = devm_request_irq(dev, irq, gs201_csis_link_irq,
+			       csis->soc->wdma ? 0 : IRQF_NO_AUTOEN,
 			       dev_name(dev), csis);
 	if (ret)
 		goto err_mem;
+	if (!csis->soc->wdma)
+		csis->link_irq = irq;
 
 	if (csis->soc->wdma) {
 		irq = platform_get_irq_byname(pdev, "wdma");

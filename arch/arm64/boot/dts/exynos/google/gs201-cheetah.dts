@@ -582,6 +582,12 @@
 	maximum-speed = "super-speed-plus";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+	/*
+	 * As in Google's gs201-common.dtsi. With U1/U2 on, the link to a
+	 * laptop can get stuck in U1 with transfers queued on both sides.
+	 */
+	snps,dis-u1-entry-quirk;
+	snps,dis-u2-entry-quirk;
 	status = "okay";
 
 	port {

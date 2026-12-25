@@ -413,7 +413,7 @@ static int nb7vpq904m_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(nb7->enable_gpio),
 				     "unable to acquire enable gpio\n");
 
-	nb7->vcc_supply = devm_regulator_get_optional(dev, "vcc");
+	nb7->vcc_supply = devm_regulator_get(dev, "vcc");
 	if (IS_ERR(nb7->vcc_supply))
 		return PTR_ERR(nb7->vcc_supply);
 

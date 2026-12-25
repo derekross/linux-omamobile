@@ -47,7 +47,7 @@ properties:
   touchscreen-x-mm: true
   touchscreen-y-mm: true
 
-additionalProperties: false
+unevaluatedProperties: false
 
 required:
   - compatible

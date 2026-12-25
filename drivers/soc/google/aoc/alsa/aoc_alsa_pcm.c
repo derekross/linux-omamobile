@@ -348,6 +348,8 @@ static void snd_aoc_pcm_free(struct snd_pcm_runtime *runtime)
 	pr_debug("Freeing up alsa stream here ..\n");
 	pr_debug("%s:", __func__);
 
+	if (runtime->private_data)
+		kfree(((struct aoc_alsa_stream *)runtime->private_data)->prefill);
 	kfree(runtime->private_data);
 	runtime->private_data = NULL;
 }
@@ -408,6 +410,7 @@ static int snd_aoc_pcm_open(struct snd_soc_component *component,
 	}
 
 	/* Initialise alsa_stream */
+	mutex_init(&alsa_stream->prefill_lock);
 	alsa_stream->chip = chip;
 	alsa_stream->substream = substream;
 	alsa_stream->cstream = NULL;
@@ -415,6 +418,7 @@ static int snd_aoc_pcm_open(struct snd_soc_component *component,
 	alsa_stream->stream_type = aoc_pcm_device_to_stream_type(idx);
 	alsa_stream->wq_busy_count = 0;
 	atomic_set(&alsa_stream->cancel_work_active, 0);
+	mutex_init(&alsa_stream->ring_lock);
 
 	INIT_WORK(&alsa_stream->free_aoc_service_work, free_aoc_service_work_handler);
 	INIT_WORK(&alsa_stream->pcm_period_work, aoc_pcm_period_work_handler);
@@ -668,6 +672,19 @@ static int snd_aoc_pcm_prepare(struct snd_soc_component *component,
 	alsa_stream->n_overflow = 0;
 	alsa_stream->prev_buffer_cnt = 0;
 
+	/* zuma only: keep the pre-start data to write it again after the AoC has started */
+	kfree(alsa_stream->prefill);
+	alsa_stream->prefill = NULL;
+	alsa_stream->prefill_len = 0;
+	alsa_stream->prefill_cap = 0;
+	if (alsa_stream->chip->deep_buffer_drops_prefill &&
+	    substream->stream == SNDRV_PCM_STREAM_PLAYBACK && !alsa_stream->cstream &&
+	    runtime->access != SNDRV_PCM_ACCESS_MMAP_INTERLEAVED) {
+		alsa_stream->prefill = kmalloc(alsa_stream->buffer_size, GFP_KERNEL);
+		if (alsa_stream->prefill)
+			alsa_stream->prefill_cap = alsa_stream->buffer_size;
+	}
+
 	pr_debug("pcm prepare: hw_ptr_base = %lu\n", alsa_stream->hw_ptr_base);
 
 	pr_debug("buffer_size=%d, period_size=%d pos=%d frame_bits=%d\n", alsa_stream->buffer_size,
@@ -689,6 +706,74 @@ out:
 	return err;
 }
 
+/* Bytes written to a playback ring and not read yet */
+static size_t aoc_pcm_ring_queued(struct aoc_alsa_stream *alsa_stream)
+{
+	aoc_service *service = alsa_stream->dev->service;
+
+	return (u32)(aoc_ring_bytes_written(service, AOC_DOWN) -
+		     aoc_ring_bytes_read(service, AOC_DOWN));
+}
+
+/*
+ * Some AoC firmware (16099865, the Pixel 10a's) empties an entry point's
+ * ring when its source turns on: what was written before the start is
+ * counted as read and never played. ALSA still counts those frames as
+ * queued, the AoC has nothing to play and so raises no period interrupt,
+ * and the position never moves: a client that fills the buffer before it
+ * starts loses that audio and blocks in its next write, and one that
+ * starts the stream itself waits for a period that never comes.
+ *
+ * Where the board's card says its firmware does this (the
+ * start_drops_playback_ring of its match data), queue again what the start
+ * dropped and count the position from there. A start that left those bytes
+ * unread, or only partly read, is left alone. The copy relies on the
+ * firmware moving only its read pointer: the bytes it skipped are still in the
+ * ring, behind the write pointer, and are read back from there. Copy mode
+ * only: an mmap client's ring is marked written as a whole at every period.
+ *
+ * ALSA calls the copy callback with the stream lock dropped, so a write
+ * from another thread can run during the start. The caller holds
+ * ring_lock from reading what was queued until this returns, and the copy
+ * path takes it around each ring write.
+ */
+static void aoc_pcm_requeue_dropped(struct aoc_alsa_stream *alsa_stream, size_t queued)
+{
+	struct snd_pcm_substream *substream = alsa_stream->substream;
+	struct aoc_service_dev *dev = alsa_stream->dev;
+	struct snd_pcm_runtime *runtime;
+	ssize_t ret;
+
+	lockdep_assert_held(&alsa_stream->ring_lock);
+
+	if (!queued || !substream || alsa_stream->cstream ||
+	    substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
+	    alsa_stream->stream_type == MMAPED)
+		return;
+
+	/* Still queued, or partly read: the firmware plays it */
+	if (aoc_pcm_ring_queued(alsa_stream))
+		return;
+
+	alsa_stream->hw_ptr_base = aoc_ring_bytes_read(dev->service, AOC_DOWN);
+	alsa_stream->prev_consumed = alsa_stream->hw_ptr_base;
+
+	runtime = substream->runtime;
+	if (!runtime->dma_area || queued > runtime->dma_bytes) {
+		pr_warn("%s: the start dropped %zu bytes, more than can be queued again\n",
+			dev_name(&dev->dev), queued);
+		return;
+	}
+
+	ret = aoc_service_copy_written(dev, runtime->dma_area, queued);
+	if (ret == queued)
+		ret = aoc_service_write(dev, runtime->dma_area, queued, NONBLOCKING);
+	if (ret != queued)
+		pr_warn("%s: the start dropped %zu bytes and queueing them again failed: %zd\n",
+			dev_name(&dev->dev), queued, ret);
+	aoc_pcm_ring_log(alsa_stream, "requeued");
+}
+
 /* Trigger callback */
 static int snd_aoc_pcm_trigger(struct snd_soc_component *component,
 			       struct snd_pcm_substream *substream, int cmd)
@@ -696,23 +781,76 @@ static int snd_aoc_pcm_trigger(struct snd_soc_component *component,
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct aoc_alsa_stream *alsa_stream = runtime->private_data;
 	int err = 0;
+	bool prefill_locked;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
+		/* zuma playback: no write between the start and the refill below */
+		prefill_locked = alsa_stream->prefill;
+		if (prefill_locked)
+			mutex_lock(&alsa_stream->prefill_lock);
 		pr_debug("aoc_AUDIO_TRIGGER_START running=%d\n", alsa_stream->running);
 		if (!alsa_stream->running) {
+			bool requeue = substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+				       alsa_stream->chip->start_drops_playback_ring;
+			size_t queued = 0;
+
+			/* No ring write from another thread until the requeue is done */
+			if (requeue) {
+				mutex_lock(&alsa_stream->ring_lock);
+				queued = aoc_pcm_ring_queued(alsa_stream);
+			}
+
 			/* start timer first to avoid underrun/overrun */
 			aoc_timer_start(alsa_stream);
 
 			err = aoc_audio_start(alsa_stream);
 			aoc_pcm_ring_log(alsa_stream, "started");
+			if (err == 0 && alsa_stream->prefill && alsa_stream->prefill_len &&
+			    alsa_stream->dev) {
+				/*
+				 * The AoC deep-buffer entrypoint throws away what was written
+				 * before the start (read index := write index). Count from the
+				 * new read index and write the pre-start data again.
+				 */
+				unsigned long rp =
+					aoc_ring_bytes_read(alsa_stream->dev->service, AOC_DOWN);
+				ssize_t wr;
+
+				alsa_stream->hw_ptr_base = rp;
+				alsa_stream->prev_consumed = rp;
+				alsa_stream->pos = 0;
+				alsa_stream->prev_pos = 0;
+				alsa_stream->pos_delta = 0;
+				alsa_stream->n_overflow = 0;
+				alsa_stream->prev_buffer_cnt = 0;
+				wr = aoc_service_write(alsa_stream->dev, alsa_stream->prefill,
+						       alsa_stream->prefill_len, NONBLOCKING);
+				/*
+				 * The pointer follows the AoC read index, so a short
+				 * refill does not stall the stream, but what was not
+				 * written is not played.
+				 */
+				if (wr < 0 || (size_t)wr != alsa_stream->prefill_len)
+					pr_err("ERR: refill wrote %zd of %zu bytes\n", wr,
+					       alsa_stream->prefill_len);
+				aoc_pcm_ring_log(alsa_stream, "refilled");
+				alsa_stream->prefill_len = 0;
+			}
 			if (err == 0) {
+				if (requeue)
+					aoc_pcm_requeue_dropped(alsa_stream, queued);
 				alsa_stream->running = 1;
 				alsa_stream->draining = 1;
 			} else {
 				pr_err("ERR:%d fail to START stream\n", err);
 			}
+
+			if (requeue)
+				mutex_unlock(&alsa_stream->ring_lock);
 		}
+		if (prefill_locked)
+			mutex_unlock(&alsa_stream->prefill_lock);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 		pr_debug("aoc_AUDIO_TRIGGER_STOP running=%d draining=%d\n", alsa_stream->running,
@@ -746,9 +884,21 @@ static int snd_aoc_pcm_playback_copy_user(struct snd_pcm_substream *substream, i
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct aoc_alsa_stream *alsa_stream = runtime->private_data;
+	bool locked = alsa_stream->chip->start_drops_playback_ring;
+	bool prefill_locked = alsa_stream->prefill;
 	int err = 0;
 
+	/* zuma playback: the prefill copy and the ring write, against the refill */
+	if (prefill_locked)
+		mutex_lock(&alsa_stream->prefill_lock);
+	/* Called without the stream lock: keep the start's requeue out */
+	if (locked)
+		mutex_lock(&alsa_stream->ring_lock);
 	err = aoc_audio_write(alsa_stream, buf, count);
+	if (locked)
+		mutex_unlock(&alsa_stream->ring_lock);
+	if (prefill_locked)
+		mutex_unlock(&alsa_stream->prefill_lock);
 	if (err)
 		pr_err("ERR:%d fail to send audio to aoc\n", err);
 
@@ -795,6 +945,27 @@ static snd_pcm_uframes_t snd_aoc_pcm_pointer(struct snd_soc_component *component
 		 frames_to_bytes(runtime, runtime->control->appl_ptr), alsa_stream->pos);
 
 	pointer = bytes_to_frames(substream->runtime, alsa_stream->pos);
+
+	/*
+	 * zuma: the AoC deep-buffer entrypoint drops what was written before the
+	 * stream started (its read index jumps to the write index) and raises no
+	 * interrupt for it, so a client that pre-fills (PipeWire) never sees the
+	 * buffer drain and stops writing. Report the position from the live read
+	 * index for an interrupt-driven playback stream that is running.
+	 */
+	if (alsa_stream->chip->deep_buffer_drops_prefill && alsa_stream->isr_type == INTR &&
+	    alsa_stream->running && alsa_stream->dev &&
+	    substream->stream == SNDRV_PCM_STREAM_PLAYBACK && alsa_stream->buffer_size) {
+		unsigned long consumed = aoc_ring_bytes_read(alsa_stream->dev->service, AOC_DOWN);
+		unsigned long live;
+
+		if (unlikely(alsa_stream->n_overflow))
+			live = (consumed + 0x100000000UL * alsa_stream->n_overflow -
+				alsa_stream->hw_ptr_base) % alsa_stream->buffer_size;
+		else
+			live = (consumed - alsa_stream->hw_ptr_base) % alsa_stream->buffer_size;
+		pointer = bytes_to_frames(substream->runtime, live);
+	}
 
 	pr_debug("pcm pointer  = %d\n", pointer);
 	return pointer;
@@ -891,12 +1062,9 @@ static const struct snd_soc_component_driver aoc_pcm_component = {
 static int aoc_pcm_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct device_node *np = dev->of_node;
 	int err = 0;
 
 	pr_debug("%s", __func__);
-	if (!np)
-		return -EINVAL;
 	err = devm_snd_soc_register_component(dev, &aoc_pcm_component, NULL, 0);
 	if (err) {
 		pr_err("ERR:%d fail to reigster aoc pcm comp\n", err);
@@ -906,21 +1074,11 @@ static int aoc_pcm_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static const struct of_device_id aoc_pcm_of_match[] = {
-	{
-		.compatible = "google-aoc-snd-pcm",
-	},
-	{},
-};
-MODULE_DEVICE_TABLE(of, aoc_pcm_of_match);
-
 static struct platform_driver aoc_pcm_drv = {
-    .driver =
-        {
-            .name = "google-aoc-snd-pcm",
-            .of_match_table = aoc_pcm_of_match,
-        },
-    .probe = aoc_pcm_probe,
+	.driver = {
+		.name = AOC_PCM_DRV_NAME,
+	},
+	.probe = aoc_pcm_probe,
 };
 
 int aoc_pcm_init(void)

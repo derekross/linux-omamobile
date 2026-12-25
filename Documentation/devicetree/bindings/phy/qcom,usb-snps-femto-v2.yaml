@@ -19,6 +19,7 @@ properties:
           - enum:
               - qcom,sa8775p-usb-hs-phy
               - qcom,sc8280xp-usb-hs-phy
+              - qcom,sm6450-usb-hs-phy
           - const: qcom,usb-snps-hs-5nm-phy
       - items:
           - enum:

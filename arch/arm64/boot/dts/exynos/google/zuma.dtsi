@@ -878,6 +878,37 @@
 			status = "disabled";
 		};
 
+		/* USI4, the telephoto camera's I2C bus (sensor and lens/OIS). */
+		usi4: usi@108b00c0 {
+			compatible = "google,zuma-usi", "samsung,exynos850-usi";
+			reg = <0x108b00c0 0x20>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI4_PCLK>,
+				 <&cmu_peric0 CLK_GOUT_PERIC0_USI4_IPCLK>;
+			clock-names = "pclk", "ipclk";
+			samsung,sysreg = <&sysreg_peric0 0xc>;
+			samsung,mode = <USI_MODE_I2C>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+			status = "disabled";
+
+			hsi2c_4: i2c@108b0000 {
+				compatible = "google,zuma-hsi2c",
+					     "samsung,exynosautov9-hsi2c";
+				/* USI control starts at 0xc0; do not claim it twice. */
+				reg = <0x108b0000 0xc0>;
+				interrupts = <GIC_SPI 645 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI4_IPCLK>,
+					 <&cmu_peric0 CLK_GOUT_PERIC0_USI4_PCLK>;
+				clock-names = "hsi2c", "hsi2c_pclk";
+				pinctrl-0 = <&hsi2c4_bus>;
+				pinctrl-names = "default";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
 		usi14: usi@109800c0 {
 			compatible = "google,zuma-usi", "samsung,exynos850-usi";
 			reg = <0x109800c0 0x20>;

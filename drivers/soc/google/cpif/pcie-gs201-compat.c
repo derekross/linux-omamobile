@@ -131,10 +131,10 @@ int exynos_pcie_rc_l1ss_ctrl(int enable, int id, int ch_num)
 	return cp_ch_ok(ch_num) ? gs201_pcie_cp_l1ss(enable) : -ENODEV;
 }
 
-/* The width is the modem's to choose, as in Google's driver */
+/* The lane count as the modem driver asks, 0 for all of them */
 int exynos_pcie_poweron(int ch_num, int spd, int width)
 {
-	return cp_ch_ok(ch_num) ? gs201_pcie_cp_poweron(spd) : -ENODEV;
+	return cp_ch_ok(ch_num) ? gs201_pcie_cp_poweron(spd, width) : -ENODEV;
 }
 
 int exynos_pcie_poweroff(int ch_num)

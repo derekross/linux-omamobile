@@ -573,14 +573,13 @@
 /*
  * Dual role through the Type-C port controller's role switch, and
  * SuperSpeed through the USB 3 (PIPE3) PHY, whose lanes follow the
- * orientation the port controller reports. Held at 5 Gbit/s: with the same
- * PHY settings, one of two phones stopped receiving at 10 Gbit/s.
+ * orientation the port controller reports.
  */
 &usb_dwc3 {
 	phys = <&usbdrd31_phy 0>, <&usbdrd31_phy 1>;
 	phy-names = "usb2-phy", "usb3-phy";
 	dr_mode = "otg";
-	maximum-speed = "super-speed";
+	maximum-speed = "super-speed-plus";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
 	status = "okay";

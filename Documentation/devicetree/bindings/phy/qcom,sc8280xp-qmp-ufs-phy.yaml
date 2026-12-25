@@ -51,6 +51,7 @@ properties:
           - qcom,sm6115-qmp-ufs-phy
           - qcom,sm6125-qmp-ufs-phy
           - qcom,sm6350-qmp-ufs-phy
+          - qcom,sm6450-qmp-ufs-phy
           - qcom,sm7150-qmp-ufs-phy
           - qcom,sm8150-qmp-ufs-phy
           - qcom,sm8250-qmp-ufs-phy
@@ -121,6 +122,7 @@ allOf:
               - qcom,sm6115-qmp-ufs-phy
               - qcom,sm6125-qmp-ufs-phy
               - qcom,sm6350-qmp-ufs-phy
+              - qcom,sm6450-qmp-ufs-phy
               - qcom,sm7150-qmp-ufs-phy
               - qcom,sm8150-qmp-ufs-phy
               - qcom,sm8250-qmp-ufs-phy

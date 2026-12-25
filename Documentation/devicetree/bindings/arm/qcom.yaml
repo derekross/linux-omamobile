@@ -1077,6 +1077,11 @@ properties:
 
       - items:
           - enum:
+              - motorola,cusco
+          - const: qcom,sm6450
+
+      - items:
+          - enum:
               - xiaomi,curtana
               - xiaomi,joyeuse
           - const: qcom,sm7125

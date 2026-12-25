@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/qcom,sm6450-gcc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Global Clock & Reset Controller on SM6450
+
+maintainers:
+  - Jackson Sanchez <59906403+dev-jackson@users.noreply.github.com>
+
+description: |
+  Qualcomm global clock control module provides the clocks, resets and power
+  domains on SM6450.
+
+  See also: include/dt-bindings/clock/qcom,sm6450-gcc.h
+
+allOf:
+  - $ref: qcom,gcc.yaml#
+
+properties:
+  compatible:
+    const: qcom,sm6450-gcc
+
+  clocks:
+    items:
+      - description: Board XO source
+
+required:
+  - compatible
+  - clocks
+  - '#power-domain-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    clock-controller@100000 {
+        compatible = "qcom,sm6450-gcc";
+        reg = <0x00100000 0x1f4200>;
+        clocks = <&xo_board>;
+        #clock-cells = <1>;
+        #reset-cells = <1>;
+        #power-domain-cells = <1>;
+    };
+...

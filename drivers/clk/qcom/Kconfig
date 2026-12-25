@@ -1660,6 +1660,15 @@ config SM_GCC_MILOS
 	  Say Y if you want to use peripheral devices such as UART,
 	  SPI, I2C, USB, SD/UFS, PCIe etc.
 
+config SM_GCC_6450
+	tristate "SM6450 Global Clock Controller"
+	depends on ARM64 || COMPILE_TEST
+	select QCOM_GDSC
+	help
+	  Support for the global clock controller on Qualcomm SM6450 devices.
+	  Say Y if you want to use peripheral devices such as USB, UFS or SPI,
+	  or multimedia devices such as the display and the GPU.
+
 config SM_GCC_8150
 	tristate "SM8150 Global Clock Controller"
 	depends on ARM64 || COMPILE_TEST

@@ -1590,6 +1590,15 @@ static const struct rpmh_vreg_init_data pm6150l_vreg_data[] = {
 	{}
 };
 
+/* Only the rails that something uses */
+static const struct rpmh_vreg_init_data pm6450_vreg_data[] = {
+	RPMH_VREG("ldo5",   LDO,  5,  &pmic5_nldo,      NULL),
+	RPMH_VREG("ldo23",  LDO,  23, &pmic5_pldo,      NULL),
+	RPMH_VREG("ldo25",  LDO,  25, &pmic5_pldo,      NULL),
+	RPMH_VREG("ldo28",  LDO,  28, &pmic5_pldo,      NULL),
+	{}
+};
+
 static const struct rpmh_vreg_init_data pm6350_vreg_data[] = {
 	RPMH_VREG("smps1",  SMPS, 1,  &pmic5_ftsmps510, NULL),
 	RPMH_VREG("smps2",  SMPS, 2,  &pmic5_hfsmps510, NULL),
@@ -2046,6 +2055,10 @@ static const struct of_device_id __maybe_unused rpmh_regulator_match_table[] = {
 	{
 		.compatible = "qcom,pm6150l-rpmh-regulators",
 		.data = pm6150l_vreg_data,
+	},
+	{
+		.compatible = "qcom,pm6450-rpmh-regulators",
+		.data = pm6450_vreg_data,
 	},
 	{
 		.compatible = "qcom,pm6350-rpmh-regulators",

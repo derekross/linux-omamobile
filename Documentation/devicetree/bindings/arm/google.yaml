@@ -59,6 +59,7 @@ properties:
         items:
           - enum:
               - google,zumapro-caiman
+              - google,zumapro-stallion
               - google,zumapro-tegu
           - const: google,zumapro
 

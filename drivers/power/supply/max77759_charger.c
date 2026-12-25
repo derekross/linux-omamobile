@@ -18,6 +18,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -70,16 +71,19 @@ static const int guard_temp_decic[GUARD_NBANDS + 1] = {
 };
 
 /**
- * struct guard_table - step-charging table of one battery
+ * struct guard_table - per-board charger settings: the step-charging table and quirks
  * @ntiers: number of voltage tiers in use, at most GUARD_MAX_TIERS
  * @cv_mv: tier j charges up to cv_mv[j]
  * @cc_pct: charge current per band and tier, in percent of the design
  *	    capacity; 0 means the band does not charge in that tier
+ * @chgin_debounce: report CHGIN at most once a second, see
+ *		    chgin_irq_handler(); off on boards that have not needed it
  */
 struct guard_table {
 	int ntiers;
 	u32 cv_mv[GUARD_MAX_TIERS];
 	u8 cc_pct[GUARD_NBANDS][GUARD_MAX_TIERS];
+	bool chgin_debounce;
 };
 
 /* Google's gs201 table, for every board without a table of its own */
@@ -113,6 +117,7 @@ static const struct guard_table guard_table_husky = {
 		{  50,  50,   0,  0 },	/* 46-48 C */
 		{  30,   0,   0,  0 },	/* 48-55 C */
 	},
+	.chgin_debounce = true,
 };
 
 #define FOREACH_IRQ(S)			\
@@ -163,7 +168,14 @@ struct max77759_charger {
 	struct regulator_dev *chgin_otg_rdev;
 	struct notifier_block nb;
 	struct power_supply *tcpm_psy;
+	/*
+	 * psy_work and guard_work go on system_freezable_wq: both talk to
+	 * the chip over I2C, and a freezable queue does not run them while
+	 * the system sleeps, when the bus is suspended.
+	 */
 	struct delayed_work psy_work;
+	struct delayed_work chgin_work;	/* CHGIN change, at most one a second */
+	struct wakeup_source *chgin_ws;	/* held 2 s, past chgin_work */
 	struct mutex retry_lock; /* Protects psy_work_retry_cnt */
 	u32 psy_work_retry_cnt;
 	int irqs[NUM_IRQS];
@@ -699,7 +711,7 @@ static int max77759_charger_set_property(struct power_supply *psy,
 	 * wake level then follows it before the system can go to sleep.
 	 */
 	if (!ret && chg->stop_kick)
-		mod_delayed_work(system_wq, &chg->guard_work, 0);
+		mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
 	return ret;
 }
 
@@ -805,6 +817,39 @@ static irqreturn_t irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void max77759_chgin_ws_unregister(void *ws)
+{
+	wakeup_source_unregister(ws);
+}
+
+static void chgin_work_item(struct work_struct *work)
+{
+	struct max77759_charger *chg =
+		container_of(work, struct max77759_charger, chgin_work.work);
+
+	power_supply_changed(chg->psy);
+}
+
+/*
+ * CHGIN went in and out of valid some 26000 times in one husky boot, going
+ * by the unit start times nearly all near the end of a charge while the
+ * battery kept charging (cause not known yet), and the edges became
+ * thousands of change uevents. Report CHGIN
+ * at most once a second: the work is queued only when it is not already
+ * pending, so the last state still goes out within a second. Hold a wakeup
+ * source of our own (the psy's is shared with the core) for 2 s, past the
+ * work, so a suspend that checks wakeup_count does not go ahead before it.
+ */
+static irqreturn_t chgin_irq_handler(int irq, void *data)
+{
+	struct max77759_charger *chg = data;
+
+	pm_wakeup_ws_event(chg->chgin_ws, 2 * MSEC_PER_SEC, false);
+	schedule_delayed_work(&chg->chgin_work, HZ);
+
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t bat_oilo_irq_handler(int irq, void *data)
 {
 	struct max77759_charger *chg = data;
@@ -840,6 +885,8 @@ static int max77759_init_irqhandler(struct max77759_charger *chg)
 
 		if (i == BAT_OILO)
 			thread_fn = bat_oilo_irq_handler;
+		else if (i == CHGIN && chg->guard_table->chgin_debounce)
+			thread_fn = chgin_irq_handler;
 		else
 			thread_fn = irq_handler;
 
@@ -986,8 +1033,8 @@ err:
 		++chg->psy_work_retry_cnt;
 		dev_dbg(chg->dev, "Retrying %u/%u chg psy_work\n",
 			chg->psy_work_retry_cnt, MAX_NUM_RETRIES);
-		schedule_delayed_work(&chg->psy_work,
-				      msecs_to_jiffies(PSY_WORK_RETRY_DELAY_MS));
+		queue_delayed_work(system_freezable_wq, &chg->psy_work,
+				   msecs_to_jiffies(PSY_WORK_RETRY_DELAY_MS));
 	}
 }
 
@@ -1008,7 +1055,7 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 	    (READ_ONCE(chg->guard_no_reading) ||
 	     READ_ONCE(chg->end_threshold) < 100) &&
 	    !strcmp(psy->desc->name, chg->bat_psy ?: guard_psy))
-		mod_delayed_work(system_wq, &chg->guard_work, 0);
+		mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
 
 	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
 	    evt != PSY_EVENT_PROP_CHANGED)
@@ -1018,7 +1065,7 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 	scoped_guard(mutex, &chg->retry_lock)
 		chg->psy_work_retry_cnt = 0;
 
-	schedule_delayed_work(&chg->psy_work, 0);
+	queue_delayed_work(system_freezable_wq, &chg->psy_work, 0);
 
 	return NOTIFY_OK;
 }
@@ -1374,7 +1421,8 @@ static void guard_work_item(struct work_struct *work)
 	chg->guard_band = band;
 	chg->guard_tier = tier;
 out:
-	schedule_delayed_work(&chg->guard_work, msecs_to_jiffies(next_ms));
+	queue_delayed_work(system_freezable_wq, &chg->guard_work,
+			   msecs_to_jiffies(next_ms));
 }
 
 static void max77759_charger_log_state(struct max77759_charger *chg,
@@ -1499,12 +1547,34 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to initialize psy work\n");
 
+	chg->guard_table = guard_select_table();
+
+	/* Only boards that need it get the CHGIN debounce and its wakeup source */
+	if (chg->guard_table->chgin_debounce) {
+		chg->chgin_ws = wakeup_source_register(dev, "max77759-chgin");
+		if (!chg->chgin_ws) {
+			dev_err(dev, "Failed to register CHGIN wakeup source\n");
+			return -ENOMEM;
+		}
+
+		ret = devm_add_action_or_reset(dev, max77759_chgin_ws_unregister,
+					       chg->chgin_ws);
+		if (ret)
+			return ret;
+
+		/* Before the IRQs: devm frees them before it cancels this */
+		ret = devm_delayed_work_autocancel(dev, &chg->chgin_work,
+						   chgin_work_item);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "Failed to initialize CHGIN work\n");
+	}
+
 	/*
 	 * Before the notifier, which can kick the guard work: devm then
 	 * unregisters the notifier before it cancels the work.
 	 */
 	chg->guard_band = -2;
-	chg->guard_table = guard_select_table();
 	ret = devm_delayed_work_autocancel(dev, &chg->guard_work, guard_work_item);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to initialize guard work\n");
@@ -1535,7 +1605,7 @@ static int max77759_charger_probe(struct platform_device *pdev)
 
 	scoped_guard(mutex, &chg->lock) {
 		chg->stop_kick = true;
-		schedule_delayed_work(&chg->guard_work, 0);
+		queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
 	}
 
 	max77759_charger_log_state(chg, "probed");
@@ -1554,7 +1624,7 @@ static int max77759_charger_resume(struct device *dev)
 	struct max77759_charger *chg = dev_get_drvdata(dev);
 
 	if (READ_ONCE(chg->end_threshold) < 100)
-		mod_delayed_work(system_wq, &chg->guard_work, 0);
+		mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
 	return 0;
 }
 

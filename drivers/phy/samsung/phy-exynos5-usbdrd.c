@@ -2842,6 +2842,20 @@ static const struct exynos5_usbdrd_phy_tuning gs101_tunes_utmi_postinit[] = {
 	PHY_TUNING_ENTRY_LAST
 };
 
+/* Pixel 7a board values: usb_hs_tune in Google's gs201-lynx-usb.dtsi */
+static const struct exynos5_usbdrd_phy_tuning gs201_lynx_tunes_utmi_postinit[] = {
+	PHY_TUNING_ENTRY_PHY(EXYNOS850_DRD_HSPPARACON,
+			     (HSPPARACON_TXVREF | HSPPARACON_TXRES |
+			      HSPPARACON_TXPREEMPAMP | HSPPARACON_SQRX |
+			      HSPPARACON_COMPDIS),
+			     (FIELD_PREP_CONST(HSPPARACON_TXVREF, 8) |
+			      FIELD_PREP_CONST(HSPPARACON_TXRES, 3) |
+			      FIELD_PREP_CONST(HSPPARACON_TXPREEMPAMP, 1) |
+			      FIELD_PREP_CONST(HSPPARACON_SQRX, 5) |
+			      FIELD_PREP_CONST(HSPPARACON_COMPDIS, 7))),
+	PHY_TUNING_ENTRY_LAST
+};
+
 static const struct exynos5_usbdrd_phy_tuning gs101_tunes_pipe3_preinit[] = {
 	/* preinit */
 	/* CDR data mode exit GEN1 ON / GEN2 OFF */
@@ -2970,6 +2984,13 @@ static const struct exynos5_usbdrd_phy_tuning *gs101_tunes[PTS_MAX] = {
 	[PTS_PIPE3_POSTLOCK] = gs101_tunes_pipe3_postlock,
 };
 
+static const struct exynos5_usbdrd_phy_tuning *gs201_lynx_tunes[PTS_MAX] = {
+	[PTS_UTMI_POSTINIT] = gs201_lynx_tunes_utmi_postinit,
+	[PTS_PIPE3_PREINIT] = gs101_tunes_pipe3_preinit,
+	[PTS_PIPE3_INIT] = gs101_tunes_pipe3_init,
+	[PTS_PIPE3_POSTLOCK] = gs101_tunes_pipe3_postlock,
+};
+
 static const char * const gs101_clk_names[] = {
 	"phy", "ctrl_aclk", "ctrl_pclk", "scl_pclk",
 };
@@ -2994,10 +3015,27 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
 	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
 };
 
+static const struct exynos5_usbdrd_phy_drvdata gs201_lynx_usb31drd_phy = {
+	.phy_cfg			= phy_cfg_gs101,
+	.phy_tunes			= gs201_lynx_tunes,
+	.phy_ops			= &gs101_usbdrd_phy_ops,
+	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
+	.pmu_offset_usbdrd0_phy_ss	= GS101_PHY_CTRL_USBDP,
+	.clk_names			= gs101_clk_names,
+	.n_clks				= ARRAY_SIZE(gs101_clk_names),
+	.core_clk_names			= exynos5_core_clk_names,
+	.n_core_clks			= ARRAY_SIZE(exynos5_core_clk_names),
+	.regulator_names		= gs101_regulator_names,
+	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
+};
+
 static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 	{
 		.compatible = "google,gs101-usb31drd-phy",
 		.data = &gs101_usbd31rd_phy
+	}, {
+		.compatible = "google,gs201-lynx-usb31drd-phy",
+		.data = &gs201_lynx_usb31drd_phy
 	}, {
 		.compatible = "google,gs201-usb31drd-phy",
 		.data = &gs101_usbd31rd_phy

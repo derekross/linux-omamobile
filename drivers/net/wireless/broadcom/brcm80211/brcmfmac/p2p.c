@@ -9,10 +9,13 @@
 #include <linux/unaligned.h>
 #include <net/cfg80211.h>
 
+#include <brcm_hw_ids.h>
 #include <brcmu_wifi.h>
 #include <brcmu_utils.h>
 #include <defs.h>
 #include "core.h"
+#include "bus.h"
+#include "common.h"
 #include "debug.h"
 #include "fwil.h"
 #include "fwil_types.h"
@@ -658,6 +661,82 @@ exit:
 }
 
 /**
+ * brcmf_p2p_scan_versioned() - repack a v1 P2P escan request for newer firmware.
+ *
+ * @ifp: interface the request goes to.
+ * @v1p: request built in the v1 layout.
+ * @num_chans: number of channels in @v1p.
+ * @size: size of the returned buffer.
+ *
+ * Firmware that reports scan_ver 2 or newer refuses the v1 layout of
+ * p2p_scan with BCME_VERSION, so build the same request in the v2, v3 or
+ * v4 layout that brcmf_run_escan() uses for ordinary scans.
+ *
+ * Return: buffer to free with kfree(), or NULL.
+ */
+static u8 *brcmf_p2p_scan_versioned(struct brcmf_if *ifp,
+				    const struct brcmf_p2p_scan_le *v1p,
+				    u32 num_chans, s32 *size)
+{
+	const struct brcmf_scan_params_le *s = &v1p->eparams.params_le;
+	bool v4 = brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V4) &&
+		  !brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V3);
+	u32 len = BRCMF_SCAN_PARAMS_V2_FIXED_SIZE + num_chans * sizeof(__le16);
+	u32 ext = v4 ? sizeof(__le32) : 0;
+	struct brcmf_scan_params_v2_le *v2;
+	struct brcmf_p2p_scan_le *p;
+	u8 *buf;
+	u32 i;
+
+	*size = offsetof(struct brcmf_p2p_scan_le, eparams.params_v2_le) +
+		len + ext;
+	buf = kzalloc(*size, GFP_KERNEL);
+	if (!buf)
+		return NULL;
+
+	p = (struct brcmf_p2p_scan_le *)buf;
+	p->type = v1p->type;
+	p->eparams.action = v1p->eparams.action;
+	p->eparams.sync_id = v1p->eparams.sync_id;
+
+	v2 = &p->eparams.params_v2_le;
+	v2->ssid_le = s->ssid_le;
+	memcpy(v2->bssid, s->bssid, ETH_ALEN);
+	v2->bss_type = s->bss_type;
+	v2->scan_type = cpu_to_le32(s->scan_type);
+	v2->nprobes = s->nprobes;
+	v2->active_time = s->active_time;
+	v2->passive_time = s->passive_time;
+	v2->home_time = s->home_time;
+	v2->channel_num = s->channel_num;
+	for (i = 0; i < num_chans; i++)
+		v2->channel_list[i] = s->channel_list[i];
+
+	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V3)) {
+		/* The v2 layout; its pad byte is ssid_type, 0 for the default */
+		p->eparams.version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V3);
+		v2->version = cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V3);
+	} else if (v4) {
+		u8 *b = (u8 *)v2;
+
+		/* v4 adds scan_type_ext (0) after scan_type */
+		memmove(b + BRCMF_SCAN_PARAMS_V4_EXT_OFFSET + ext,
+			b + BRCMF_SCAN_PARAMS_V4_EXT_OFFSET,
+			len - BRCMF_SCAN_PARAMS_V4_EXT_OFFSET);
+		memset(b + BRCMF_SCAN_PARAMS_V4_EXT_OFFSET, 0, ext);
+		p->eparams.version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V4);
+		v2->version = cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V4);
+		len += ext;
+	} else {
+		p->eparams.version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V2);
+		v2->version = cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V2);
+	}
+	v2->length = cpu_to_le16(len);
+
+	return buf;
+}
+
+/**
  * brcmf_p2p_escan() - initiate a P2P scan.
  *
  * @p2p: P2P specific data.
@@ -777,7 +856,24 @@ static s32 brcmf_p2p_escan(struct brcmf_p2p_info *p2p, u32 num_chans,
 	p2p_params->eparams.action =  cpu_to_le16(WL_ESCAN_ACTION_START);
 	p2p_params->eparams.sync_id = cpu_to_le16(0x1234);
 	/* perform p2p scan on primary device */
-	ret = brcmf_fil_bsscfg_data_set(vif->ifp, "p2p_scan", memblk, memsize);
+	/* only tested on the BCM4398; the BCM4389 reports scan_ver too */
+	if (vif->ifp->drvr->bus_if->chip == BRCM_CC_4398_CHIP_ID &&
+	    brcmf_feat_is_enabled(vif->ifp, BRCMF_FEAT_SCAN_V2)) {
+		s32 vsize;
+		u8 *vblk = brcmf_p2p_scan_versioned(vif->ifp, p2p_params,
+						    num_chans, &vsize);
+
+		if (!vblk) {
+			ret = -ENOMEM;
+			goto exit;
+		}
+		ret = brcmf_fil_bsscfg_data_set(vif->ifp, "p2p_scan", vblk,
+						vsize);
+		kfree(vblk);
+	} else {
+		ret = brcmf_fil_bsscfg_data_set(vif->ifp, "p2p_scan", memblk,
+						memsize);
+	}
 	if (!ret)
 		set_bit(BRCMF_SCAN_STATUS_BUSY, &p2p->cfg->scan_status);
 exit:
@@ -2164,6 +2260,53 @@ static int brcmf_p2p_release_p2p_if(struct brcmf_cfg80211_vif *vif)
 }
 
 /**
+ * brcmf_p2p_add_p2pdev_noevent() - set up the P2P_DEVICE interface by hand.
+ *
+ * @p2p: P2P specific data.
+ * @pri_ifp: primary interface.
+ * @p2p_vif: the discovery vif that is being created.
+ *
+ * Some firmware (seen on BCM4398) accepts "p2p_disc" but never delivers an
+ * IF ADD event the driver can use for the discovery bsscfg. The vendor
+ * driver does not wait for one either: it reads the bsscfg index from the
+ * "p2p_dev" iovar. Do the same when the event did not arrive in time.
+ * Only done for the no-netdev P2P_DEVICE case (p2p_enable not set), and
+ * only on the BCM4398 until other chips have been tested.
+ */
+static int brcmf_p2p_add_p2pdev_noevent(struct brcmf_p2p_info *p2p,
+					struct brcmf_if *pri_ifp,
+					struct brcmf_cfg80211_vif *p2p_vif)
+{
+	struct brcmf_pub *drvr = p2p->cfg->pub;
+	struct brcmf_if *p2p_ifp;
+	u32 bsscfgidx;
+	int err;
+
+	if (drvr->settings->p2p_enable ||
+	    drvr->bus_if->chip != BRCM_CC_4398_CHIP_ID)
+		return -EIO;
+
+	/* the event may have landed just after the wait timed out */
+	if (p2p_vif->ifp)
+		return 0;
+
+	err = brcmf_fil_iovar_int_get(pri_ifp, "p2p_dev", &bsscfgidx);
+	if (err < 0 || bsscfgidx == 0 || bsscfgidx >= BRCMF_MAX_IFS ||
+	    drvr->iflist[bsscfgidx])
+		return -EIO;
+
+	p2p_ifp = brcmf_add_if(drvr, bsscfgidx, 0, true, NULL, p2p->dev_addr);
+	if (IS_ERR(p2p_ifp))
+		return -EIO;
+
+	p2p_ifp->vif = p2p_vif;
+	p2p_vif->ifp = p2p_ifp;
+	bphy_info_once(drvr, "no IF event for P2P device, using bsscfg %u\n",
+		       bsscfgidx);
+	return 0;
+}
+
+/**
  * brcmf_p2p_create_p2pdev() - create a P2P_DEVICE virtual interface.
  *
  * @p2p: P2P specific data.
@@ -2220,9 +2363,11 @@ static struct wireless_dev *brcmf_p2p_create_p2pdev(struct brcmf_p2p_info *p2p,
 	brcmf_cfg80211_arm_vif_event(p2p->cfg, NULL);
 	brcmf_fweh_p2pdev_setup(pri_ifp, false);
 	if (!err) {
-		bphy_err(drvr, "timeout occurred\n");
-		err = -EIO;
-		goto fail;
+		err = brcmf_p2p_add_p2pdev_noevent(p2p, pri_ifp, p2p_vif);
+		if (err) {
+			bphy_err(drvr, "timeout occurred\n");
+			goto fail;
+		}
 	}
 
 	/* discovery interface created */

@@ -6,6 +6,7 @@
  */
 
 #include <linux/array_size.h>
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/container_of.h>
 #include <linux/device/devres.h>
@@ -15,6 +16,8 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
+#include <linux/sysfs.h>
 #include <linux/types.h>
 #include <linux/units.h>
 
@@ -304,6 +307,63 @@ static const struct acpm_clk_driver_data acpm_clk_zuma = {
 	.mbox_chan_id = 0,
 };
 
+/*
+ * The memory interface and the internal bus, for an idle policy in user
+ * space: stock's devfreq lowers both between its users' requests, and nothing
+ * in this kernel asks for either, so they stay where the bootloader left them
+ * (MIF at 2028 MHz on the Pixel 9 Pro XL). A write sends the rate, in kHz, to
+ * the firmware, which picks its operating point; a read is the firmware's
+ * rate. Before the clocks are registered a write is ignored, so an option on
+ * the module's command line cannot fail its load.
+ */
+static struct clk_hw *acpm_mif_hw, *acpm_int_hw;
+
+static int acpm_khz_set(const char *val, const struct kernel_param *kp)
+{
+	struct clk_hw **hw = kp->arg;
+	unsigned int khz;
+	int ret;
+
+	ret = kstrtouint(val, 0, &khz);
+	if (ret)
+		return ret;
+	if (!khz)
+		return -EINVAL;
+	if (!READ_ONCE(*hw)) {
+		pr_info("clk-acpm: %s: no clock yet, %u kHz not sent\n",
+			kp->name, khz);
+		return 0;
+	}
+
+	return clk_set_rate((*hw)->clk, khz * 1000UL);
+}
+
+static int acpm_khz_get(char *buf, const struct kernel_param *kp)
+{
+	struct clk_hw **hw = kp->arg;
+
+	if (!READ_ONCE(*hw))
+		return sysfs_emit(buf, "0\n");
+
+	return sysfs_emit(buf, "%lu\n", clk_get_rate((*hw)->clk) / 1000);
+}
+
+static const struct kernel_param_ops acpm_khz_ops = {
+	.set = acpm_khz_set,
+	.get = acpm_khz_get,
+};
+
+module_param_cb(mif_khz, &acpm_khz_ops, &acpm_mif_hw, 0644);
+MODULE_PARM_DESC(mif_khz, "memory interface (MIF) rate in kHz: write to set, read for the firmware's");
+module_param_cb(int_khz, &acpm_khz_ops, &acpm_int_hw, 0644);
+MODULE_PARM_DESC(int_khz, "internal bus (INT) rate in kHz: write to set, read for the firmware's");
+
+static void acpm_clk_forget(void *data)
+{
+	WRITE_ONCE(acpm_mif_hw, NULL);
+	WRITE_ONCE(acpm_int_hw, NULL);
+}
+
 static unsigned long acpm_clk_recalc_rate(struct clk_hw *hw,
 					  unsigned long parent_rate)
 {
@@ -530,6 +590,17 @@ static int acpm_clk_probe(struct platform_device *pdev)
 		if (err)
 			return dev_err_probe(dev, err,
 					     "Failed to register clock\n");
+	}
+
+	err = devm_add_action_or_reset(dev, acpm_clk_forget, NULL);
+	if (err)
+		return err;
+
+	for (i = 0; i < drv_data->nr_clks; i++) {
+		if (!strcmp(drv_data->clks[i].name, "mif"))
+			WRITE_ONCE(acpm_mif_hw, hws[i]);
+		else if (!strcmp(drv_data->clks[i].name, "int"))
+			WRITE_ONCE(acpm_int_hw, hws[i]);
 	}
 
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,

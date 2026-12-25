@@ -8151,6 +8151,7 @@ F:	include/drm/gud.h
 DRM DRIVER FOR GOOGLE HK3 PANELS
 M:	Brett-Michael Green <brett@bmgvisualtech.com>
 S:	Maintained
+F:	Documentation/ABI/testing/sysfs-class-backlight-google-hk3
 F:	Documentation/devicetree/bindings/display/panel/google,hk3.yaml
 F:	drivers/gpu/drm/panel/panel-google-hk3.c
 

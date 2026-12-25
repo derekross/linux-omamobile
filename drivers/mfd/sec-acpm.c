@@ -482,11 +482,11 @@ static const struct regmap_config s2mpg12_regmap_config_meter = {
 };
 
 /*
- * S2MPG13 (gs201 sub-PMIC): only its LDOs and GPIOs so far. The common block
- * is read only. In the PM block only the LDO control registers can be
- * written, and in the GPIO block only the per-pin control registers. The
- * interrupt status registers (clear on read) are never read, so nothing here
- * can touch a buck converter or lose an interrupt. No caching.
+ * S2MPG13 (gs201 sub-PMIC): only its LDOs and GPIOs so far. In the common
+ * block only the in-band interrupt masks can be written, in the PM block only
+ * the LDO control registers, and in the GPIO block only the per-pin control
+ * registers. The interrupt status registers (clear on read) are never read,
+ * so nothing here can touch a buck converter or lose an interrupt. No caching.
  */
 static const struct regmap_range s2mpg13_common_registers[] = {
 	regmap_reg_range(S2MPG13_COMMON_VGPIO0, S2MPG13_COMMON_IBIM2),
@@ -497,7 +497,14 @@ static const struct regmap_access_table s2mpg13_common_rd_table = {
 	.n_yes_ranges = ARRAY_SIZE(s2mpg13_common_registers),
 };
 
-static const struct regmap_access_table s2mpg13_common_wr_table = { };
+static const struct regmap_range s2mpg13_common_wr_registers[] = {
+	regmap_reg_range(S2MPG13_COMMON_IBIM1, S2MPG13_COMMON_IBIM2),
+};
+
+static const struct regmap_access_table s2mpg13_common_wr_table = {
+	.yes_ranges = s2mpg13_common_wr_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg13_common_wr_registers),
+};
 
 static const struct regmap_config s2mpg13_regmap_config_common = {
 	.name = "common",

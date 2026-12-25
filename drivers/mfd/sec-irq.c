@@ -15,6 +15,7 @@
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
 #include <linux/mfd/samsung/s2mpg12.h>
+#include <linux/mfd/samsung/s2mpg13.h>
 #include <linux/mfd/samsung/s2mpg14.h>
 #include <linux/mfd/samsung/s2mps11.h>
 #include <linux/mfd/samsung/s2mps14.h>
@@ -643,6 +644,30 @@ static struct regmap_irq_chip_data *sec_irq_init_s2mpg12(struct sec_pmic_dev *se
 	return irq_data;
 }
 
+/*
+ * The S2MPG13 shares the S2MPG12's VGPIO2AP interrupt line. Nothing handles
+ * its events, so mask all its in-band interrupt sources (1 = masked): one left
+ * pending would keep the line asserted until the core disables it.
+ */
+static struct regmap_irq_chip_data *sec_irq_init_s2mpg13(struct sec_pmic_dev *sec_pmic)
+{
+	struct device *dev = sec_pmic->dev;
+	struct regmap *regmap_common;
+	int ret;
+
+	regmap_common = dev_get_regmap(dev, "common");
+	if (!regmap_common)
+		return dev_err_ptr_probe(dev, -EINVAL, "missing common regmap\n");
+
+	ret = regmap_write(regmap_common, S2MPG13_COMMON_IBIM1, 0xff);
+	if (!ret)
+		ret = regmap_write(regmap_common, S2MPG13_COMMON_IBIM2, 0xff);
+	if (ret)
+		return dev_err_ptr_probe(dev, ret, "failed to mask in-band interrupts\n");
+
+	return NULL;
+}
+
 static int s2mpg14_irq_ack_vgpio(void *irq_drv_data)
 {
 	struct regmap *vgpio2ap = irq_drv_data;
@@ -738,6 +763,7 @@ struct regmap_irq_chip_data *sec_irq_init(struct sec_pmic_dev *sec_pmic)
 	case S2MPG12:
 		return sec_irq_init_s2mpg12(sec_pmic);
 	case S2MPG13:
+		return sec_irq_init_s2mpg13(sec_pmic);
 	case S2MPG15:
 		/* No interrupt line described for it yet: LDOs only. */
 		return NULL;

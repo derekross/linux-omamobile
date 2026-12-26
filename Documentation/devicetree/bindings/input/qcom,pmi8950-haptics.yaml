@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/qcom,pmi8950-haptics.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm PMI8950 haptics controller
+
+maintainers:
+  - Lokesh B V <lokeshbv112@gmail.com>
+
+properties:
+  compatible:
+    const: qcom,pmi8950-haptics
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 2
+
+  interrupt-names:
+    items:
+      - const: short
+      - const: play
+
+  qcom,actuator-type:
+    description: Linear resonant actuator (0) or eccentric rotating mass (1)
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+
+  qcom,play-mode:
+    description: Direct drive (0) or waveform buffer (1)
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+
+  qcom,vmax-microvolt:
+    description: Maximum actuator drive voltage
+    minimum: 116000
+    maximum: 3596000
+
+  qcom,wave-play-rate-us:
+    description: Waveform period
+    minimum: 1
+    maximum: 20475
+
+  qcom,wave-shape:
+    description: Sine (0) or square (1) waveform
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+
+  qcom,brake-pattern:
+    description: Sequence of four two-bit braking strengths
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 4
+    maxItems: 4
+    items:
+      maximum: 3
+
+  qcom,auto-res-mode:
+    description: Auto-resonance tracking mode for a linear actuator
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 4
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-names
+
+additionalProperties: false

@@ -1,0 +1,24 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.<N>/moisture_detection
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Chris Anderson <gchrisanderson@gmail.com>
+Description:
+		Reading returns the USB port moisture detection setting the
+		driver sends to the battery manager firmware: -1 when it
+		leaves the firmware's own default, 0 when detection is off,
+		1 when it is on. Writing 0 or 1 (any kstrtobool() value)
+		switches detection off or on. The setting is sent again after
+		the firmware restarts. The boot value comes from the
+		usb_moisture_detection module parameter.
+
+		Present on the SM8350 and SM8550 message formats.
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.<N>/moisture_detected
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	Chris Anderson <gchrisanderson@gmail.com>
+Description:
+		Reading asks the battery manager firmware whether it
+		currently sees moisture or debris in the USB-C port and
+		returns 1 if it does, 0 if not. Returns -EAGAIN while the
+		firmware is not running.

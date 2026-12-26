@@ -332,6 +332,10 @@ struct qcom_battmgr {
 	struct qcom_battmgr_usb usb;
 	struct qcom_battmgr_wireless wireless;
 
+	/* USB moisture detection: -1 leaves the firmware default, else 0/1 */
+	int moisture_det_en;
+	bool moisture_detected;
+
 	struct work_struct enable_work;
 
 	/*
@@ -1516,6 +1520,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		case USB_TYPE:
 			battmgr->usb.usb_type = le32_to_cpu(resp->intval.value);
 			break;
+		case USB_MOISTURE_DET_STS:
+			battmgr->moisture_detected = !!le32_to_cpu(resp->intval.value);
+			break;
 		default:
 			dev_warn(battmgr->dev, "unknown property %#x\n", property);
 			break;
@@ -1556,6 +1563,13 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			break;
 		}
 		break;
+	case BATTMGR_USB_PROPERTY_SET:
+		if (payload_len != sizeof(resp->intval)) {
+			battmgr->error = -ENODATA;
+			break;
+		}
+		battmgr->error = le32_to_cpu(resp->intval.result) ? -EIO : 0;
+		break;
 	case BATTMGR_REQUEST_NOTIFICATION:
 	case BATTMGR_CHG_CTRL_LIMIT_EN:
 		battmgr->error = 0;
@@ -1584,6 +1598,89 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 		qcom_battmgr_sm8350_callback(battmgr, data, len);
 }
 
+static int usb_moisture_detection = -1;
+module_param(usb_moisture_detection, int, 0444);
+MODULE_PARM_DESC(usb_moisture_detection,
+		 "USB port moisture detection at boot: 0 off, 1 on, -1 firmware default");
+
+static bool qcom_battmgr_has_moisture_det(struct qcom_battmgr *battmgr)
+{
+	return battmgr->variant == QCOM_BATTMGR_SM8350 ||
+	       battmgr->variant == QCOM_BATTMGR_SM8550;
+}
+
+static int qcom_battmgr_set_moisture_det(struct qcom_battmgr *battmgr)
+{
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					    USB_MOISTURE_DET_EN,
+					    battmgr->moisture_det_en);
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+static ssize_t moisture_detection_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", battmgr->moisture_det_en);
+}
+
+static ssize_t moisture_detection_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	bool en;
+	int ret;
+
+	ret = kstrtobool(buf, &en);
+	if (ret)
+		return ret;
+
+	battmgr->moisture_det_en = en;
+	if (!battmgr->service_up)
+		return count;	/* applied when the firmware comes up */
+
+	ret = qcom_battmgr_set_moisture_det(battmgr);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(moisture_detection);
+
+static ssize_t moisture_detected_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	int ret;
+
+	if (!battmgr->service_up)
+		return -EAGAIN;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					    USB_MOISTURE_DET_STS, 0);
+	mutex_unlock(&battmgr->lock);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%d\n", battmgr->moisture_detected);
+}
+static DEVICE_ATTR_RO(moisture_detected);
+
+static struct attribute *qcom_battmgr_moisture_attrs[] = {
+	&dev_attr_moisture_detection.attr,
+	&dev_attr_moisture_detected.attr,
+	NULL
+};
+
+static const struct attribute_group qcom_battmgr_moisture_group = {
+	.attrs = qcom_battmgr_moisture_attrs,
+};
+
 static void qcom_battmgr_enable_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
@@ -1597,6 +1694,16 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
 	if (ret)
 		dev_err(battmgr->dev, "failed to request power notifications\n");
+
+	/* The firmware forgets the setting when it restarts */
+	if (qcom_battmgr_has_moisture_det(battmgr) && battmgr->moisture_det_en >= 0) {
+		ret = qcom_battmgr_set_moisture_det(battmgr);
+		if (ret)
+			dev_err(battmgr->dev, "failed to set USB moisture detection: %d\n", ret);
+		else
+			dev_info(battmgr->dev, "USB moisture detection %s\n",
+				 battmgr->moisture_det_en ? "on" : "off");
+	}
 }
 
 static void qcom_battmgr_pdr_notify(void *priv, int state)
@@ -1640,6 +1747,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	battmgr->dev = dev;
+	battmgr->moisture_det_en = usb_moisture_detection < 0 ? -1 :
+				   !!usb_moisture_detection;
+	dev_set_drvdata(dev, battmgr);
 
 	psy_cfg.drv_data = battmgr;
 	psy_cfg.fwnode = dev_fwnode(&adev->dev);
@@ -1715,6 +1825,12 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 				   qcom_battmgr_enable_worker);
 	if (ret)
 		return ret;
+
+	if (qcom_battmgr_has_moisture_det(battmgr)) {
+		ret = devm_device_add_group(dev, &qcom_battmgr_moisture_group);
+		if (ret)
+			return ret;
+	}
 
 	battmgr->client = devm_pmic_glink_client_alloc(dev, PMIC_GLINK_OWNER_BATTMGR,
 						       qcom_battmgr_callback,

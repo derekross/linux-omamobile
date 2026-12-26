@@ -230,9 +230,31 @@ static const struct drm_display_mode gs_decon_modes[] = {
 	.type = DRM_MODE_TYPE_DRIVER,					\
 }
 
-static const struct drm_display_mode tegu_decon_modes[] = {
+/*
+ * The Pixel 9 Pro's CM4 at 1280x2856, the bootloader's 60 Hz only, with the
+ * timing of panel-gs-cm4.c (DRM_MODE_TIMING(60, 1280, 80, 24, 46, 2856, 12,
+ * 4, 28)) and its 66x147 mm, as panel-google-cm4 reports them.
+ */
+#define CAIMAN_DECON_MODE(hz) {						\
+	.clock = (1280 + 80 + 24 + 46) * (2856 + 12 + 4 + 28) * (hz) / 1000, \
+	.hdisplay = 1280,						\
+	.hsync_start = 1280 + 80,					\
+	.hsync_end = 1280 + 80 + 24,					\
+	.htotal = 1280 + 80 + 24 + 46,					\
+	.vdisplay = 2856,						\
+	.vsync_start = 2856 + 12,					\
+	.vsync_end = 2856 + 12 + 4,					\
+	.vtotal = 2856 + 12 + 4 + 28,					\
+	.width_mm = 66,							\
+	.height_mm = 147,						\
+	.type = DRM_MODE_TYPE_DRIVER,					\
+}
+
+/* Runs of one size: the scanout size picks the run at probe. */
+static const struct drm_display_mode zumapro_decon_modes[] = {
 	TEGU_DECON_MODE(60),
 	TEGU_DECON_MODE(120),
+	CAIMAN_DECON_MODE(60),
 };
 
 /*
@@ -274,6 +296,8 @@ struct gs_decon_soc_data {
 	bool hold_boot_fb;
 	/* a VT switch around system sleep only with the fbdev console */
 	bool vt_switch_fbdev_only;
+	/* mask INT_EN_EXTRA while the interrupts are ours, catch a stuck line */
+	bool mask_extra_irqs;
 };
 
 static const struct gs_decon_soc_data gs201_decon_data = {
@@ -299,8 +323,8 @@ static const struct gs_decon_soc_data gs101_decon_data = {
 };
 
 static const struct gs_decon_soc_data zumapro_decon_data = {
-	.modes = tegu_decon_modes,
-	.num_modes = ARRAY_SIZE(tegu_decon_modes),
+	.modes = zumapro_decon_modes,
+	.num_modes = ARRAY_SIZE(zumapro_decon_modes),
 	.image_size_reg = 0x001c,
 	.source_offset_reg = 0x0018,
 	.shadow_update_mask = SHD_REG_UP_REQ_FLIP(0x3fff),
@@ -308,6 +332,8 @@ static const struct gs_decon_soc_data zumapro_decon_data = {
 	.padded_pitch = true,
 	.start_hw_trigger = true,
 	.floors_optional = true,
+	.vt_switch_fbdev_only = true,
+	.mask_extra_irqs = true,
 };
 
 /* G3 shares G4's CAL (cal_9865) and DECON0 registers. */
@@ -334,11 +360,14 @@ struct gs_decon {
 
 	struct device *dev;
 	const struct gs_decon_soc_data *soc;
+	const struct drm_display_mode *modes;
+	unsigned int num_modes;
 	void __iomem *regs;
 	void __iomem *dma;
 	int irq_fs;
 	int irq_fd;
 	u32 int_en_boot;
+	u32 int_en_extra_boot;
 	bool irqs_on;
 	u32 trig_con_boot;
 	bool trigger_started;
@@ -393,6 +422,11 @@ struct gs_decon {
 	u32 frame_count_start;
 	unsigned int storm;
 	ktime_t storm_start;
+	atomic_t unhandled;
+	ktime_t unhandled_start;
+	bool irqs_stuck;
+	bool first_fs;
+	bool first_fd;
 	bool kms;
 };
 
@@ -459,6 +493,7 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 	u32 src = readl(dc->dma + RDMA_SRC_SIZE);
 	u32 addr = readl(dc->dma + RDMA_BASEADDR_Y8);
 	u32 source_width, source_height;
+	unsigned int i;
 
 	if ((global & run) != run) {
 		dev_err(dc->dev, "DECON is not running in command mode (GLOBAL_CON 0x%08x)\n",
@@ -466,6 +501,7 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 		return -ENODEV;
 	}
 
+	dc->num_modes = 0;
 	dc->width = size & 0x3fff;
 	dc->height = (size >> 16) & 0x3fff;
 	if (dc->soc->separate_source_height) {
@@ -477,8 +513,18 @@ static int gs_decon_check_boot_state(struct gs_decon *dc)
 	}
 	/* the source width is the stride in pixels */
 	dc->pitch = source_width * 4;
-	if (dc->width != dc->soc->modes[0].hdisplay ||
-	    dc->height != dc->soc->modes[0].vdisplay ||
+	/* the modes of the scanout's size: a run of equal-sized entries */
+	dc->modes = NULL;
+	for (i = 0; i < dc->soc->num_modes; i++) {
+		const struct drm_display_mode *m = &dc->soc->modes[i];
+
+		if (m->hdisplay != dc->width || m->vdisplay != dc->height)
+			continue;
+		if (!dc->modes)
+			dc->modes = m;
+		dc->num_modes++;
+	}
+	if (!dc->modes ||
 	    source_height != dc->height || dc->pitch < dc->width * 4) {
 		dev_err(dc->dev, "unexpected scanout size %ux%u (source %ux%u)\n",
 			dc->width, dc->height, source_width, source_height);
@@ -508,6 +554,45 @@ static void gs_decon_storm_check(struct gs_decon *dc)
 		disable_irq_nosync(dc->irq_fs);
 		disable_irq_nosync(dc->irq_fd);
 	}
+}
+
+/*
+ * A line that stays up with nothing in INT_PEND makes the handlers return
+ * IRQ_NONE for ever, and storm_check() is only reached for a pending bit.
+ * Count those too, and mask the block instead of hanging the CPU in hardirq.
+ */
+static void gs_decon_unhandled(struct gs_decon *dc, const char *which, u32 pend)
+{
+	ktime_t now = ktime_get();
+
+	if (!dc->soc->mask_extra_irqs)
+		return;
+
+	if (ktime_ms_delta(now, READ_ONCE(dc->unhandled_start)) >= 1000) {
+		WRITE_ONCE(dc->unhandled_start, now);
+		atomic_set(&dc->unhandled, 0);
+	}
+	if (atomic_inc_return(&dc->unhandled) <= GS_DECON_IRQ_STORM ||
+	    xchg(&dc->irqs_stuck, true))
+		return;
+
+	disable_irq_nosync(dc->irq_fs);
+	disable_irq_nosync(dc->irq_fd);
+	writel(dc->int_en_boot, dc->regs + DECON_INT_EN);
+	dev_err(dc->dev,
+		"%s interrupt raised with nothing pending, INT_PEND 0x%08x INT_PEND_EXTRA 0x%08x INT_EN_EXTRA 0x%08x, disabling the interrupts\n",
+		which, pend, readl(dc->regs + DECON_INT_PEND_EXTRA),
+		readl(dc->regs + DECON_INT_EN_EXTRA));
+}
+
+static void gs_decon_first_irq(struct gs_decon *dc, bool *seen,
+			       const char *which, u32 pend)
+{
+	if (!dc->soc->mask_extra_irqs || stage >= GS_DECON_STAGE_KMS || *seen)
+		return;
+	*seen = true;
+	dev_info(dc->dev, "first %s interrupt: INT_PEND 0x%08x INT_PEND_EXTRA 0x%08x\n",
+		 which, pend, readl(dc->regs + DECON_INT_PEND_EXTRA));
 }
 
 static void gs_decon_send_event_locked(struct gs_decon *dc)
@@ -560,8 +645,11 @@ static irqreturn_t gs_decon_fs_irq(int irq, void *data)
 	struct gs_decon *dc = data;
 	u32 pend = readl(dc->regs + DECON_INT_PEND);
 
-	if (!(pend & INT_PEND_FRAME_START))
+	gs_decon_first_irq(dc, &dc->first_fs, "frame start", pend);
+	if (!(pend & INT_PEND_FRAME_START)) {
+		gs_decon_unhandled(dc, "frame start", pend);
 		return IRQ_NONE;
+	}
 
 	/* write-one-to-clear, only our bit */
 	writel(INT_PEND_FRAME_START, dc->regs + DECON_INT_PEND);
@@ -593,8 +681,11 @@ static irqreturn_t gs_decon_fd_irq(int irq, void *data)
 	struct gs_decon *dc = data;
 	u32 pend = readl(dc->regs + DECON_INT_PEND);
 
-	if (!(pend & INT_PEND_FRAME_DONE))
+	gs_decon_first_irq(dc, &dc->first_fd, "frame done", pend);
+	if (!(pend & INT_PEND_FRAME_DONE)) {
+		gs_decon_unhandled(dc, "frame done", pend);
 		return IRQ_NONE;
+	}
 
 	writel(INT_PEND_FRAME_DONE, dc->regs + DECON_INT_PEND);
 
@@ -895,10 +986,10 @@ static unsigned int gs_decon_mode_hz(struct gs_decon *dc,
 {
 	int i;
 
-	for (i = 0; i < dc->soc->num_modes; i++)
-		if (drm_mode_equal(mode, &dc->soc->modes[i]) &&
-		    drm_mode_vrefresh(&dc->soc->modes[i]) <= dc->max_hz)
-			return drm_mode_vrefresh(&dc->soc->modes[i]);
+	for (i = 0; i < dc->num_modes; i++)
+		if (drm_mode_equal(mode, &dc->modes[i]) &&
+		    drm_mode_vrefresh(&dc->modes[i]) <= dc->max_hz)
+			return drm_mode_vrefresh(&dc->modes[i]);
 
 	return 0;
 }
@@ -1131,13 +1222,13 @@ static int gs_decon_connector_get_modes(struct drm_connector *connector)
 	struct gs_decon *dc = drm_to_decon(connector->dev);
 	int i, count = 0;
 
-	for (i = 0; i < dc->soc->num_modes; i++) {
-		unsigned int hz = drm_mode_vrefresh(&dc->soc->modes[i]);
+	for (i = 0; i < dc->num_modes; i++) {
+		unsigned int hz = drm_mode_vrefresh(&dc->modes[i]);
 		struct drm_display_mode *mode;
 
 		if (hz > dc->max_hz)
 			continue;
-		mode = drm_mode_duplicate(connector->dev, &dc->soc->modes[i]);
+		mode = drm_mode_duplicate(connector->dev, &dc->modes[i]);
 		if (!mode)
 			break;
 		if (hz == dc->max_hz)
@@ -1146,8 +1237,8 @@ static int gs_decon_connector_get_modes(struct drm_connector *connector)
 		drm_mode_probed_add(connector, mode);
 		count++;
 	}
-	connector->display_info.width_mm = dc->soc->modes[0].width_mm;
-	connector->display_info.height_mm = dc->soc->modes[0].height_mm;
+	connector->display_info.width_mm = dc->modes[0].width_mm;
+	connector->display_info.height_mm = dc->modes[0].height_mm;
 
 	return count;
 }
@@ -1338,14 +1429,26 @@ static int gs_decon_irqs_on(struct gs_decon *dc)
 		return ret;
 
 	dc->int_en_boot = readl(dc->regs + DECON_INT_EN);
+	if (dc->soc->mask_extra_irqs)
+		dc->int_en_extra_boot = readl(dc->regs + DECON_INT_EN_EXTRA);
+	dc->unhandled_start = ktime_get();
 	dc->start = ktime_get();
 	dc->storm_start = dc->start;
 	dc->frame_count_start = readl(dc->regs + DECON_FRAME_COUNT);
 	dc->fs_count = 0;
 	dc->fd_count = 0;
 
-	dev_info(dc->dev, "enabling frame start/done interrupts (INT_EN 0x%08x)\n",
-		 dc->int_en_boot);
+	dev_info(dc->dev, "enabling frame start/done interrupts (INT_EN 0x%08x, INT_EN_EXTRA 0x%08x)\n",
+		 dc->int_en_boot, dc->int_en_extra_boot);
+	/*
+	 * The master bit also lets the extra sources through, and the
+	 * bootloader leaves some of them enabled: we handle none of them.
+	 */
+	if (dc->soc->mask_extra_irqs) {
+		writel(0, dc->regs + DECON_INT_EN_EXTRA);
+		writel(readl(dc->regs + DECON_INT_PEND_EXTRA),
+		       dc->regs + DECON_INT_PEND_EXTRA);
+	}
 	writel(INT_PEND_FRAME_START | INT_PEND_FRAME_DONE,
 	       dc->regs + DECON_INT_PEND);
 	writel(dc->int_en_boot | INT_EN | INT_EN_FRAME_START | INT_EN_FRAME_DONE,
@@ -1361,6 +1464,8 @@ static void gs_decon_irqs_off(struct gs_decon *dc)
 		return;
 
 	writel(dc->int_en_boot, dc->regs + DECON_INT_EN);
+	if (dc->soc->mask_extra_irqs)
+		writel(dc->int_en_extra_boot, dc->regs + DECON_INT_EN_EXTRA);
 	writel(INT_PEND_FRAME_START | INT_PEND_FRAME_DONE,
 	       dc->regs + DECON_INT_PEND);
 	dc->irqs_on = false;

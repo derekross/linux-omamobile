@@ -699,11 +699,14 @@ static int zuma_pcie_phy_x2_calibrate(struct phy *phy)
  * exynos_pcie_rc_poweroff(), both channels: put the clock selected in SOC
  * 0x4000 back on the oscillator before the power-down, as the one-lane
  * PHY does on zumapro. power_on selects the PHY's clock there, and the
- * power-down then stops the external PLL behind it. The host writes ELBI
- * before the next phy_power_on(); with the PHY's clock still selected, a
- * second power cycle hung the SoC there, after a first one that started
- * from the boot setting had passed. power_on writes SOC 0x4000 again
- * first.
+ * power-down then stops the external PLL behind it. While the host wrote
+ * ELBI before phy_power_on(), a second power cycle with the PHY's clock
+ * still selected hung the SoC at that first ELBI write, after a first one
+ * that started from the boot setting had passed. The host
+ * (pcie-gs201-cp.c) now touches ELBI only between phy_power_on() and
+ * phy_power_off(); the park stays, as Google's power-off order and to
+ * keep ELBI clocked while the PHY is down. power_on writes SOC 0x4000
+ * again first.
  */
 static int zuma_pcie_phy_x2_power_off(struct phy *phy)
 {

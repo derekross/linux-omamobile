@@ -65,10 +65,11 @@
  * pcie-exynos-rc.c: exynos_pcie_rc_poweron(), _establish_link(),
  * _poweroff(), _rd_other_conf() and _prog_viewport_*()), and differ from
  * gs201's in these places:
- *  - RC mode, the soft power reset and the slave NAK are written before
- *    the PHY is configured (zuma's CAL does them inside its PHY
- *    configuration, which the PHY driver leaves to the host), and the PHY
- *    is calibrated, its PLL and bias held on, once the link has trained;
+ *  - RC mode, the soft power reset and the slave NAK are written once
+ *    phy_power_on() has returned (zuma's CAL does them inside its PHY
+ *    configuration, before the PMA resets; cp_zuma_link_prepare() says
+ *    why this driver differs), and the PHY is calibrated, its PLL and
+ *    bias held on, once the link has trained;
  *  - APP_XFER_PENDING is raised from training to the end of link_up and
  *    around each read of the endpoint's configuration space;
  *  - the port logic is set for two lanes;
@@ -238,7 +239,7 @@ static const char * const cp_input_names[CP_NUM_INPUTS] = {
 /**
  * struct gs201_pcie_cp_data - what differs between the SoCs
  * @zuma_ctrl: the zuma family's controller steps: RC mode, the soft power
- *	reset and the slave NAK before the PHY configuration;
+ *	reset and the slave NAK after phy_power_on();
  *	APP_XFER_PENDING from training to the end of link_up and around
  *	endpoint configuration reads; two lanes in the port logic; and
  *	phy_calibrate() once the link has trained
@@ -1071,10 +1072,8 @@ static void cp_ctrl_irq(struct gs201_pcie_cp *cp, bool on)
  * zumapro: exynos_pcie_rc_poweroff() from PERST# on, while the PHY still
  * runs: LTSSM off, APP_XFER_PENDING dropped, the controller's interrupts
  * off and a soft power reset pulse; then phy_power_off(), which returns the
- * PHY's input clock to the oscillator and powers the PHY down. ELBI stays
- * clocked from there to the next phy_power_on(), whose controller steps
- * come before the PHY's (cp_zuma_link_prepare()). Also the cleanup after a
- * failed try.
+ * PHY's input clock to the oscillator and powers the PHY down. This also
+ * handles cleanup after a failed link attempt.
  */
 static void cp_zuma_phy_off(struct gs201_pcie_cp *cp)
 {
@@ -1201,18 +1200,29 @@ static int cp_link_settle(struct gs201_pcie_cp *cp, unsigned int speed,
 
 /*
  * zumapro: exynos_pcie_rc_poweron() and _establish_link() up to the LTSSM.
- * The CAL writes RC mode, the soft power reset and the slave NAK in the
- * middle of its PHY configuration, after the external PLL has locked; the
- * PHY driver leaves ELBI to the host, so they come first, as pcie-gs201.c
- * does on zuma's Wi-Fi link. ELBI is clocked here: the PHY is out of
- * isolation, and it is powered down with its input clock on the
- * oscillator (boot, or the last phy_power_off()).
+ *
+ * RC mode, the soft power reset and the slave NAK come after the whole of
+ * phy_power_on(), then DBI and PERST#. That is a deliberate deviation from
+ * Google's CAL: exynos_pcie_rc_pcie_phy_config(), channel 0, in
+ * pcie-exynos-zuma-rc-cal.c (google-modules/soc/gs, branch
+ * android-gs-caimito-6.1-android16) writes them after the external PLL has
+ * locked and SOC 0x4004 has switched to it, but before the PMA resets are
+ * asserted, the PMA tables written, the resets released and the locks
+ * checked. The PHY driver leaves ELBI to the host, so the host can only do
+ * them before or after phy_power_on(); before it, repeated link bring-ups
+ * on Komodo hung the SoC in this controller reset. The reasoning and the
+ * evidence are in the commit message that moved them here.
  */
 static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 {
 	struct dw_pcie *pci = &cp->pci;
 	u32 val;
 	int ret;
+
+	ret = phy_power_on(cp->phy);	/* power-down clear, CAL, lock checks */
+	if (ret)
+		return ret;
+	cp->phy_on = true;
 
 	cp_elbi_write(cp, CP_ELBI_DEVICE_TYPE, CP_ELBI_DEVICE_TYPE_RC);
 	cp_elbi_write(cp, CP_ELBI_SOFT_RESET, CP_ELBI_SOFT_RESET_ALL);
@@ -1222,11 +1232,6 @@ static int cp_zuma_link_prepare(struct gs201_pcie_cp *cp, unsigned int speed)
 	cp_elbi_write(cp, CP_ELBI_SOFT_RESET, CP_ELBI_SOFT_RESET_ALL);
 	fsleep(10);
 	cp_elbi_write(cp, CP_ELBI_SLV_PEND_SEL_NAK, 1);
-
-	ret = phy_power_on(cp->phy);	/* power-down clear, CAL, lock checks */
-	if (ret)
-		return ret;
-	cp->phy_on = true;
 
 	/* "EQ off" before PERST# release, as Google (again in cp_setup_dbi()) */
 	dw_pcie_writel_dbi(pci, GEN3_RELATED_OFF, 0x12000);

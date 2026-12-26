@@ -38,6 +38,7 @@ properties:
           - fairphone,fp5-sndcard
           - qcom,apq8096-sndcard
           - qcom,glymur-sndcard
+          - qcom,msm8953-sndcard
           - qcom,qcm6490-idp-sndcard
           - qcom,qcs615-sndcard
           - qcom,qcs6490-rb3gen2-sndcard
@@ -54,6 +55,20 @@ properties:
           - qcom,sm8250-sndcard
           - qcom,sm8450-sndcard
           - qcom,x1e80100-sndcard
+
+  reg:
+    items:
+      - description: Microphone I/O mux register
+      - description: Quinary MI2S I/O mux register
+
+  reg-names:
+    items:
+      - const: mic-iomux
+      - const: quin-iomux
+
+  speaker-enable-gpios:
+    maxItems: 1
+    description: External speaker amplifier enable
 
   audio-routing:
     $ref: /schemas/types.yaml#/definitions/non-unique-string-array
@@ -150,6 +165,22 @@ patternProperties:
 required:
   - compatible
   - model
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,msm8953-sndcard
+    then:
+      required:
+        - reg
+        - reg-names
+    else:
+      properties:
+        reg: false
+        reg-names: false
+        speaker-enable-gpios: false
 
 additionalProperties: false
 

@@ -47,6 +47,13 @@ struct pvr_hwrt_data {
 	 */
 	struct pvr_fw_object *raa_obj;
 
+	/**
+	 * @pm_render_state_dev_addr: User-VM 40-bit GPU VA of the per-RT
+	 * 256 B PMRenderStateBuffer slice on Laguna (passed via
+	 * macrotile_array_dev_addr, 128 B-aligned).
+	 */
+	u64 pm_render_state_dev_addr;
+
 	/** @hwrt_dataset: Back pointer to owning HWRT dataset. */
 	struct pvr_hwrt_dataset *hwrt_dataset;
 };

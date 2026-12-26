@@ -68,6 +68,15 @@ static int get_frag_ctx_state_size(struct pvr_device *pvr_dev)
 			return err;
 	}
 
+	if (pvr_dev->laguna) {
+		u64 num_slots = (num_isp_store_registers << 1) | 1ULL;
+
+		if (WARN_ON(num_slots > 49ULL))
+			num_slots = 49ULL;
+
+		return PVR_LAGUNA_3DCTX_STATE_HDR_SIZE + num_slots * sizeof(u64);
+	}
+
 	return struct_size_t(struct rogue_fwif_frag_ctx_state,
 			     frag_reg_isp_store, num_isp_store_registers);
 }
@@ -76,6 +85,8 @@ static int get_ctx_state_size(struct pvr_device *pvr_dev, enum drm_pvr_job_type 
 {
 	switch (type) {
 	case DRM_PVR_JOB_TYPE_GEOMETRY:
+		if (pvr_dev->laguna)
+			return PVR_LAGUNA_TACTX_STATE_SIZE;
 		return sizeof(struct rogue_fwif_geom_ctx_state);
 	case DRM_PVR_JOB_TYPE_FRAGMENT:
 		return get_frag_ctx_state_size(pvr_dev);
@@ -739,7 +750,8 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
 						   sizeof(ufos[0]) * ufo_count, ufos, 0, 0);
 	}
 
-	if (job->type == DRM_PVR_JOB_TYPE_GEOMETRY && job->paired_job) {
+	if (job->type == DRM_PVR_JOB_TYPE_GEOMETRY && job->paired_job &&
+	    !queue->ctx->pvr_dev->laguna) {
 		struct rogue_fwif_cmd_geom *cmd = job->cmd;
 
 		/* Reference value for the partial render test is the current queue fence
@@ -1290,6 +1302,16 @@ void pvr_queue_job_push(struct pvr_job *job)
 static void reg_state_init(void *cpu_ptr, void *priv)
 {
 	struct pvr_queue *queue = priv;
+
+	if (queue->ctx->pvr_dev->laguna) {
+		if (queue->type == DRM_PVR_JOB_TYPE_GEOMETRY) {
+			struct pvr_laguna_fwif_tactx_state *tactx = cpu_ptr;
+
+			tactx->vdm_call_stack_pointer = 0;
+			tactx->vdm_call_stack_pointer_init = queue->callstack_addr;
+		}
+		return;
+	}
 
 	if (queue->type == DRM_PVR_JOB_TYPE_GEOMETRY) {
 		struct rogue_fwif_geom_ctx_state *geom_ctx_state_fw = cpu_ptr;

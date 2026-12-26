@@ -18,12 +18,18 @@
 
 #include <linux/bug.h>
 #include <linux/container_of.h>
+#include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/errno.h>
+#include <linux/gfp.h>
 #include <linux/gfp_types.h>
+#include <linux/kmemleak.h>
 #include <linux/kref.h>
 #include <linux/mutex.h>
+#include <linux/property.h>
+#include <linux/sizes.h>
 #include <linux/stddef.h>
+#include <linux/vmalloc.h>
 
 /**
  * DOC: Memory context
@@ -56,6 +62,18 @@ struct pvr_vm_context {
 	 * context.
 	 */
 	struct pvr_fw_object *fw_mem_ctx_obj;
+
+	/**
+	 * @pm_pc_page: Dedicated Laguna PM Page Catalog page (4 KiB).
+	 * Only allocated for userspace Laguna contexts.
+	 */
+	struct page *pm_pc_page;
+
+	/** @pm_pc_cpu: CPU mapping of @pm_pc_page. */
+	void *pm_pc_cpu;
+
+	/** @pm_pc_dma_addr: DMA address of @pm_pc_page. */
+	dma_addr_t pm_pc_dma_addr;
 
 	/** @ref_count: Reference count of object. */
 	struct kref ref_count;
@@ -107,7 +125,7 @@ void pvr_vm_dump_va(struct pvr_vm_context *vm_ctx, u64 device_addr,
 		dma_addr_t pc_pa = pvr_vm_get_page_table_root_addr(vm_ctx);
 
 		drm_err(from_pvr_device(vm_ctx->pvr_dev),
-			"MMU walk [%s]: va=%#llx pc_pa=%pad (vm lock busy)\n",
+			"Laguna MMU walk [%s]: va=%#llx pc_pa=%pad (vm lock busy)\n",
 			tag, device_addr, &pc_pa);
 		return;
 	}
@@ -535,6 +553,79 @@ static void pvr_gpuvm_free(struct drm_gpuvm *gpuvm)
 	kfree(to_pvr_vm_context(gpuvm));
 }
 
+/*
+ * Dedicated Laguna PM Page Catalog page (4 KiB, zeroed, DMA-mapped).
+ * Mirrors pvr_mmu.c pvr_mmu_backing_page_init()/fini(): alloc_page +
+ * vmap + dma_map_page, freed in reverse order, so the firmware never
+ * aliases the page-table root (pc_dev_paddr) as pc_pm_dev_paddr.
+ */
+static int
+pvr_vm_pm_pc_alloc(struct pvr_vm_context *vm_ctx)
+{
+	struct device *dev = from_pvr_device(vm_ctx->pvr_dev)->dev;
+	struct page *raw_page;
+	pgprot_t prot;
+	dma_addr_t dma_addr;
+	void *host_ptr;
+	int err;
+
+	raw_page = alloc_page(__GFP_ZERO | GFP_KERNEL);
+	if (!raw_page)
+		return -ENOMEM;
+
+	prot = PAGE_KERNEL;
+	if (device_get_dma_attr(dev) != DEV_DMA_COHERENT)
+		prot = pgprot_writecombine(prot);
+
+	host_ptr = vmap(&raw_page, 1, VM_MAP, prot);
+	if (!host_ptr) {
+		err = -ENOMEM;
+		goto err_free_page;
+	}
+
+	dma_addr = dma_map_page(dev, raw_page, 0, SZ_4K, DMA_BIDIRECTIONAL);
+	if (dma_mapping_error(dev, dma_addr)) {
+		err = -ENOMEM;
+		goto err_unmap_page;
+	}
+
+	vm_ctx->pm_pc_page = raw_page;
+	vm_ctx->pm_pc_cpu = host_ptr;
+	vm_ctx->pm_pc_dma_addr = dma_addr;
+	kmemleak_alloc(host_ptr, PAGE_SIZE, 1, GFP_KERNEL);
+
+	return 0;
+
+err_unmap_page:
+	vunmap(host_ptr);
+
+err_free_page:
+	__free_page(raw_page);
+
+	return err;
+}
+
+static void
+pvr_vm_pm_pc_free(struct pvr_vm_context *vm_ctx)
+{
+	struct device *dev;
+
+	if (!vm_ctx->pm_pc_page)
+		return;
+
+	dev = from_pvr_device(vm_ctx->pvr_dev)->dev;
+
+	dma_unmap_page(dev, vm_ctx->pm_pc_dma_addr, SZ_4K, DMA_BIDIRECTIONAL);
+
+	kmemleak_free(vm_ctx->pm_pc_cpu);
+	vunmap(vm_ctx->pm_pc_cpu);
+
+	__free_page(vm_ctx->pm_pc_page);
+
+	vm_ctx->pm_pc_page = NULL;
+	vm_ctx->pm_pc_cpu = NULL;
+}
+
 static const struct drm_gpuvm_ops pvr_vm_gpuva_ops = {
 	.vm_free = pvr_gpuvm_free,
 	.sm_step_map = pvr_vm_gpuva_map,
@@ -553,7 +644,7 @@ fw_mem_context_init(void *cpu_ptr, void *priv)
 
 		fw_mem_ctx->pc_dev_paddr = pc_dma_addr;
 		fw_mem_ctx->page_cat_base_reg_set = ROGUE_FW_BIF_INVALID_PCSET;
-		fw_mem_ctx->pc_pm_dev_paddr = pc_dma_addr;
+		fw_mem_ctx->pc_pm_dev_paddr = vm_ctx->pm_pc_dma_addr;
 	} else {
 		struct rogue_fwif_fwmemcontext *fw_mem_ctx = cpu_ptr;
 
@@ -617,12 +708,18 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
 			sizeof(struct pvr_laguna_fwif_fwmemcontext) :
 			sizeof(struct rogue_fwif_fwmemcontext);
 
+		if (pvr_dev->laguna) {
+			err = pvr_vm_pm_pc_alloc(vm_ctx);
+			if (err)
+				goto err_page_table_destroy;
+		}
+
 		err = pvr_fw_object_create(pvr_dev, fw_mem_ctx_size,
 					   pvr_dev->laguna ? 0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
 					   fw_mem_context_init, vm_ctx, &vm_ctx->fw_mem_ctx_obj);
 
 		if (err)
-			goto err_page_table_destroy;
+			goto err_pm_pc_free;
 	}
 
 	drm_gem_private_object_init(&pvr_dev->base, &vm_ctx->dummy_gem, 0);
@@ -635,6 +732,9 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
 	kref_init(&vm_ctx->ref_count);
 
 	return vm_ctx;
+
+err_pm_pc_free:
+	pvr_vm_pm_pc_free(vm_ctx);
 
 err_page_table_destroy:
 	pvr_mmu_context_destroy(vm_ctx->mmu_ctx);
@@ -660,6 +760,8 @@ pvr_vm_context_release(struct kref *ref_count)
 
 	if (vm_ctx->fw_mem_ctx_obj)
 		pvr_fw_object_destroy(vm_ctx->fw_mem_ctx_obj);
+
+	pvr_vm_pm_pc_free(vm_ctx);
 
 	pvr_vm_unmap_all(vm_ctx);
 
@@ -1025,7 +1127,47 @@ static const struct drm_pvr_heap pvr_heaps[] = {
 		.flags = 0,
 		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
 	},
+	[DRM_PVR_HEAP_PDS_INDIRECT] = {
+		.base = VOLCANIC_PDS_INDIRECT_HEAP_BASE,
+		.size = VOLCANIC_PDS_INDIRECT_HEAP_SIZE,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
+	[DRM_PVR_HEAP_VDM_DCE] = {
+		.base = VOLCANIC_VDM_DCE_HEAP_BASE,
+		.size = VOLCANIC_VDM_DCE_HEAP_SIZE,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
+	[DRM_PVR_HEAP_TEXTURE_STATE] = {
+		.base = VOLCANIC_TEXTURE_STATE_HEAP_BASE,
+		.size = VOLCANIC_TEXTURE_STATE_HEAP_SIZE,
+		.flags = 0,
+		.page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
+	},
 };
+
+static_assert(VOLCANIC_PDS_INDIRECT_HEAP_BASE == PVR_LAGUNA_PDS_INDIRECT_BASE);
+static_assert(BIT_ULL(35) >= VOLCANIC_VDM_DCE_HEAP_SIZE);
+static_assert(VOLCANIC_VDM_DCE_HEAP_BASE + VOLCANIC_VDM_DCE_HEAP_SIZE <=
+	      PVR_LAGUNA_FBCDC_STATE_BASE);
+static_assert(VOLCANIC_TEXTURE_STATE_HEAP_BASE == PVR_LAGUNA_TEXTURE_STATE_BASE);
+static_assert(VOLCANIC_TEXTURE_STATE_HEAP_BASE + VOLCANIC_TEXTURE_STATE_HEAP_SIZE <=
+	      ROGUE_VISTEST_HEAP_BASE);
+
+static bool pvr_heap_is_present(const struct pvr_device *pvr_dev, size_t heap_id)
+{
+	switch (heap_id) {
+	case DRM_PVR_HEAP_RGNHDR:
+		return PVR_HAS_QUIRK(pvr_dev, 63142);
+	case DRM_PVR_HEAP_PDS_INDIRECT:
+	case DRM_PVR_HEAP_VDM_DCE:
+	case DRM_PVR_HEAP_TEXTURE_STATE:
+		return !!pvr_dev->laguna;
+	default:
+		return true;
+	}
+}
 
 int
 pvr_static_data_areas_get(const struct pvr_device *pvr_dev,
@@ -1092,12 +1234,12 @@ pvr_heap_info_get(const struct pvr_device *pvr_dev,
 	if (query.heaps.count > ARRAY_SIZE(pvr_heaps))
 		query.heaps.count = ARRAY_SIZE(pvr_heaps);
 
-	/* Region header heap is only present if BRN63142 is present. */
+	/* Optional heaps report size 0 when not supported on this device. */
 	dest = query.heaps.array;
 	for (size_t i = 0; i < query.heaps.count; i++) {
 		struct drm_pvr_heap heap = pvr_heaps[i];
 
-		if (i == DRM_PVR_HEAP_RGNHDR && !PVR_HAS_QUIRK(pvr_dev, 63142))
+		if (!pvr_heap_is_present(pvr_dev, i))
 			heap.size = 0;
 
 		err = PVR_UOBJ_SET(dest, query.heaps.stride, heap);
@@ -1160,11 +1302,8 @@ pvr_find_heap_containing(struct pvr_device *pvr_dev, u64 start, u64 size)
 	 * range completely encompasses the given range.
 	 */
 	for (u32 heap_id = 0; heap_id < ARRAY_SIZE(pvr_heaps); heap_id++) {
-		/* Filter heaps that present only with an associated quirk */
-		if (heap_id == DRM_PVR_HEAP_RGNHDR &&
-		    !PVR_HAS_QUIRK(pvr_dev, 63142)) {
+		if (!pvr_heap_is_present(pvr_dev, heap_id))
 			continue;
-		}
 
 		if (pvr_heap_contains_range(&pvr_heaps[heap_id], start, end))
 			return &pvr_heaps[heap_id];
@@ -1192,9 +1331,30 @@ pvr_find_heap_containing(struct pvr_device *pvr_dev, u64 start, u64 size)
  *  * The PowerVR buffer object mapped at @device_addr if one exists, or
  *  * %NULL otherwise.
  */
+/**
+ * pvr_vm_find_gem_object_at() - Look up a buffer object from a given
+ *                               device-virtual address.
+ * @vm_ctx: [IN] Target VM context.
+ * @device_addr: [IN] Virtual device address to look up.
+ * @va_start_out: [OUT] Pointer to location to write the start of the
+ *                 mapped region. May be %NULL if not required.
+ * @gem_offset_out: [OUT] Pointer to location to write offset of the
+ *                    start of the mapped region within the buffer
+ *                    object. May be %NULL if not required.
+ * @mapped_size_out: [OUT] Pointer to location to write size of the
+ *                    mapped region. May be %NULL if not required.
+ *
+ * If successful, a reference will be taken on the buffer object. The
+ * caller must drop the reference with pvr_gem_object_put().
+ *
+ * Return:
+ *  * The PowerVR buffer object mapped at @device_addr if one exists, or
+ *  * %NULL otherwise.
+ */
 struct pvr_gem_object *
-pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx, u64 device_addr,
-		       u64 *mapped_offset_out, u64 *mapped_size_out)
+pvr_vm_find_gem_object_at(struct pvr_vm_context *vm_ctx, u64 device_addr,
+			  u64 *va_start_out, u64 *gem_offset_out,
+			  u64 *mapped_size_out)
 {
 	struct pvr_gem_object *pvr_obj;
 	struct drm_gpuva *va;
@@ -1208,8 +1368,10 @@ pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx, u64 device_addr,
 	pvr_obj = gem_to_pvr_gem(va->gem.obj);
 	pvr_gem_object_get(pvr_obj);
 
-	if (mapped_offset_out)
-		*mapped_offset_out = va->gem.offset;
+	if (va_start_out)
+		*va_start_out = va->va.addr;
+	if (gem_offset_out)
+		*gem_offset_out = va->gem.offset;
 	if (mapped_size_out)
 		*mapped_size_out = va->va.range;
 
@@ -1219,6 +1381,56 @@ pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx, u64 device_addr,
 
 err_unlock:
 	mutex_unlock(&vm_ctx->lock);
+
+	return NULL;
+}
+
+struct pvr_gem_object *
+pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx, u64 device_addr,
+		       u64 *mapped_offset_out, u64 *mapped_size_out)
+{
+	return pvr_vm_find_gem_object_at(vm_ctx, device_addr, NULL,
+					 mapped_offset_out, mapped_size_out);
+}
+
+/**
+ * pvr_vm_find_gem_object_in_file() - Look up a buffer object from a GPU
+ *                                    VA across all VM contexts of a file.
+ * @pvr_file: [IN] File owning the VM contexts.
+ * @device_addr: [IN] Virtual device address to look up.
+ * @va_start_out: [OUT] Pointer to location to write the start of the
+ *                 mapped region. May be %NULL if not required.
+ * @gem_offset_out: [OUT] Pointer to location to write offset of the
+ *                    start of the mapped region within the buffer
+ *                    object. May be %NULL if not required.
+ * @mapped_size_out: [OUT] Pointer to location to write size of the
+ *                    mapped region. May be %NULL if not required.
+ *
+ * If successful, a reference will be taken on the buffer object. The
+ * caller must drop the reference with pvr_gem_object_put().
+ *
+ * Return:
+ *  * The PowerVR buffer object mapped at @device_addr if one exists, or
+ *  * %NULL otherwise.
+ */
+struct pvr_gem_object *
+pvr_vm_find_gem_object_in_file(struct pvr_file *pvr_file, u64 device_addr,
+			       u64 *va_start_out, u64 *gem_offset_out,
+			       u64 *mapped_size_out)
+{
+	struct pvr_vm_context *vm_ctx;
+	unsigned long handle;
+
+	xa_for_each(&pvr_file->vm_ctx_handles, handle, vm_ctx) {
+		struct pvr_gem_object *pvr_obj;
+
+		pvr_obj = pvr_vm_find_gem_object_at(vm_ctx, device_addr,
+						    va_start_out,
+						    gem_offset_out,
+						    mapped_size_out);
+		if (pvr_obj)
+			return pvr_obj;
+	}
 
 	return NULL;
 }

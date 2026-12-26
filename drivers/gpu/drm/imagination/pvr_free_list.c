@@ -10,14 +10,13 @@
 
 #include <drm/drm_gem.h>
 #include <drm/drm_print.h>
+#include <linux/dma-direction.h>
+#include <linux/dma-mapping.h>
 #include <linux/slab.h>
 #include <linux/xarray.h>
 #include <uapi/drm/pvr_drm.h>
 
 #define FREE_LIST_ENTRY_SIZE sizeof(u32)
-
-#define FREE_LIST_ALIGNMENT \
-	((ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE / FREE_LIST_ENTRY_SIZE) - 1)
 
 #define FREE_LIST_MIN_PAGES 50
 #define FREE_LIST_MIN_PAGES_BRN66011 40
@@ -47,13 +46,25 @@ pvr_get_free_list_min_pages(struct pvr_device *pvr_dev)
 	return value;
 }
 
+static u32 free_list_page_alignment(const struct pvr_device *pvr_dev)
+{
+	u32 align_bytes = pvr_dev->laguna ?
+			  PVR_LAGUNA_FREELIST_ALIGN_BYTES :
+			  ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE;
+
+	return (align_bytes / FREE_LIST_ENTRY_SIZE) - 1;
+}
+
 static int
 free_list_create_kernel_structure(struct pvr_file *pvr_file,
 				  struct drm_pvr_ioctl_create_free_list_args *args,
 				  struct pvr_free_list *free_list)
 {
+	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
 	struct pvr_gem_object *free_list_obj;
 	struct pvr_vm_context *vm_ctx;
+	u32 fl_align = free_list_page_alignment(pvr_dev);
+	u64 required_size;
 	u64 free_list_size;
 	int err;
 
@@ -65,9 +76,13 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 	    (args->initial_num_pages == args->max_num_pages && args->grow_num_pages))
 		return -EINVAL;
 
-	if ((args->initial_num_pages & FREE_LIST_ALIGNMENT) ||
-	    (args->max_num_pages & FREE_LIST_ALIGNMENT) ||
-	    (args->grow_num_pages & FREE_LIST_ALIGNMENT))
+	if ((args->initial_num_pages & fl_align) ||
+	    (args->max_num_pages & fl_align) ||
+	    (args->grow_num_pages & fl_align))
+		return -EINVAL;
+
+	if (pvr_dev->laguna &&
+	    !IS_ALIGNED(args->free_list_gpu_addr, PVR_LAGUNA_FREELIST_ALIGN_BYTES))
 		return -EINVAL;
 
 	vm_ctx = pvr_vm_context_lookup(pvr_file, args->vm_context_handle);
@@ -81,9 +96,13 @@ free_list_create_kernel_structure(struct pvr_file *pvr_file,
 		goto err_put_vm_context;
 	}
 
+	required_size = (u64)args->max_num_pages * FREE_LIST_ENTRY_SIZE;
+	if (pvr_dev->laguna)
+		required_size += PVR_LAGUNA_FREELIST_PFN_OFFSET;
+
 	if ((free_list_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS) ||
 	    !(free_list_obj->flags & DRM_PVR_BO_PM_FW_PROTECT) ||
-	    free_list_size < (args->max_num_pages * FREE_LIST_ENTRY_SIZE)) {
+	    free_list_size < required_size) {
 		err = -EINVAL;
 		goto err_put_free_list_obj;
 	}
@@ -148,7 +167,7 @@ calculate_free_list_ready_pages_locked(struct pvr_free_list *free_list, u32 page
 	/*
 	 * The number of pages must be a multiple of the free list align size.
 	 */
-	ready_pages &= ~FREE_LIST_ALIGNMENT;
+	ready_pages &= ~free_list_page_alignment(free_list->pvr_dev);
 
 	return ready_pages;
 }
@@ -165,6 +184,55 @@ calculate_free_list_ready_pages(struct pvr_free_list *free_list, u32 pages)
 	mutex_unlock(&free_list->lock);
 
 	return ret;
+}
+
+static int
+pvr_free_list_sync_for_device_locked(struct pvr_free_list *free_list)
+{
+	struct device *dev = from_pvr_device(free_list->pvr_dev)->dev;
+	struct sg_table *sgt;
+
+	lockdep_assert_held(&free_list->lock);
+
+	sgt = pvr_gem_object_get_pages_sgt(free_list->obj);
+	if (IS_ERR(sgt))
+		return PTR_ERR(sgt);
+
+	dma_sync_sgtable_for_device(dev, sgt, DMA_BIDIRECTIONAL);
+
+	return 0;
+}
+
+static int
+pvr_laguna_free_list_write_state_locked(struct pvr_free_list *free_list,
+					u32 current_pages)
+{
+	struct pvr_laguna_fwif_freelist_state state = { 0 };
+	u64 base_dev_addr;
+	void *cpu_ptr;
+
+	lockdep_assert_held(&free_list->lock);
+
+	cpu_ptr = pvr_gem_object_vmap(free_list->obj);
+	if (IS_ERR(cpu_ptr))
+		return PTR_ERR(cpu_ptr);
+
+	base_dev_addr = free_list->free_list_gpu_addr +
+			PVR_LAGUNA_FREELIST_PFN_OFFSET;
+	state.current_dev_addr =
+		(base_dev_addr +
+		 ((u64)(free_list->max_pages - current_pages) *
+		  FREE_LIST_ENTRY_SIZE)) &
+		~((u64)PVR_LAGUNA_FREELIST_ALIGN_BYTES - 1);
+	state.current_stack_top = current_pages ? current_pages - 1 : 0;
+
+	memcpy(cpu_ptr, &state, sizeof(state));
+	/* Flush the indirect FreeListState header before FW/PM reads it. */
+	wmb();
+
+	pvr_gem_object_vunmap(free_list->obj);
+
+	return pvr_free_list_sync_for_device_locked(free_list);
 }
 
 static void
@@ -186,13 +254,10 @@ free_list_fw_init(void *cpu_ptr, void *priv)
 		fw_data->ready_pages = ready_pages;
 		fw_data->freelist_id = free_list->fw_id;
 		fw_data->grow_pending = 0;
-		fw_data->current_stack_top = fw_data->current_pages - 1;
-		fw_data->freelist_dev_addr = free_list->free_list_gpu_addr;
-		fw_data->current_dev_addr =
-			(fw_data->freelist_dev_addr +
-			 ((u64)(fw_data->max_pages - fw_data->current_pages) *
-			  FREE_LIST_ENTRY_SIZE)) &
-			~((u64)ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE - 1);
+		fw_data->base_dev_addr = free_list->free_list_gpu_addr +
+					 PVR_LAGUNA_FREELIST_PFN_OFFSET;
+		fw_data->freelist_state_dev_addr = free_list->free_list_gpu_addr;
+		fw_data->reserved_10 = 0;
 	} else {
 		struct rogue_fwif_freelist *fw_data = cpu_ptr;
 
@@ -288,13 +353,16 @@ pvr_free_list_insert_pages_locked(struct pvr_free_list *free_list,
 
 	pvr_gem_object_vunmap(free_list->obj);
 
-	return 0;
+	return pvr_free_list_sync_for_device_locked(free_list);
 }
 
 static int
 pvr_free_list_insert_node_locked(struct pvr_free_list_node *free_list_node)
 {
 	struct pvr_free_list *free_list = free_list_node->free_list;
+	u64 align_bytes = free_list->pvr_dev->laguna ?
+			  PVR_LAGUNA_FREELIST_ALIGN_BYTES :
+			  ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE;
 	struct sg_table *sgt;
 	u32 start_page;
 	u32 offset;
@@ -304,8 +372,9 @@ pvr_free_list_insert_node_locked(struct pvr_free_list_node *free_list_node)
 
 	start_page = free_list->max_pages - free_list->current_pages -
 		     free_list_node->num_pages;
-	offset = (start_page * FREE_LIST_ENTRY_SIZE) &
-		  ~((u64)ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE - 1);
+	offset = (start_page * FREE_LIST_ENTRY_SIZE) & ~(align_bytes - 1);
+	if (free_list->pvr_dev->laguna)
+		offset += PVR_LAGUNA_FREELIST_PFN_OFFSET;
 
 	sgt = drm_gem_shmem_get_pages_sgt(&free_list_node->mem_obj->base);
 	if (WARN_ON(IS_ERR(sgt)))
@@ -328,7 +397,7 @@ pvr_free_list_grow(struct pvr_free_list *free_list, u32 num_pages)
 
 	mutex_lock(&free_list->lock);
 
-	if (num_pages & FREE_LIST_ALIGNMENT) {
+	if (num_pages & free_list_page_alignment(pvr_dev)) {
 		err = -EINVAL;
 		goto err_unlock;
 	}
@@ -472,7 +541,30 @@ pvr_free_list_create(struct pvr_file *pvr_file,
 	if (err < 0)
 		goto err_fw_struct_cleanup;
 
+	if (free_list->pvr_dev->laguna) {
+		/* pvr_free_list_grow() already subtracted ready_pages from
+		 * current_pages, matching fw_data->current_pages from
+		 * free_list_fw_init(). Pass it through directly; subtracting
+		 * ready_pages again here desynced the FreeListState buffer.
+		 */
+		mutex_lock(&free_list->lock);
+		err = pvr_laguna_free_list_write_state_locked(free_list,
+							      free_list->current_pages);
+		mutex_unlock(&free_list->lock);
+		if (err < 0)
+			goto err_free_mem_blocks;
+	}
+
 	return free_list;
+
+err_free_mem_blocks: {
+	struct pvr_free_list_node *node, *tmp;
+
+	list_for_each_entry_safe(node, tmp, &free_list->mem_block_list, node) {
+		list_del(&node->node);
+		pvr_free_list_free_node(node);
+	}
+}
 
 err_fw_struct_cleanup:
 	WARN_ON(pvr_fw_structure_cleanup(free_list->pvr_dev,
@@ -617,7 +709,9 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
 	if (pvr_dev->laguna) {
 		struct pvr_laguna_fwif_freelist *lfw = (void *)free_list->fw_data;
 
-		lfw->current_stack_top = lfw->current_pages - 1;
+		WARN_ON(pvr_laguna_free_list_write_state_locked(free_list,
+								free_list->current_pages));
+		lfw->reserved_10 = 0;
 		lfw->allocated_page_count = 0;
 		lfw->allocated_mmu_page_count = 0;
 	} else {
@@ -629,11 +723,21 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
 
 	/* Reset the state of any associated HWRTs. */
 	list_for_each_entry(hwrt_data, &free_list->hwrt_list, freelist_node) {
-		struct rogue_fwif_hwrtdata *hwrt_fw_data = pvr_fw_object_vmap(hwrt_data->fw_obj);
+		void *hwrt_fw_map = pvr_fw_object_vmap(hwrt_data->fw_obj);
 
-		if (!WARN_ON(IS_ERR(hwrt_fw_data))) {
-			hwrt_fw_data->state = ROGUE_FWIF_RTDATA_STATE_HWR;
-			hwrt_fw_data->hwrt_data_flags &= ~HWRTDATA_HAS_LAST_GEOM;
+		if (!WARN_ON(IS_ERR(hwrt_fw_map))) {
+			if (pvr_dev->laguna) {
+				struct pvr_laguna_fwif_hwrtdata *laguna_hwrt = hwrt_fw_map;
+
+				laguna_hwrt->state = ROGUE_FWIF_RTDATA_STATE_HWR;
+				laguna_hwrt->list_type = 0;
+				laguna_hwrt->hwrt_data_flags &= ~HWRTDATA_HAS_LAST_GEOM;
+			} else {
+				struct rogue_fwif_hwrtdata *hwrt_fw_data = hwrt_fw_map;
+
+				hwrt_fw_data->state = ROGUE_FWIF_RTDATA_STATE_HWR;
+				hwrt_fw_data->hwrt_data_flags &= ~HWRTDATA_HAS_LAST_GEOM;
+			}
 		}
 
 		pvr_fw_object_vunmap(hwrt_data->fw_obj);

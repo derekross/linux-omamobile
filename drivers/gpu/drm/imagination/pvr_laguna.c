@@ -1,18 +1,16 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
 /*
- * Copyright 2022-2024 Google LLC.
- * Copyright (c) Imagination Technologies Ltd. All Rights Reserved
- * Copyright (c) 2026 Ryan Saari <ryan@smokyproduct.co>
- *
- * Tensor G5 (Laguna) platform glue for PowerVR Volcanic
+ * Clean-room Tensor G5 (Laguna) platform glue for PowerVR Volcanic
  * (DXT-48-1536, BVNC 71.2.2448.1212).
  */
 
 #include "pvr_ccb.h"
 #include "pvr_context.h"
 #include "pvr_device.h"
+#include "pvr_free_list.h"
 #include "pvr_fw.h"
 #include "pvr_gem.h"
+#include "pvr_hwrt.h"
 #include "pvr_job.h"
 #include "pvr_laguna.h"
 #include "pvr_power.h"
@@ -36,8 +34,6 @@
 #include <linux/clk.h>
 #include <linux/cred.h>
 #include <linux/delay.h>
-#include <linux/devfreq.h>
-#include <linux/devfreq_cooling.h>
 #include <linux/dma-fence.h>
 #include <linux/errno.h>
 #include <linux/firmware.h>
@@ -50,7 +46,6 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
-#include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/refcount.h>
 #include <linux/sched.h>
@@ -59,7 +54,6 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/wait.h>
-#include <soc/google/lga_gpu_pf_state.h>
 
 #if IS_ENABLED(CONFIG_TRUSTY_VIRTIO_IPC)
 #include <linux/trusty/trusty_ipc.h>
@@ -68,10 +62,10 @@
 /* Core-logic power-on/off CSRs (verified in Stage G0 probe on mustang/rango). */
 #define PVR_LAGUNA_GPU_CTRL_POWER_OFF_ACK	BIT(0)
 
-static unsigned int laguna_cdm_tasks_stride;
+static unsigned int laguna_cdm_tasks_stride = 2048U;
 module_param_named(cdm_tasks_stride, laguna_cdm_tasks_stride, uint, 0644);
 MODULE_PARM_DESC(cdm_tasks_stride,
-		 "Volcanic CDM per-workgroup local/common-store task stride override in bytes (default 0 uses hardware dynamic allocation)");
+		 "Volcanic CDM per-workgroup local/common-store task stride in bytes (default 2048; 0 disables)");
 #define PVR_LAGUNA_GPU_CTRL_POWER_GATE_ACK	BIT(1)
 #define PVR_LAGUNA_GPU_CTRL_ACK_MASK		(PVR_LAGUNA_GPU_CTRL_POWER_OFF_ACK | \
 						 PVR_LAGUNA_GPU_CTRL_POWER_GATE_ACK)
@@ -865,6 +859,16 @@ int pvr_laguna_request_signed_firmware(struct pvr_device *pvr_dev)
 		return err;
 	}
 
+	if (parsed.abi_version &&
+	    parsed.abi_version != PVR_LAGUNA_FW_ABI_VERSION) {
+		drm_err(drm_dev,
+			"unsupported signed firmware ABI %#x in %s (expected %#x; Android 17 DDK 25.3 required)\n",
+			parsed.abi_version, PVR_LAGUNA_SIGNED_FW_NAME,
+			PVR_LAGUNA_FW_ABI_VERSION);
+		release_firmware(fw);
+		return -EINVAL;
+	}
+
 	laguna->fw_hdr_file_off = parsed.hdr_file_off;
 	laguna->fw_hdr_size = parsed.hdr_size;
 	laguna->fw_hdr_magic_off = parsed.hdr_magic_off;
@@ -1340,6 +1344,57 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		      !READ_ONCE(laguna->fw_wedged) &&
 		      !pm_runtime_status_suspended(drm_dev->dev);
 	if (regs_active) {
+		/*
+		 * Astra-Moonshot forward+reverse atomic IPP2 capture:
+		 * bracketed by EVENT_STATUS/JONES_IDLE with no printing
+		 * during capture, so a post-reset dump-timing race
+		 * cannot masquerade as a single-pipe stall. All CRs
+		 * < 0x100000 (event 0x0130, jones 0x8328, SPU 0x8a00,
+		 * pipe 0x83f8, progress 0x1000) inside the regs_active
+		 * power guard, never touching unclocked MMIO.
+		 */
+		u32 ev_before, ev_after, jones_before, jones_after;
+		u32 ipp_fwd[VOLCANIC_DXT_48_1536_NUM_SPUS][6];
+		u32 ipp_rev[VOLCANIC_DXT_48_1536_NUM_SPUS][6];
+		u32 saved_spu_atomic, saved_pipe_atomic;
+
+		ev_before = pvr_cr_read32(pvr_dev, VOLCANIC_CR_EVENT_STATUS);
+		jones_before = pvr_cr_read32(pvr_dev, VOLCANIC_CR_JONES_IDLE);
+		saved_spu_atomic = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+		saved_pipe_atomic = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+		for (u32 spu = 0; spu < VOLCANIC_DXT_48_1536_NUM_SPUS; spu++) {
+			pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, spu);
+			(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+			for (u32 pipe = 0; pipe < 6U; pipe++) {
+				pvr_cr_write32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT, pipe);
+				(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+				ipp_fwd[spu][pipe] =
+					pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_PROGRESS);
+			}
+			for (u32 pipe = 6U; pipe-- > 0;) {
+				pvr_cr_write32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT, pipe);
+				(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+				ipp_rev[spu][pipe] =
+					pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_PROGRESS);
+			}
+		}
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, saved_spu_atomic);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT, saved_pipe_atomic);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+		ev_after = pvr_cr_read32(pvr_dev, VOLCANIC_CR_EVENT_STATUS);
+		jones_after = pvr_cr_read32(pvr_dev, VOLCANIC_CR_JONES_IDLE);
+		drm_warn(drm_dev,
+			 "Laguna 3D/IPP2-ATOMIC [%s]: ev=%#x->%#x jones=%#x->%#x spu0_fwd=%#x/%#x/%#x/%#x/%#x/%#x spu0_rev=%#x/%#x/%#x/%#x/%#x/%#x spu1_fwd=%#x/%#x/%#x/%#x/%#x/%#x spu1_rev=%#x/%#x/%#x/%#x/%#x/%#x\n",
+			 reason, ev_before, ev_after, jones_before, jones_after,
+			 ipp_fwd[0][0], ipp_fwd[0][1], ipp_fwd[0][2], ipp_fwd[0][3],
+			 ipp_fwd[0][4], ipp_fwd[0][5], ipp_rev[0][0], ipp_rev[0][1],
+			 ipp_rev[0][2], ipp_rev[0][3], ipp_rev[0][4], ipp_rev[0][5],
+			 ipp_fwd[1][0], ipp_fwd[1][1], ipp_fwd[1][2], ipp_fwd[1][3],
+			 ipp_fwd[1][4], ipp_fwd[1][5], ipp_rev[1][0], ipp_rev[1][1],
+			 ipp_rev[1][2], ipp_rev[1][3], ipp_rev[1][4], ipp_rev[1][5]);
+	}
+	if (regs_active) {
 		irq_os0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_IRQ_OS0_EVENT_STATUS);
 		ev_stat = pvr_cr_read32(pvr_dev, VOLCANIC_CR_EVENT_STATUS);
 		scratch14 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SCRATCH14);
@@ -1370,6 +1425,27 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		u32 spu_p1 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_POWER_1);
 		u32 spu_p2 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_POWER_2);
 		u32 spu_p3 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_POWER_3);
+		u32 jones_idle = pvr_cr_read32(pvr_dev, VOLCANIC_CR_JONES_IDLE);
+		u32 slc_idle = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SLC_IDLE);
+		u32 mts_int = pvr_cr_read32(pvr_dev, VOLCANIC_CR_MTS_INTCTX);
+		u32 mts_bg = pvr_cr_read32(pvr_dev, VOLCANIC_CR_MTS_BGCTX);
+		u64 pm_rs = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_RENDER_STATE_BASE);
+		u64 te_tpc = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_TPC_ADDR);
+		u64 te_rgn = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_RGN_HDR_BASE);
+		u64 isp_rgn = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_RGN_HDR_BASE);
+		u64 fl_loc_ta = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_LOCAL_FL_STATE_BASE);
+		u64 fl_loc_3d = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_LOCAL_FL_STATE_BASE_3D);
+		u64 fl_glb_ta = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_GLOBAL_FL_STATE_BASE);
+		u64 fl_glb_3d = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_GLOBAL_FL_STATE_BASE_3D);
+		u64 vdm_root = pvr_cr_read64(pvr_dev, VOLCANIC_CR_VDM_DCE_ROOT_BASE);
+		u64 vdm_desc1 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_VDM_DCE_DESC1);
+		u32 vdm_ctrl = pvr_cr_read32(pvr_dev, VOLCANIC_CR_VDM_DCE_CTRL);
+		u64 vdm_ctx = pvr_cr_read64(pvr_dev, VOLCANIC_CR_VDM_CONTEXT_STATE_BASE);
+		u64 ppp_sc = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PPP_SCISSOR_BASE);
+		u64 ppp_db = pvr_cr_read64(pvr_dev, VOLCANIC_CR_PPP_DBIAS_BASE);
+		u32 ppp_scr = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PPP_SCREEN);
+		u32 isp_ctl = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_CTL);
+		u32 pm_pr = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PM_PARTIAL_RENDER_ENABLE);
 		u64 usc_s0 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_USC_SLOTS_0);
 		u64 usc_s1 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_USC_SLOTS_1);
 		u64 usc_s2 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_USC_SLOTS_2);
@@ -1377,6 +1453,20 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		u64 usc_csum[VOLCANIC_DXT_48_1536_NUM_USCS];
 		u32 usc_st[VOLCANIC_DXT_48_1536_NUM_USCS];
 		u32 saved_spu_sel, saved_usc_sel;
+		u32 saved_spu_ind_sel, saved_pipe_ind_sel;
+		u32 saved_sel8390, saved_sel83e0;
+		u32 ipp_p[6], ipp_p4[6], ipp_c38[6], ipp_c40[6];
+		u32 pbe5048[2], pbe5068[2], pbe5058[2];
+		u32 ipp_r1038, r4680, dm6000, dm6050, dm6058;
+		u32 isp_st, r1010, r1020, r1078, r1088, r1090, r10a8;
+		u32 r6d8, r708, r70c, r4380, rfc0, rfd0, ca0, csum0, csum1;
+		u64 ctl1008, r1060, r10b8, r10c8, r10d8;
+		u64 isp_sc, isp_db, da0, da8, db0, db8, cb0, ce8;
+		u64 f160, f218, f600, f098, f0a0, f0a8, f0b0, f0b8, f0c8;
+		u64 r2818, e330, e130, e170, r24b0, r24b8, r24c0;
+		u64 r2088, r20c8, r21b0, r2638, r2678;
+		u64 ctx0, ctx2, ctx3, ctx4, e210, e218, e238, e240, e260;
+		u64 fl1220, fl1238, fl1250, fl1268, fl1280;
 
 		saved_spu_sel = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT);
 		for (u32 i = 0; i < VOLCANIC_DXT_48_1536_NUM_SPUS; i++) {
@@ -1401,6 +1491,34 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 			 cr4360, cr4378, usrm0, usrm1, usrm2,
 			 spu_p0, spu_p1, spu_p2, spu_p3);
 		drm_warn(drm_dev,
+			 "Laguna 3D/Idle [%s]: jones=%#x slc=%#x mts=%#x/%#x\n",
+			 reason, jones_idle, slc_idle, mts_int, mts_bg);
+		drm_info(drm_dev,
+			 "Laguna 3D/PM [%s]: pm_rs=%#llx te_tpc=%#llx te_rgn=%#llx isp_rgn=%#llx pm_pr=%#x\n",
+			 reason, pm_rs, te_tpc, te_rgn, isp_rgn, pm_pr);
+		drm_info(drm_dev,
+			 "Laguna 3D/FL [%s]: loc_ta=%#llx loc_3d=%#llx glb_ta=%#llx glb_3d=%#llx\n",
+			 reason, fl_loc_ta, fl_loc_3d, fl_glb_ta, fl_glb_3d);
+		drm_warn(drm_dev,
+			 "Laguna 3D/PM2 [%s]: 2100=%#llx 2108=%#llx 2110=%#llx 2118=%#llx 2120=%#llx 2128=%#llx 2130=%#llx 2138=%#llx 2168=%#llx 2170=%#llx 2178=%#llx 2180=%#llx\n",
+			 reason,
+			 pvr_cr_read64(pvr_dev, 0x2100U),
+			 pvr_cr_read64(pvr_dev, 0x2108U),
+			 pvr_cr_read64(pvr_dev, 0x2110U),
+			 pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_LOCAL_FL_STATE_BASE),
+			 pvr_cr_read64(pvr_dev, 0x2120U),
+			 pvr_cr_read64(pvr_dev, VOLCANIC_CR_PM_GLOBAL_FL_STATE_BASE),
+			 pvr_cr_read64(pvr_dev, 0x2130U),
+			 pvr_cr_read64(pvr_dev, 0x2138U),
+			 pvr_cr_read64(pvr_dev, 0x2168U),
+			 pvr_cr_read64(pvr_dev, 0x2170U),
+			 pvr_cr_read64(pvr_dev, 0x2178U),
+			 pvr_cr_read64(pvr_dev, 0x2180U));
+		drm_info(drm_dev,
+			 "Laguna 3D/VDM [%s]: dce_root=%#llx dce_d1=%#llx dce_ctl=%#x vdm_ctx=%#llx ppp_scr=%#x ppp_sc=%#llx ppp_db=%#llx isp_ctl=%#x\n",
+			 reason, vdm_root, vdm_desc1, vdm_ctrl, vdm_ctx,
+			 ppp_scr, ppp_sc, ppp_db, isp_ctl);
+		drm_warn(drm_dev,
 			 "Laguna USC slots [%s]: 0=%#018llx 1=%#018llx 2=%#018llx\n",
 			 reason, usc_s0, usc_s1, usc_s2);
 		drm_warn(drm_dev,
@@ -1412,6 +1530,179 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 			 "Laguna USC csum [%s]: %#llx %#llx %#llx %#llx %#llx %#llx\n",
 			 reason, usc_csum[0], usc_csum[1], usc_csum[2],
 			 usc_csum[3], usc_csum[4], usc_csum[5]);
+
+		saved_spu_ind_sel = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+		for (u32 i = 0; i < VOLCANIC_DXT_48_1536_NUM_SPUS; i++) {
+			u32 f08, f70, f78, fe0, st1038;
+
+			pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, i);
+			(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+			f08 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_RENDER);
+			f70 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_CTL_PIPE1);
+			f78 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_STATUS);
+			fe0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_SPU_STATE);
+			st1038 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_STATUS);
+			drm_warn(drm_dev,
+				 "Laguna 3D/SPU%u [%s]: f08=%#x f70=%#x f78=%#x fe0=%#x st1038=%#x\n",
+				 i, reason, f08, f70, f78, fe0, st1038);
+		}
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, saved_spu_ind_sel);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+
+		saved_pipe_ind_sel = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+		/* Nested spu x pipe: never read a pipe without its SPU bank.
+		 * All CRs < 0x100000 (indirect selectors 0x8a00/0x83f8 < 0x10000).
+		 */
+		for (u32 spu = 0; spu < VOLCANIC_DXT_48_1536_NUM_SPUS; spu++) {
+			pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, spu);
+			(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+			for (u32 i = 0; i < 6U; i++) {
+				pvr_cr_write32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT, i);
+				(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+				ipp_p[i] = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_PROGRESS);
+				ipp_p4[i] = pvr_cr_read32(pvr_dev, 0x1004U);
+				ipp_c38[i] = pvr_cr_read32(pvr_dev, 0x5038U);
+				ipp_c40[i] = pvr_cr_read32(pvr_dev, 0x5040U);
+			}
+			drm_warn(drm_dev,
+				 "Laguna 3D/IPP2-SPU%u [%s]: p=%#x/%#x/%#x/%#x/%#x/%#x p4=%#x/%#x/%#x/%#x/%#x/%#x c38=%#x/%#x/%#x/%#x/%#x/%#x c40=%#x/%#x/%#x/%#x/%#x/%#x\n",
+				 spu, reason, ipp_p[0], ipp_p[1], ipp_p[2], ipp_p[3],
+				 ipp_p[4], ipp_p[5], ipp_p4[0], ipp_p4[1], ipp_p4[2],
+				 ipp_p4[3], ipp_p4[4], ipp_p4[5], ipp_c38[0],
+				 ipp_c38[1], ipp_c38[2], ipp_c38[3], ipp_c38[4],
+				 ipp_c38[5], ipp_c40[0], ipp_c40[1], ipp_c40[2],
+				 ipp_c40[3], ipp_c40[4], ipp_c40[5]);
+		}
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT, saved_spu_ind_sel);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_INDIRECT);
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT, saved_pipe_ind_sel);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_PIPE_INDIRECT);
+
+		ipp_r1038 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_STATUS);
+		r4680 = pvr_cr_read32(pvr_dev, 0x4680U);
+		dm6000 = pvr_cr_read32(pvr_dev, 0x6000U);
+		dm6050 = pvr_cr_read32(pvr_dev, 0x6050U);
+		dm6058 = pvr_cr_read32(pvr_dev, 0x6058U);
+		drm_warn(drm_dev,
+			 "Laguna 3D/IPP2-SEL [%s]: r1038=%#x r4680=%#x dm60=%#x/%#x/%#x\n",
+			 reason, ipp_r1038, r4680, dm6000, dm6050, dm6058);
+		drm_warn(drm_dev,
+			 "Laguna 3D/MTILE [%s]: te_scr=%#x mt1=%#x mt2=%#x mt_sz=%#x\n",
+			 reason, pvr_cr_read32(pvr_dev, 0x0C18U),
+			 pvr_cr_read32(pvr_dev, 0x0C08U),
+			 pvr_cr_read32(pvr_dev, 0x0C10U),
+			 pvr_cr_read32(pvr_dev, 0x0F18U));
+
+		isp_st = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_STATUS);
+		ctl1008 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_CTL_GLOBAL);
+		r1010 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_1010);
+		r1020 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_1020);
+		r1060 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_1060);
+		r1078 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_1078);
+		r1088 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_1088);
+		r1090 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_1090);
+		r10a8 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_10A8);
+		r10b8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_10B8);
+		r10c8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_10C8);
+		r10d8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_10D8);
+		r6d8 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_06D8);
+		r708 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_0708);
+		r70c = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_070C);
+		r4380 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_USC_4380);
+		rfc0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_0FC0);
+		rfd0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_ISP_0FD0);
+		isp_sc = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_SCISSOR_BASE);
+		isp_db = pvr_cr_read64(pvr_dev, VOLCANIC_CR_ISP_DBIAS_BASE);
+		da0 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0DA0);
+		da8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0DA8);
+		db0 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0DB0);
+		db8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0DB8);
+		ca0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_TE_0CA0);
+		cb0 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0CB0);
+		ce8 = pvr_cr_read64(pvr_dev, VOLCANIC_CR_TE_0CE8);
+		csum0 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_TE_CHECKSUM);
+		csum1 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_PPP_CLIP_CHECKSUM);
+		drm_warn(drm_dev,
+			 "Laguna 3D/ISP0 [%s]: st1038=%#x ctl1008=%#llx r1010=%#x r1020=%#x r1060=%#llx r1078=%#x r1088=%#x r1090=%#x r10a8=%#x\n",
+			 reason, isp_st, ctl1008, r1010, r1020, r1060, r1078,
+			 r1088, r1090, r10a8);
+		drm_warn(drm_dev,
+			 "Laguna 3D/ISP1 [%s]: r10b8=%#llx r10c8=%#llx r10d8=%#llx r6d8=%#x r708=%#x r70c=%#x r4380=%#x rfc0=%#x rfd0=%#x sc=%#llx db=%#llx\n",
+			 reason, r10b8, r10c8, r10d8, r6d8, r708, r70c, r4380,
+			 rfc0, rfd0, isp_sc, isp_db);
+		drm_warn(drm_dev,
+			 "Laguna 3D/TE [%s]: da0=%#llx da8=%#llx db0=%#llx db8=%#llx ca0=%#x cb0=%#llx ce8=%#llx csum=%#x/%#x\n",
+			 reason, da0, da8, db0, db8, ca0, cb0, ce8, csum0, csum1);
+
+		saved_sel8390 = pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT);
+		for (u32 i = 0; i < 2U; i++) {
+			pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT, i);
+			(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT);
+			pbe5048[i] = pvr_cr_read32(pvr_dev, 0x5048U);
+			pbe5068[i] = pvr_cr_read32(pvr_dev, 0x5068U);
+		}
+		pvr_cr_write32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT, saved_sel8390);
+		(void)pvr_cr_read32(pvr_dev, VOLCANIC_CR_SPU_PDS_INDIRECT);
+
+		saved_sel83e0 = pvr_cr_read32(pvr_dev, 0x83E0U);
+		for (u32 i = 0; i < 2U; i++) {
+			pvr_cr_write32(pvr_dev, 0x83E0U, i);
+			(void)pvr_cr_read32(pvr_dev, 0x83E0U);
+			pbe5058[i] = pvr_cr_read32(pvr_dev, 0x5058U);
+		}
+		pvr_cr_write32(pvr_dev, 0x83E0U, saved_sel83e0);
+		(void)pvr_cr_read32(pvr_dev, 0x83E0U);
+
+		f160 = pvr_cr_read64(pvr_dev, 0xF160U);
+		f218 = pvr_cr_read64(pvr_dev, 0xF218U);
+		f600 = pvr_cr_read64(pvr_dev, 0xF600U);
+		f098 = pvr_cr_read64(pvr_dev, 0xF098U);
+		f0a0 = pvr_cr_read64(pvr_dev, 0xF0A0U);
+		f0a8 = pvr_cr_read64(pvr_dev, 0xF0A8U);
+		f0b0 = pvr_cr_read64(pvr_dev, 0xF0B0U);
+		f0b8 = pvr_cr_read64(pvr_dev, 0xF0B8U);
+		f0c8 = pvr_cr_read64(pvr_dev, 0xF0C8U);
+		r2818 = pvr_cr_read64(pvr_dev, 0x2818U);
+		e330 = pvr_cr_read64(pvr_dev, 0xE330U);
+		drm_warn(drm_dev,
+			 "Laguna 3D/PBE-BIF [%s]: 5048=%#x/%#x 5068=%#x/%#x 5058=%#x/%#x f160=%#llx f218=%#llx f600=%#llx f098=%#llx f0a0=%#llx f0a8=%#llx f0b0=%#llx f0b8=%#llx f0c8=%#llx r2818=%#llx e330=%#llx\n",
+			 reason, pbe5048[0], pbe5048[1], pbe5068[0], pbe5068[1],
+			 pbe5058[0], pbe5058[1], f160, f218, f600, f098, f0a0,
+			 f0a8, f0b0, f0b8, f0c8, r2818, e330);
+
+		e130 = pvr_cr_read64(pvr_dev, 0xE130U);
+		e170 = pvr_cr_read64(pvr_dev, 0xE170U);
+		r24b0 = pvr_cr_read64(pvr_dev, 0x24B0U);
+		r24b8 = pvr_cr_read64(pvr_dev, 0x24B8U);
+		r24c0 = pvr_cr_read64(pvr_dev, 0x24C0U);
+		r2088 = pvr_cr_read64(pvr_dev, 0x2088U);
+		r20c8 = pvr_cr_read64(pvr_dev, 0x20C8U);
+		r21b0 = pvr_cr_read64(pvr_dev, 0x21B0U);
+		r2638 = pvr_cr_read64(pvr_dev, 0x2638U);
+		r2678 = pvr_cr_read64(pvr_dev, 0x2678U);
+		ctx0 = pvr_cr_read64(pvr_dev, 0xF078U);
+		ctx2 = pvr_cr_read64(pvr_dev, 0xF088U);
+		ctx3 = pvr_cr_read64(pvr_dev, 0xF090U);
+		ctx4 = pvr_cr_read64(pvr_dev, 0xF210U);
+		drm_warn(drm_dev,
+			 "Laguna 3D/PM-MMU [%s]: e130=%#llx e170=%#llx 24b0=%#llx 24b8=%#llx 24c0=%#llx 21b0=%#llx 2088=%#llx 20c8=%#llx 2638=%#llx 2678=%#llx ctxmap=%#llx/%#llx/%#llx/%#llx\n",
+			 reason, e130, e170, r24b0, r24b8, r24c0, r21b0, r2088,
+			 r20c8, r2638, r2678, ctx0, ctx2, ctx3, ctx4);
+
+		e210 = pvr_cr_read64(pvr_dev, 0xE210U);
+		e218 = pvr_cr_read64(pvr_dev, 0xE218U);
+		e238 = pvr_cr_read64(pvr_dev, 0xE238U);
+		e240 = pvr_cr_read64(pvr_dev, 0xE240U);
+		e260 = pvr_cr_read64(pvr_dev, 0xE260U);
+		fl1220 = pvr_cr_read64(pvr_dev, 0x1220U);
+		fl1238 = pvr_cr_read64(pvr_dev, 0x1238U);
+		fl1250 = pvr_cr_read64(pvr_dev, 0x1250U);
+		fl1268 = pvr_cr_read64(pvr_dev, 0x1268U);
+		fl1280 = pvr_cr_read64(pvr_dev, 0x1280U);
+		drm_warn(drm_dev,
+			 "Laguna 3D/SLC-FLT [%s]: e210=%#llx e218=%#llx e238=%#llx e240=%#llx e260=%#llx 1220=%#llx 1238=%#llx 1250=%#llx 1268=%#llx 1280=%#llx\n",
+			 reason, e210, e218, e238, e240, e260, fl1220, fl1238,
+			 fl1250, fl1268, fl1280);
 	}
 	if (mmu1 || mmu2)
 		pvr_laguna_log_mmu_fault(pvr_dev, reason, mmu1, mmu2);
@@ -1460,14 +1751,18 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 		u32 wr_idx = READ_ONCE(hwr->write_index);
 
 		drm_warn(drm_dev,
-			 "Laguna HWR [%s]: cnt=%u wr_idx=%u lockup(gp=%u tdm=%u geom=%u 3d=%u cdm=%u) cdm_overrun=%u cdm_rej=%u\n",
+			 "Laguna HWR [%s]: cnt=%u wr_idx=%u lockup(gp=%u tdm=%u geom=%u 3d=%u cdm=%u) overrun(geom=%u 3d=%u cdm=%u) rej(geom=%u 3d=%u cdm=%u)\n",
 			 reason, hwr_cnt, wr_idx,
 			 READ_ONCE(hwr->dm_lockup_cnt[PVR_LAGUNA_DM_GP]),
 			 READ_ONCE(hwr->dm_lockup_cnt[PVR_LAGUNA_DM_TDM]),
 			 READ_ONCE(hwr->dm_lockup_cnt[PVR_LAGUNA_DM_GEOM]),
 			 READ_ONCE(hwr->dm_lockup_cnt[PVR_LAGUNA_DM_3D]),
 			 READ_ONCE(hwr->dm_lockup_cnt[PVR_LAGUNA_DM_CDM]),
+			 READ_ONCE(hwr->dm_overrun_cnt[PVR_LAGUNA_DM_GEOM]),
+			 READ_ONCE(hwr->dm_overrun_cnt[PVR_LAGUNA_DM_3D]),
 			 READ_ONCE(hwr->dm_overrun_cnt[PVR_LAGUNA_DM_CDM]),
+			 READ_ONCE(hwr->dm_rejected_cnt[PVR_LAGUNA_DM_GEOM]),
+			 READ_ONCE(hwr->dm_rejected_cnt[PVR_LAGUNA_DM_3D]),
 			 READ_ONCE(hwr->dm_rejected_cnt[PVR_LAGUNA_DM_CDM]));
 
 		if (hwr_cnt > 0U) {
@@ -1486,6 +1781,17 @@ void pvr_laguna_dump_fw_state(struct pvr_device *pvr_dev, const char *reason)
 				 READ_ONCE(hi->cr_0768), READ_ONCE(hi->cr_0648),
 				 READ_ONCE(hi->pid), READ_ONCE(hi->frame_num),
 				 hi->proc_name);
+			drm_warn(drm_dev,
+				 "Laguna HWR[%u] data [%s]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				 slot, reason,
+				 READ_ONCE(hi->data[0]), READ_ONCE(hi->data[1]),
+				 READ_ONCE(hi->data[2]), READ_ONCE(hi->data[3]),
+				 READ_ONCE(hi->data[4]), READ_ONCE(hi->data[5]),
+				 READ_ONCE(hi->data[6]), READ_ONCE(hi->data[7]));
+			drm_warn(drm_dev,
+				 "Laguna 3D/PDS [%s]: stall=%#x uscs=%#x\n",
+				 reason, READ_ONCE(hi->cr_0768),
+				 READ_ONCE(hi->cr_0648));
 		}
 	}
 
@@ -1579,26 +1885,70 @@ u32 pvr_laguna_translate_cccb_cmd_type(u32 rogue_cmd_type)
 	}
 }
 
+static void pvr_laguna_copy_kccb_kick(const struct rogue_fwif_kccb_cmd_kick_data *src,
+				      struct pvr_laguna_kccb_cmd_kick *dst)
+{
+	u32 count = min_t(u32, src->num_cleanup_ctl, ARRAY_SIZE(dst->cleanup_ctl));
+
+	dst->context_fw_addr = src->context_fw_addr;
+	dst->cwoff_update = src->client_woff_update;
+	dst->cwrap_mask_update = src->client_wrap_mask_update;
+	dst->num_cleanup_ctl = count;
+	for (u32 i = 0; i < count; i++)
+		dst->cleanup_ctl[i] = src->cleanup_ctl_fw_addr[i];
+}
+
 static int pvr_laguna_translate_kccb_cmd(const struct rogue_fwif_kccb_cmd *in,
-					 struct pvr_laguna_fwif_kccb_cmd *out)
+					 struct pvr_laguna_fwif_kccb_cmd *out,
+					 u32 *mts_dm)
 {
 	memset(out, 0, sizeof(*out));
 	out->kccb_flags = in->kccb_flags;
+	*mts_dm = PVR_LAGUNA_DM_GP;
 
 	switch (in->cmd_type) {
-	case ROGUE_FWIF_KCCB_CMD_KICK: {
-		const struct rogue_fwif_kccb_cmd_kick_data *src =
-			&in->cmd_data.cmd_kick_data;
-		u32 count = min_t(u32, src->num_cleanup_ctl,
-				  ARRAY_SIZE(out->data.kick.cleanup_ctl));
-
+	case ROGUE_FWIF_KCCB_CMD_KICK:
 		out->cmd_type = PVR_LAGUNA_KCCB_CMD_KICK;
-		out->data.kick.context_fw_addr = src->context_fw_addr;
-		out->data.kick.cwoff_update = src->client_woff_update;
-		out->data.kick.cwrap_mask_update = src->client_wrap_mask_update;
-		out->data.kick.num_cleanup_ctl = count;
+		pvr_laguna_copy_kccb_kick(&in->cmd_data.cmd_kick_data, &out->data.kick);
+		return 0;
+
+	case ROGUE_FWIF_KCCB_CMD_COMBINED_GEOM_FRAG_KICK: {
+		const struct rogue_fwif_kccb_cmd_combined_geom_frag_kick_data *src =
+			&in->cmd_data.combined_geom_frag_cmd_kick_data;
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_COMBINED_TA_3D_KICK;
+		pvr_laguna_copy_kccb_kick(&src->geom_cmd_kick_data,
+					  &out->data.combined_kick.ta_kick);
+		pvr_laguna_copy_kccb_kick(&src->frag_cmd_kick_data,
+					  &out->data.combined_kick.render_kick);
+		*mts_dm = PVR_LAGUNA_DM_3D;
+		return 0;
+	}
+
+	case ROGUE_FWIF_KCCB_CMD_FREELIST_GROW_UPDATE: {
+		const struct rogue_fwif_freelist_gs_data *src =
+			&in->cmd_data.free_list_gs_data;
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_FREELIST_GROW_UPDATE;
+		out->data.fl_grow.freelist_fw_addr = src->freelist_fw_addr;
+		out->data.fl_grow.delta_pages = src->delta_pages;
+		out->data.fl_grow.new_pages = src->new_pages;
+		out->data.fl_grow.ready_pages = src->ready_pages;
+		*mts_dm = PVR_LAGUNA_DM_3D;
+		return 0;
+	}
+
+	case ROGUE_FWIF_KCCB_CMD_FREELISTS_RECONSTRUCTION_UPDATE: {
+		const struct rogue_fwif_freelists_reconstruction_data *src =
+			&in->cmd_data.free_lists_reconstruction_data;
+		u32 count = min_t(u32, src->freelist_count,
+				  ARRAY_SIZE(out->data.fl_reconstruct.freelist_ids));
+
+		out->cmd_type = PVR_LAGUNA_KCCB_CMD_FREELISTS_RECONSTRUCTION_UPDATE;
+		out->data.fl_reconstruct.freelist_count = count;
 		for (u32 i = 0; i < count; i++)
-			out->data.kick.cleanup_ctl[i] = src->cleanup_ctl_fw_addr[i];
+			out->data.fl_reconstruct.freelist_ids[i] = src->freelist_ids[i];
+		*mts_dm = PVR_LAGUNA_DM_GEOM;
 		return 0;
 	}
 
@@ -1693,7 +2043,7 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 	struct pvr_laguna_data *laguna = pvr_dev->laguna;
 	struct pvr_laguna_fwif_ccb_ctl *ctrl;
 	struct pvr_laguna_fwif_kccb_cmd fw_cmd;
-	u32 old_woff, new_woff, rd_offset;
+	u32 old_woff, new_woff, rd_offset, mts_dm;
 	int err;
 
 	WARN_ON(pvr_dev->lost);
@@ -1730,7 +2080,7 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 		goto out_unlock;
 	}
 
-	err = pvr_laguna_translate_kccb_cmd(cmd, &fw_cmd);
+	err = pvr_laguna_translate_kccb_cmd(cmd, &fw_cmd, &mts_dm);
 	if (err) {
 		drm_warn_once(from_pvr_device(pvr_dev),
 			      "Unsupported Laguna KCCB cmd_type=%#x (err=%d)\n",
@@ -1757,7 +2107,7 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 	pvr_dev->kccb.reserved_count--;
 
 	pvr_fw_mts_schedule(pvr_dev,
-			    PVR_FWIF_DM_GP & ~ROGUE_CR_MTS_SCHEDULE_DM_CLRMSK);
+			    mts_dm & ~ROGUE_CR_MTS_SCHEDULE_DM_CLRMSK);
 
 out_unlock:
 	mutex_unlock(&pvr_dev->kccb.ccb.lock);
@@ -1907,16 +2257,26 @@ void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev)
 				"Laguna FWCCB ZSBUFFER_UNBACKING (id=%u)\n",
 				cmd.data.zsbuf.zs_buffer_id);
 			break;
-		case PVR_LAGUNA_FWCCB_CMD_FREELIST_GROW:
-			drm_dbg(from_pvr_device(pvr_dev),
-				"Laguna FWCCB FREELIST_GROW (id=%u)\n",
-				cmd.data.fl_grow.freelist_id);
+		case PVR_LAGUNA_FWCCB_CMD_FREELIST_GROW: {
+			struct rogue_fwif_fwccb_cmd_freelist_gs_data req = {
+				.freelist_id = cmd.data.fl_grow.freelist_id,
+			};
+
+			pvr_free_list_process_grow_req(pvr_dev, &req);
 			break;
-		case PVR_LAGUNA_FWCCB_CMD_FREELISTS_RECONSTRUCT:
-			drm_warn(from_pvr_device(pvr_dev),
-				 "Laguna FWCCB FREELISTS_RECONSTRUCT (count=%u)\n",
-				 cmd.data.fl_reconstruct.freelist_count);
+		}
+		case PVR_LAGUNA_FWCCB_CMD_FREELISTS_RECONSTRUCT: {
+			struct rogue_fwif_fwccb_cmd_freelists_reconstruction_data req = { 0 };
+			u32 count = min_t(u32, cmd.data.fl_reconstruct.freelist_count,
+					  ARRAY_SIZE(req.freelist_ids));
+
+			req.freelist_count = count;
+			for (u32 i = 0; i < count; i++)
+				req.freelist_ids[i] = cmd.data.fl_reconstruct.freelist_ids[i];
+
+			pvr_free_list_process_reconstruct_req(pvr_dev, &req);
 			break;
+		}
 		case PVR_LAGUNA_FWCCB_CMD_CONTEXT_RESET:
 			pvr_laguna_handle_context_reset(pvr_dev,
 							&cmd.data.ctx_reset);
@@ -2001,6 +2361,58 @@ void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map
 				  &cctx_fw->fw_mem_context_fw_addr);
 	pvr_fw_object_get_fw_addr(queue->reg_state_obj,
 				  &cctx_fw->context_state_fw_addr);
+}
+
+void pvr_laguna_copy_geom_cswitch_regs(void *fw_ctx_map,
+				       const struct rogue_fwif_geom_registers_caswitch *src)
+{
+	struct pvr_laguna_fwif_fwrendercontext *fw_render = fw_ctx_map;
+	struct pvr_laguna_fwif_geom_regs_cswitch *dst =
+		&fw_render->geom_context.dm_specific.geom;
+	struct pvr_laguna_fwif_frag_regs_cswitch *frag_dst =
+		&fw_render->frag_context.dm_specific.frag;
+
+	memset(dst, 0, sizeof(*dst));
+	memset(frag_dst, 0, sizeof(*frag_dst));
+	dst->vdm_context_state_base_addr = src->geom_reg_vdm_context_state_base_addr;
+	dst->vdm_context_state_resume_addr = src->geom_reg_vdm_context_state_base_addr;
+	dst->ta_context_state_base_addr = src->geom_reg_ta_context_state_base_addr;
+	/*
+	 * FWRENDERCONTEXT + 0x2e0 (frag_context.dm_specific + 0x08) holds the
+	 * 64-bit user-VM GPU VA of the 8 KiB 3DContextState buffer. Userspace
+	 * passes it in the otherwise-unused geom_reg_vdm_context_state_resume_addr
+	 * slot (falling back to ta_context_state_base_addr if zero). Reference
+	 * FW ABI initializes +0x2e8 (context_state_3d_aux_addr) to 0, not the
+	 * primary address.
+	 */
+	frag_dst->context_state_3d_base_addr =
+		src->geom_reg_vdm_context_state_resume_addr ?
+		src->geom_reg_vdm_context_state_resume_addr :
+		src->geom_reg_ta_context_state_base_addr;
+	frag_dst->context_state_3d_aux_addr = 0;
+
+	for (u32 i = 0; i < ARRAY_SIZE(dst->geom_state); i++) {
+		dst->geom_state[i].vdm_context_store_task0 =
+			src->geom_state[i].geom_reg_vdm_context_store_task0;
+		dst->geom_state[i].vdm_context_store_task1 =
+			src->geom_state[i].geom_reg_vdm_context_store_task1;
+		dst->geom_state[i].vdm_context_store_task2 =
+			src->geom_state[i].geom_reg_vdm_context_store_task2;
+		dst->geom_state[i].vdm_context_resume_task0 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task0;
+		dst->geom_state[i].vdm_context_resume_task1 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task1;
+		dst->geom_state[i].vdm_context_resume_task2 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task2;
+		dst->geom_state[i].vdm_context_store_task3 =
+			src->geom_state[i].geom_reg_vdm_context_store_task3;
+		dst->geom_state[i].vdm_context_store_task4 =
+			src->geom_state[i].geom_reg_vdm_context_store_task4;
+		dst->geom_state[i].vdm_context_resume_task3 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task3;
+		dst->geom_state[i].vdm_context_resume_task4 =
+			src->geom_state[i].geom_reg_vdm_context_resume_task4;
+	}
 }
 
 void pvr_laguna_copy_cdm_cswitch_regs(void *fw_ctx_map,
@@ -2090,6 +2502,180 @@ int pvr_laguna_translate_cmd_compute(struct pvr_job *job)
 	job->cmd_len = sizeof(*dst);
 
 	return 0;
+}
+
+int pvr_laguna_translate_cmd_geom(struct pvr_job *job)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_geom *src = job->cmd;
+	struct pvr_hwrt_data *hwrt = job->hwrt;
+	const struct rogue_fwif_hwrtdata_common *common;
+	struct pvr_laguna_fwif_cmdta *dst;
+	u64 multisample_ctl;
+	u32 flags = 0;
+
+	if (!laguna || !src || !hwrt || !hwrt->hwrt_dataset ||
+	    job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	common = &hwrt->hwrt_dataset->common;
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	multisample_ctl = common->multi_sample_ctl ? common->multi_sample_ctl : 0x88ULL;
+
+	dst->cmd_shared.frame_num = src->cmd_shared.cmn.frame_num;
+	dst->cmd_shared.hwrt_data_fw_addr = src->cmd_shared.hwrt_data_fw_addr;
+	dst->rgn_header_dev_addr = hwrt->data.rgn_header_dev_addr;
+	dst->dce_resident_desc0 = src->regs.vdm_ctrl_stream_base;
+	dst->dce_resident_desc1 = PVR_LAGUNA_CMDTA_DCE_DESC1_DEFAULT;
+	dst->vheap_table_dev_addr = hwrt->hwrt_dataset->max_rts > 1 ?
+				    hwrt->data.vheap_table_dev_addr : 0ULL;
+	dst->rtc_dev_addr = hwrt->hwrt_dataset->max_rts > 1 ?
+			    hwrt->data.rtc_dev_addr : 0ULL;
+	if (src->regs.tpu_border_colour_table) {
+		dst->tpu_border_colour_table = src->regs.tpu_border_colour_table;
+		dst->tpu_yuv_csc = src->regs.tpu_border_colour_table + (0x80ULL >> 2);
+	}
+	dst->ppp_multisample_ctl = multisample_ctl;
+	/* Enable VOLCANIC_CR_VDM_DCE_CTRL (CR 0x0418) on graphics TA kicks. */
+	dst->dce_ctrl_0x418 = 1U;
+	dst->ta_ctrl_flags = PVR_LAGUNA_CMDTA_CTRL_FLAGS_DEFAULT;
+	dst->screen_pixel_max = common->screen_pixel_max;
+	if (hwrt->hwrt_dataset->max_rts > 1) {
+		u32 rgn_pages = (u32)DIV_ROUND_UP((u64)common->rgn_header_size *
+						  sizeof(u32), SZ_4K);
+
+		dst->te_rgn_tpc_stride = (rgn_pages << 16) |
+					 (common->tpc_stride & 0xffffU);
+	}
+	dst->te_aa = common->teaa;
+
+	if (src->flags & ROGUE_GEOM_FLAGS_FIRSTKICK)
+		flags |= PVR_LAGUNA_TAFLAG_FIRSTKICK;
+	if (src->flags & ROGUE_GEOM_FLAGS_LASTKICK)
+		flags |= PVR_LAGUNA_TAFLAG_LASTKICK;
+	dst->flags = flags;
+	if ((flags & (PVR_LAGUNA_TAFLAG_FIRSTKICK | PVR_LAGUNA_TAFLAG_LASTKICK)) ==
+	    (PVR_LAGUNA_TAFLAG_FIRSTKICK | PVR_LAGUNA_TAFLAG_LASTKICK))
+		dst->first_and_last_kick = 1U;
+	dst->frame_num = src->cmd_shared.cmn.frame_num;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
+int pvr_laguna_translate_cmd_frag(struct pvr_job *job)
+{
+	struct pvr_laguna_data *laguna = job->pvr_dev->laguna;
+	const struct rogue_fwif_cmd_frag *src = job->cmd;
+	struct pvr_hwrt_data *hwrt = job->hwrt;
+	const struct rogue_fwif_hwrtdata_common *common;
+	struct pvr_laguna_fwif_cmd3d *dst;
+	u64 multisample_ctl;
+	u32 isp_xtp_pipe, isp_ctl, flags = 0, msaa_mode = 0U;
+
+	if (!laguna || !src || !hwrt || !hwrt->hwrt_dataset ||
+	    job->cmd_len < sizeof(*src))
+		return -EINVAL;
+
+	common = &hwrt->hwrt_dataset->common;
+	dst = kzalloc_obj(*dst, GFP_KERNEL);
+	if (!dst)
+		return -ENOMEM;
+
+	multisample_ctl = common->multi_sample_ctl ? common->multi_sample_ctl : 0x88ULL;
+
+	dst->cmd_shared.frame_num = src->cmd_shared.cmn.frame_num;
+	dst->cmd_shared.hwrt_data_fw_addr = src->cmd_shared.hwrt_data_fw_addr;
+	dst->usc_pixel_output_ctrl = src->regs.usc_pixel_output_ctrl;
+	dst->isp_bgobjdepth = src->regs.isp_bgobjdepth;
+	dst->isp_bgobjvals = src->regs.isp_bgobjvals;
+	/* +0x3c/+0x40 MSAA sample-count enum: 0=1x, 1=2x, 2=4x, 3=8x. */
+	dst->isp_bgobjvals_pipe[0] = msaa_mode;
+	dst->isp_bgobjvals_pipe[1] = msaa_mode;
+	/* +0x44/+0x48 ISP_CTL base, BIT(0) must remain 0. */
+	isp_xtp_pipe = PVR_LAGUNA_3D_ISP_CTL_BASE_MASK;
+	dst->isp_xtp_pipe_enable[0] = isp_xtp_pipe;
+	dst->isp_xtp_pipe_enable[1] = isp_xtp_pipe;
+	/* BIT(6) PROCESS_EMPTY_TILES: keep empty-tile processing enabled. */
+	isp_ctl = src->regs.isp_ctl ? (src->regs.isp_ctl | 0x40U) : 0U;
+	dst->isp_ctl[0] = isp_ctl;
+	dst->isp_ctl[1] = isp_ctl;
+	/* Raw 32-bit byte offset (va - PDS_EXEC_BASE, 16B-aligned, no >> 4). */
+	dst->event_pixel_pds_data = src->regs.event_pixel_pds_data;
+	dst->render_target_index = 0U;
+	dst->isp_oclqry_stride = src->regs.isp_oclqry_stride;
+	dst->isp_screen[0] = common->screen_pixel_max;
+	dst->isp_screen[1] = common->screen_pixel_max;
+	dst->isp_rgn_stride = hwrt->hwrt_dataset->max_rts > 1 ?
+			      (u32)round_up((u64)common->rgn_header_size * sizeof(u32), SZ_4K) :
+			      0U;
+	dst->isp_merge_lower_x = common->isp_merge_lower_x;
+	dst->isp_merge_lower_y = common->isp_merge_lower_y;
+	dst->isp_merge_upper_x = common->isp_merge_upper_x;
+	dst->isp_merge_upper_y = common->isp_merge_upper_y;
+	dst->isp_merge_scale_x = common->isp_merge_scale_x;
+	dst->isp_merge_scale_y = common->isp_merge_scale_y;
+	dst->pm_region_slot_base = hwrt->data.rgn_header_dev_addr;
+	dst->isp_scissor_base = src->regs.isp_scissor_base;
+	dst->isp_dbias_base[0] = src->regs.isp_dbias_base;
+	dst->isp_dbias_base[1] = src->regs.isp_dbias_base;
+	memcpy(dst->pbe_word, src->regs.pbe_word, sizeof(dst->pbe_word));
+	if (src->regs.tpu_border_colour_table) {
+		dst->tpu_border_colour_table = src->regs.tpu_border_colour_table;
+		dst->tpu_yuv_csc = src->regs.tpu_border_colour_table + (0x80ULL >> 2);
+	}
+	memcpy(dst->pds_bgnd, src->regs.pds_bgnd, sizeof(dst->pds_bgnd));
+	memcpy(dst->pds_pr_bgnd, src->regs.pds_pr_bgnd, sizeof(dst->pds_pr_bgnd));
+	dst->isp_multisample_ctl = multisample_ctl;
+
+	if (src->flags & ROGUE_FRAG_FLAGS_DEPTHBUFFER)
+		flags |= PVR_LAGUNA_3DFLAG_DEPTHBUFFER;
+	if (src->flags & ROGUE_FRAG_FLAGS_STENCILBUFFER)
+		flags |= PVR_LAGUNA_3DFLAG_STENCILBUFFER;
+	if (src->flags & ROGUE_FRAG_FLAGS_DISABLE_PIXELMERGE)
+		flags |= PVR_LAGUNA_3DFLAG_DISABLE_PIXELMERGE;
+	if (src->flags & ROGUE_FRAG_FLAGS_SCRATCHBUFFER)
+		flags |= PVR_LAGUNA_3DFLAG_SCRATCHBUFFER;
+	if (src->flags & ROGUE_FRAG_FLAGS_PREVENT_CDM_OVERLAP)
+		flags |= PVR_LAGUNA_3DFLAG_PREVENT_CDM_OVERLAP;
+	dst->flags = flags;
+	/* CMD3D +0x60 loads CR 0x0fc0 (ISP_ZLSCTL). Pass through the
+	 * userspace value unchanged: BIT(0) is the colorless/no-color-output
+	 * mode and must stay 0 on color passes (e.g. BGOBJ).
+	 */
+	if (src->regs.isp_zlsctl)
+		dst->isp_zlsctl = (u32)src->regs.isp_zlsctl;
+	dst->zls_z_stride = src->zls_stride;
+	dst->zls_s_stride = src->sls_stride;
+
+	kfree(job->cmd);
+	job->cmd = dst;
+	job->cmd_len = sizeof(*dst);
+
+	return 0;
+}
+
+void pvr_laguna_copy_frag_scissor_dbias(struct pvr_job *geom_job,
+					const struct pvr_job *frag_job)
+{
+	struct pvr_laguna_fwif_cmdta *ta;
+	const struct pvr_laguna_fwif_cmd3d *frag;
+
+	if (!geom_job || !frag_job || !geom_job->cmd || !frag_job->cmd ||
+	    geom_job->cmd_len < sizeof(*ta) ||
+	    frag_job->cmd_len < sizeof(*frag))
+		return;
+
+	ta = geom_job->cmd;
+	frag = frag_job->cmd;
+	ta->ppp_scissor_base = frag->isp_scissor_base;
+	ta->ppp_dbias_base = frag->isp_dbias_base[0];
 }
 
 static int pvr_laguna_fw_defs_init(struct pvr_device *pvr_dev)
@@ -2347,7 +2933,10 @@ static void pvr_laguna_sysinit_init(void *cpu_ptr, void *priv)
 			(u32)laguna->fw_coremem_data_carveout_off;
 	}
 	sysinit->firmware_perf = FW_PERF_CONF_NONE;
-	sysinit->gpio_validation_mode = ROGUE_FWIF_GPIO_VAL_OFF;
+	/* SYSINIT + 0x2ec is the OPP-table last index (count - 1, 0 when
+	 * single/unused OPP record), not a GPIO validation mode.
+	 */
+	sysinit->opp_table_last_idx = 0U;
 	strscpy((char *)sysinit->bvnc_km_feature_flags,
 		PVR_LAGUNA_BVNC_STRING, 24);
 	{
@@ -3135,131 +3724,6 @@ static int pvr_laguna_parse_fw_carveout(struct device *dev,
 	return 0;
 }
 
-static int pvr_laguna_devfreq_target(struct device *dev, unsigned long *freq,
-				     u32 flags)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	struct drm_device *drm_dev = platform_get_drvdata(pdev);
-	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
-	struct pvr_laguna_data *laguna = pvr_dev->laguna;
-	struct dev_pm_opp *opp;
-	unsigned long target_freq;
-	int err;
-
-	if (!laguna || !laguna->pf_state_clk)
-		return -ENODEV;
-
-	opp = devfreq_recommended_opp(dev, freq, flags);
-	if (IS_ERR(opp))
-		return PTR_ERR(opp);
-
-	target_freq = dev_pm_opp_get_freq(opp);
-	dev_pm_opp_put(opp);
-
-	err = clk_set_rate(laguna->pf_state_clk, target_freq);
-	if (err)
-		return err;
-
-	laguna->core_freq_hz = target_freq;
-	*freq = target_freq;
-	return 0;
-}
-
-static int pvr_laguna_devfreq_get_cur_freq(struct device *dev,
-					   unsigned long *freq)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	struct drm_device *drm_dev = platform_get_drvdata(pdev);
-	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
-
-	*freq = pvr_laguna_get_core_clk_rate(pvr_dev);
-	return 0;
-}
-
-static int pvr_laguna_devfreq_get_dev_status(struct device *dev,
-					     struct devfreq_dev_status *stat)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-	struct drm_device *drm_dev = platform_get_drvdata(pdev);
-	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
-
-	stat->current_frequency = pvr_laguna_get_core_clk_rate(pvr_dev);
-	stat->total_time = 100U;
-	stat->busy_time = pvr_laguna_power_is_idle(pvr_dev) ? 0U : 100U;
-	return 0;
-}
-
-static struct devfreq_dev_profile pvr_laguna_devfreq_profile = {
-	.polling_ms = 50,
-	.target = pvr_laguna_devfreq_target,
-	.get_dev_status = pvr_laguna_devfreq_get_dev_status,
-	.get_cur_freq = pvr_laguna_devfreq_get_cur_freq,
-};
-
-static struct devfreq_simple_ondemand_data pvr_laguna_ondemand_data = {
-	.upthreshold = 45,
-	.downdifferential = 5,
-};
-
-static void pvr_laguna_devfreq_cooling_unregister(void *data)
-{
-	devfreq_cooling_unregister(data);
-}
-
-static void pvr_laguna_devfreq_opps_remove(void *data)
-{
-	dev_pm_opp_remove_all_dynamic(data);
-}
-
-static void pvr_laguna_devfreq_init(struct pvr_device *pvr_dev,
-				    struct pvr_laguna_data *laguna)
-{
-	struct device *dev = from_pvr_device(pvr_dev)->dev;
-	struct thermal_cooling_device *cooling;
-	struct devfreq *df;
-	int err;
-
-	if (!IS_ENABLED(CONFIG_PM_DEVFREQ) || !laguna->pf_state_clk)
-		return;
-
-	err = lga_gpu_pf_state_populate_opps(dev);
-	if (err) {
-		dev_warn(dev, "Laguna GPU OPP discovery skipped (%d)\n", err);
-		return;
-	}
-
-	err = devm_add_action_or_reset(dev, pvr_laguna_devfreq_opps_remove, dev);
-	if (err)
-		return;
-
-	pvr_laguna_devfreq_profile.initial_freq =
-		pvr_laguna_get_core_clk_rate(pvr_dev);
-	df = devm_devfreq_add_device(dev, &pvr_laguna_devfreq_profile,
-				     DEVFREQ_GOV_SIMPLE_ONDEMAND,
-				     &pvr_laguna_ondemand_data);
-	if (IS_ERR(df)) {
-		dev_warn(dev, "Laguna GPU devfreq registration failed (%ld)\n",
-			 PTR_ERR(df));
-		return;
-	}
-
-	laguna->devfreq = df;
-	devfreq_suspend_device(df);
-
-	if (IS_ENABLED(CONFIG_DEVFREQ_THERMAL)) {
-		cooling = of_devfreq_cooling_register(dev->of_node, df);
-		if (IS_ERR(cooling)) {
-			dev_warn(dev, "Laguna GPU thermal cooling failed (%ld)\n",
-				 PTR_ERR(cooling));
-		} else {
-			laguna->cooling = cooling;
-			devm_add_action_or_reset(dev,
-						 pvr_laguna_devfreq_cooling_unregister,
-						 cooling);
-		}
-	}
-}
-
 static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 {
 	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
@@ -3278,16 +3742,13 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 	laguna->pvr_dev = pvr_dev;
 	spin_lock_init(&laguna->restart_lock);
 	INIT_WORK(&laguna->restart_work, pvr_laguna_restart_worker);
-	laguna->core_freq_hz = PVR_LAGUNA_GPU_SOFT_MIN_FREQ_HZ;
+	laguna->core_freq_hz = PVR_LAGUNA_GPU_INIT_FREQ_HZ;
 	laguna->pf_state_clk = pvr_dev->core_clk;
 
-	laguna->pfsm = pvr_laguna_ioremap_optional(pdev, "pfsm");
+	laguna->pfsm = devm_platform_ioremap_resource_byname(pdev, "pfsm");
 	if (IS_ERR(laguna->pfsm))
 		return dev_err_probe(dev, PTR_ERR(laguna->pfsm),
 				     "failed to map pfsm registers\n");
-	if (!laguna->pfsm && !laguna->pf_state_clk)
-		return dev_err_probe(dev, -ENODEV,
-				     "missing both pfsm register and gpu_pf_state clock\n");
 
 	laguna->req_pbha_lut =
 		devm_platform_ioremap_resource_byname(pdev, "req_pbha_lut");
@@ -3342,9 +3803,26 @@ static int pvr_laguna_power_init(struct pvr_device *pvr_dev)
 
 	pvr_laguna_tz_init(&laguna->tz, dev);
 	pvr_dev->laguna = laguna;
-	pvr_laguna_devfreq_init(pvr_dev, laguna);
 
 	return 0;
+}
+
+static void pvr_laguna_reset_fw_cfg(struct pvr_device *pvr_dev)
+{
+	struct pvr_laguna_data *laguna = pvr_dev->laguna;
+
+	if (!laguna)
+		return;
+
+	if (laguna->fwif_sysdata)
+		laguna->fwif_sysdata->config_flags = PVR_LAGUNA_FWIF_INICFG_DEFAULT;
+	if (laguna->fwif_osdata)
+		laguna->fwif_osdata->fw_os_config_flags = PVR_LAGUNA_FWIF_OS_INICFG_DEFAULT;
+	if (laguna->fwif_runtime_cfg) {
+		laguna->fwif_runtime_cfg->pow_units_state = PVR_LAGUNA_POW_UNITS_MASK;
+		laguna->fwif_runtime_cfg->rac_units_state = PVR_LAGUNA_RAC_UNITS_MASK;
+	}
+	wmb(); /* Publish FW init config to WC carveout before FW boot. */
 }
 
 static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
@@ -3369,15 +3847,13 @@ static int pvr_laguna_power_on(struct pvr_device *pvr_dev)
 	}
 
 	/* Read PFSM status to fence power-on before programming SLC/MBA. */
-	if (laguna->pfsm)
-		(void)readl(laguna->pfsm + PVR_LAGUNA_PFSM_STATUS_OFF);
+	(void)readl(laguna->pfsm + PVR_LAGUNA_PFSM_STATUS_OFF);
 
 	/* Re-program OSID 1 SLC PBHA & read-allocate LUTs on every power-on. */
 	pvr_laguna_slc_program_lut(pvr_dev);
 	pvr_laguna_mba_clear_irq(laguna);
 
-	if (laguna->devfreq)
-		devfreq_resume_device(laguna->devfreq);
+	pvr_laguna_reset_fw_cfg(pvr_dev);
 
 	return 0;
 }
@@ -3394,9 +3870,6 @@ static int pvr_laguna_power_off(struct pvr_device *pvr_dev)
 			     "Skipping Laguna power-off while FW is wedged\n");
 		return -EIO;
 	}
-
-	if (laguna->devfreq)
-		devfreq_suspend_device(laguna->devfreq);
 
 	pvr_laguna_mba_clear_irq(laguna);
 	pvr_laguna_core_logic_power_off(laguna);

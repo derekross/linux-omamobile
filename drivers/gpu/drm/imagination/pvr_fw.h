@@ -33,7 +33,7 @@ struct pvr_fw_object {
 	/** @gem: GEM object backing the FW object. */
 	struct pvr_gem_object *gem;
 
-	/** @carveout_cpu: CPU mapping when backed by a static FW carveout. */
+	/** @carveout_cpu: CPU mapping when backed by a static FW carveout (Laguna). */
 	void *carveout_cpu;
 
 	/** @carveout_phys: Physical address when backed by a static FW carveout. */

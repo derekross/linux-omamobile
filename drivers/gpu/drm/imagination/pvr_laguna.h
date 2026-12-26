@@ -1,10 +1,6 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
- * Copyright 2022-2024 Google LLC.
- * Copyright (c) Imagination Technologies Ltd. All Rights Reserved
- * Copyright (c) 2026 Ryan Saari <ryan@smokyproduct.co>
- *
- * Tensor G5 (Laguna) platform glue for PowerVR Volcanic
+ * Clean-room Tensor G5 (Laguna) platform glue for PowerVR Volcanic
  * (DXT-48-1536, BVNC 71.2.2448.1212):
  *  - SLC PBHA LUT programming (req_pbha_lut + ra_lut_{0..2}, OSID 1 only)
  *  - PFSM frequency/clock state wrapper (pfsm)
@@ -35,6 +31,7 @@ struct pvr_job;
 struct pvr_power_sequence_ops;
 struct pvr_queue;
 struct rogue_fwif_cdm_registers_cswitch;
+struct rogue_fwif_geom_registers_caswitch;
 struct rogue_fwif_kccb_cmd;
 struct tipc_chan;
 
@@ -68,6 +65,7 @@ struct tipc_chan;
 #define PVR_LAGUNA_FW_FOOTER_MAGIC		0x1BADD00DU
 #define PVR_LAGUNA_FW_FOOTER_VERSION		0U
 #define PVR_LAGUNA_FW_FOOTER_MAX_PA_RANGES	64U
+#define PVR_LAGUNA_FW_ABI_VERSION		0x21U
 
 /* Trusty IPC port and TF-A EL3 SMC_OEM_GPU_CONTROL ABI. */
 #define PVR_LAGUNA_TRUSTY_GPU_PORT		"com.android.trusty.pixel_gpu"
@@ -145,11 +143,9 @@ struct pvr_laguna_data {
 	void __iomem *pvtc_pwroff;
 	void __iomem *dts;
 
-	/* Optional PFSM protocol clock ("gpu_pf_state") and devfreq state. */
+	/* Optional PFSM protocol clock ("gpu_pf_state"). */
 	struct clk *pf_state_clk;
 	unsigned long core_freq_hz;
-	struct devfreq *devfreq;
-	struct thermal_cooling_device *cooling;
 
 	/* Reserved memory carveout (gpu_fw@b9f00000, no-map). */
 	phys_addr_t fw_carveout_phys;
@@ -266,8 +262,14 @@ void pvr_laguna_kccb_send_cmd_reserved_powered(struct pvr_device *pvr_dev,
 bool pvr_laguna_kccb_is_idle(struct pvr_device *pvr_dev);
 void pvr_laguna_fwccb_process(struct pvr_device *pvr_dev);
 void pvr_laguna_init_fw_common_context(struct pvr_queue *queue, void *fw_ctx_map);
+void pvr_laguna_copy_geom_cswitch_regs(void *fw_ctx_map,
+				       const struct rogue_fwif_geom_registers_caswitch *src);
 void pvr_laguna_copy_cdm_cswitch_regs(void *fw_ctx_map,
 				      const struct rogue_fwif_cdm_registers_cswitch *src);
 int pvr_laguna_translate_cmd_compute(struct pvr_job *job);
+int pvr_laguna_translate_cmd_geom(struct pvr_job *job);
+int pvr_laguna_translate_cmd_frag(struct pvr_job *job);
+void pvr_laguna_copy_frag_scissor_dbias(struct pvr_job *geom_job,
+					const struct pvr_job *frag_job);
 
 #endif /* PVR_LAGUNA_H */

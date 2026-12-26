@@ -33,7 +33,7 @@
 /* 0 MiB to 4 MiB, size of 4 MiB : RESERVED */
 
 /* 0x00_0040_0000 - 0x7F_FFC0_0000 **/
-/* 4 MiB to 512 GiB, size of 512 GiB less 4 MiB : RESERVED */
+/* 4 MiB to 512 GiB, size of 512 GiB less 4 MiB : RESERVED (Rogue) */
 
 /* 0x80_0000_0000 ************************************************************/
 
@@ -95,7 +95,30 @@
 #define ROGUE_TRANSFER_FRAG_HEAP_SIZE SZ_16G
 
 /* 0xE8_0000_0000 - 0xF1_FFFF_FFFF */
-/* 928 GiB to 968 GiB, size of 40 GiB : RESERVED */
+/* 928 GiB to 968 GiB, size of 40 GiB : RESERVED (Rogue) */
+
+/*
+ * Volcanic DCE component control-stream heap (0xEB_0000_0000 - 0xEB_FFFF_FFFF),
+ * matching the hardware 0xEB_0000_0000 base added to DCE_HANDLE_ENTRY[31:0] << 3
+ * immediately below FBCDC_STATE_BASE (0xEC_0000_0000).
+ */
+#define VOLCANIC_VDM_DCE_HEAP_BASE 0xEB00000000ull
+#define VOLCANIC_VDM_DCE_HEAP_SIZE SZ_4G
+
+/*
+ * Volcanic indirect PDS pixel-shader descriptor table heap
+ * (0xED_0000_0000 - 0xED_FFFF_FFFF), matching FW SYSINIT pds_indirect_heap_base.
+ */
+#define VOLCANIC_PDS_INDIRECT_HEAP_BASE 0xED00000000ull
+#define VOLCANIC_PDS_INDIRECT_HEAP_SIZE SZ_4G
+
+/*
+ * Volcanic indirect texture state heap (0xF0_0000_0000 - 0xF1_FFFF_FFFF),
+ * matching hardware PVR_LAGUNA_TEXTURE_STATE_BASE (ISA_SMP img/smp indices
+ * shifted left by 4 and added to this base by TPU).
+ */
+#define VOLCANIC_TEXTURE_STATE_HEAP_BASE 0xF000000000ull
+#define VOLCANIC_TEXTURE_STATE_HEAP_SIZE SZ_8G
 
 /* 0xF2_0000_0000 - 0xF2_001F_FFFF **/
 /* 968 GiB to 969 GiB, size of 2 MiB : VISTEST_HEAP */

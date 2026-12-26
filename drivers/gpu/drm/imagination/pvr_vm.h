@@ -61,6 +61,18 @@ struct pvr_gem_object *pvr_vm_find_gem_object(struct pvr_vm_context *vm_ctx,
 					      u64 *mapped_offset_out,
 					      u64 *mapped_size_out);
 
+struct pvr_gem_object *pvr_vm_find_gem_object_at(struct pvr_vm_context *vm_ctx,
+						 u64 device_addr,
+						  u64 *va_start_out,
+						  u64 *gem_offset_out,
+						  u64 *mapped_size_out);
+
+struct pvr_gem_object *pvr_vm_find_gem_object_in_file(struct pvr_file *pvr_file,
+						      u64 device_addr,
+						      u64 *va_start_out,
+						      u64 *gem_offset_out,
+						      u64 *mapped_size_out);
+
 struct pvr_fw_object *
 pvr_vm_get_fw_mem_context(struct pvr_vm_context *vm_ctx);
 

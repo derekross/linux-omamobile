@@ -2,15 +2,21 @@
 /* Copyright (c) 2023 Imagination Technologies Ltd. */
 
 #include "pvr_free_list.h"
+#include "pvr_fw.h"
 #include "pvr_hwrt.h"
 #include "pvr_gem.h"
+#include "pvr_laguna.h"
 #include "pvr_rogue_cr_defs_client.h"
 #include "pvr_rogue_fwif.h"
+#include "pvr_vm.h"
 
 #include <drm/drm_gem.h>
 #include <linux/bitops.h>
+#include <linux/dma-direction.h>
+#include <linux/dma-mapping.h>
 #include <linux/math.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/xarray.h>
 #include <uapi/drm/pvr_drm.h>
 
@@ -63,6 +69,22 @@ hwrt_init_kernel_structure(struct pvr_file *pvr_file,
 		goto err_put_free_lists;
 	}
 
+	/* The FW PM setup path reads pm_global_pb (+0x3c) on the global
+	 * freelist (apsFreeLists[1]) as bUpdatePending. No global/local
+	 * marker exists at CREATE_FREE_LIST time, so the role only becomes
+	 * known here; ensure the global-index freelist starts settled (0).
+	 * Local keeps the zero default from free_list_fw_init().
+	 */
+	if (pvr_dev->laguna) {
+		struct pvr_free_list *global_fl =
+			hwrt->free_lists[ROGUE_FW_GLOBAL_FREELIST];
+
+		mutex_lock(&global_fl->lock);
+		((struct pvr_laguna_fwif_freelist *)global_fl->fw_data)
+			->pm_global_pb = 0;
+		mutex_unlock(&global_fl->lock);
+	}
+
 	return 0;
 
 err_put_free_lists:
@@ -86,7 +108,8 @@ hwrt_fini_kernel_structure(struct pvr_hwrt_dataset *hwrt)
 static void
 hwrt_fini_common_fw_structure(struct pvr_hwrt_dataset *hwrt)
 {
-	pvr_fw_object_destroy(hwrt->common_fw_obj);
+	if (hwrt->common_fw_obj)
+		pvr_fw_object_destroy(hwrt->common_fw_obj);
 }
 
 static int
@@ -335,11 +358,35 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 
 	hwrt->common.rgn_header_size = args->region_header_size;
 
+	if (pvr_dev->laguna)
+		return 0;
+
 	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_hwrtdata_common),
 				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED, hwrtdata_common_init, hwrt,
 				   &hwrt->common_fw_obj);
 
 	return err;
+}
+
+static void
+laguna_hwrt_fw_data_init(void *cpu_ptr, void *priv)
+{
+	struct pvr_laguna_fwif_hwrtdata *fw_data = cpu_ptr;
+	struct pvr_hwrt_data *hwrt_data = priv;
+
+	/* +0x50 -> CR 0x2148/0x214c (PM_RENDER_STATE_BASE). */
+	fw_data->pm_render_state_dev_addr = hwrt_data->pm_render_state_dev_addr;
+	fw_data->freelists_fw_addr[0] = hwrt_data->data.freelists_fw_addr[0];
+	fw_data->freelists_fw_addr[1] = hwrt_data->data.freelists_fw_addr[1];
+	fw_data->hwrt_data_flags = PVR_LAGUNA_HWRTDATA_FLAG_INIT;
+	fw_data->max_rts = hwrt_data->data.rta_ctl.max_rts;
+	if (fw_data->max_rts > 1) {
+		fw_data->rtc_dev_addr =
+			(u64)hwrt_data->data.rta_ctl.valid_render_targets_fw_addr |
+			((u64)hwrt_data->data.rta_ctl.rta_num_partial_renders_fw_addr << 32);
+	}
+	/* +0x98 -> CR 0x0c40/0x0c44 (TE_TPC_ADDR). */
+	fw_data->tail_ptrs_dev_addr = hwrt_data->data.tail_ptrs_dev_addr;
 }
 
 static void
@@ -362,8 +409,73 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 	struct rogue_fwif_rta_ctl *rta_ctl;
 	int err;
 
-	pvr_fw_object_get_fw_addr(hwrt->common_fw_obj,
-				  &hwrt_data->data.hwrt_data_common_fw_addr);
+	if (pvr_dev->laguna) {
+		/*
+		 * Laguna HWRTDATA +0x50 (CR 0x2148 PM_RENDER_STATE_BASE) needs
+		 * a 40-bit user-VM GPU VA pointing to the 128 B-aligned
+		 * per-slice PMRenderStateBuffer (passed in
+		 * macrotile_array_dev_addr, which Volcanic HWRTDATA does not
+		 * otherwise use).
+		 */
+		if (!rt_data_args->macrotile_array_dev_addr ||
+		    !IS_ALIGNED(rt_data_args->macrotile_array_dev_addr, 128))
+			return -EINVAL;
+		hwrt_data->pm_render_state_dev_addr = rt_data_args->macrotile_array_dev_addr;
+
+		/*
+		 * Kernel-side PMRenderStateBuffer init in the BO backing
+		 * macrotile_array_dev_addr, so userspace can allocate it
+		 * PM_FW_PROTECT with no CPU mapping.
+		 */
+		{
+			const u64 pm_addr = rt_data_args->macrotile_array_dev_addr;
+			struct pvr_gem_object *pvr_obj;
+			u64 va_start = 0;
+			u64 gem_offset = 0;
+			u64 mapped_size = 0;
+			u64 bo_off;
+			void *cpu_ptr;
+
+			pvr_obj = pvr_vm_find_gem_object_in_file(pvr_file, pm_addr,
+								 &va_start, &gem_offset,
+								 &mapped_size);
+			if (!pvr_obj || pm_addr < va_start)
+				return -EINVAL;
+
+			bo_off = pm_addr - va_start + gem_offset;
+			if (bo_off + 0x100 > pvr_gem_object_size(pvr_obj)) {
+				pvr_gem_object_put(pvr_obj);
+				return -EINVAL;
+			}
+
+			cpu_ptr = pvr_gem_object_vmap(pvr_obj);
+			if (IS_ERR(cpu_ptr)) {
+				err = PTR_ERR(cpu_ptr);
+				pvr_gem_object_put(pvr_obj);
+				return err;
+			}
+
+			memset((u8 *)cpu_ptr + bo_off, 0, 256);
+			*(u64 *)((u8 *)cpu_ptr + bo_off + 0x08) =
+				rt_data_args->pm_mlist_dev_addr & ~0xfULL;
+			/* PM writes progress back into PMRenderState; sync both ways. */
+			wmb();
+
+			pvr_gem_object_vunmap(pvr_obj);
+
+			if (pvr_obj->base.sgt)
+				dma_sync_sgtable_for_device(from_pvr_device(pvr_dev)->dev,
+							    pvr_obj->base.sgt,
+							    DMA_BIDIRECTIONAL);
+
+			pvr_gem_object_put(pvr_obj);
+		}
+	}
+
+	if (hwrt->common_fw_obj) {
+		pvr_fw_object_get_fw_addr(hwrt->common_fw_obj,
+					  &hwrt_data->data.hwrt_data_common_fw_addr);
+	}
 
 	for (int free_list_i = 0; free_list_i < ARRAY_SIZE(hwrt->free_lists); free_list_i++) {
 		pvr_fw_object_get_fw_addr(hwrt->free_lists[free_list_i]->fw_obj,
@@ -387,26 +499,32 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 	rta_ctl->max_rts = args->layers;
 
 	if (args->layers > 1) {
+		u64 aux_flags = pvr_dev->laguna ? 0 : PVR_BO_FW_FLAGS_DEVICE_UNCACHED;
+
 		err = pvr_fw_object_create(pvr_dev, args->layers * SRTC_ENTRY_SIZE,
-					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-					   NULL, NULL, &hwrt_data->srtc_obj);
+					   aux_flags, NULL, NULL, &hwrt_data->srtc_obj);
 		if (err)
 			return err;
 		pvr_fw_object_get_fw_addr(hwrt_data->srtc_obj,
 					  &rta_ctl->valid_render_targets_fw_addr);
 
 		err = pvr_fw_object_create(pvr_dev, args->layers * RAA_ENTRY_SIZE,
-					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-					   NULL, NULL, &hwrt_data->raa_obj);
+					   aux_flags, NULL, NULL, &hwrt_data->raa_obj);
 		if (err)
 			goto err_put_shadow_rt_cache;
 		pvr_fw_object_get_fw_addr(hwrt_data->raa_obj,
 					  &rta_ctl->rta_num_partial_renders_fw_addr);
 	}
 
-	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_hwrtdata),
-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-				   hwrt_fw_data_init, hwrt_data, &hwrt_data->fw_obj);
+	if (pvr_dev->laguna) {
+		err = pvr_fw_object_create(pvr_dev, sizeof(struct pvr_laguna_fwif_hwrtdata),
+					   0, laguna_hwrt_fw_data_init, hwrt_data,
+					   &hwrt_data->fw_obj);
+	} else {
+		err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_hwrtdata),
+					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+					   hwrt_fw_data_init, hwrt_data, &hwrt_data->fw_obj);
+	}
 	if (err)
 		goto err_put_raa_obj;
 
